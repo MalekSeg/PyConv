@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "PyConv"
+version = "0.1.0"
+description = "Python library for convective organization and cold pool analysis"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [
+  { name = "Malek Segueni", email = "malek.segueni@lmd.ipsl.fr" },
+]
+dependencies = [
+    "pyproj",
+    "netcdf4",
+    "h5netcdf",
+    "numpy",
+    "xarray",
+    "scipy",
+    "scikit-image",
+    "imageio[ffmpeg]",
+    "plotly",
+    "kaleido<0.3",
+    "matplotlib",
+    "cartopy",
+    "anywidget",
+    "ipython",
+    "jupyter",
+    "pandas",
+    "tqdm",
+    "cloudmetrics",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pyconv"]

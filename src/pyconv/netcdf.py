@@ -1,0 +1,669 @@
+#%% 
+import re
+import xarray as xr
+import numpy as np
+import traceback
+from pathlib import Path
+import pyproj
+
+
+def _check_filename(filepath: Path, extension: str) -> Path:
+    """
+    Check if the given filepath already exists. If it does, append a number 
+    to the filename to avoid overwriting.
+
+    Parameters
+    ----------
+    filepath : Path or str
+        The path of the file.
+        If extension is contained in filepath, it is replaced by 'extension' parameter.
+    extension : str
+        The file extension to use, e.g., ".gif", ".png".
+
+    Returns
+    -------
+    corrected_filepath : Path
+        The corrected filepath with the extension, ensuring it doesn't overwrite an existing file.
+    """
+    if isinstance(filepath, str):
+        filepath = Path(filepath)
+    
+    filepath = filepath.with_suffix(extension)
+    new_filename = filepath
+    counter = 1
+    while new_filename.exists():    # Change filename if already exists
+        new_filename = filepath.with_stem(f"{filepath.stem}_{counter}").with_suffix(extension)
+        counter += 1
+
+    return new_filename
+
+
+def _list_files(path: str, rule: str, verbose=True):
+    """
+    Show .nc files corresponding to the "rule" in the "path" folder.
+    `Zmin`
+
+    Parameters
+    ----------
+    path : str or Path()
+        Path to folder.
+    
+    rule : str
+        Filename filtering rule.
+    
+    verbose : bool, optional
+        Print details.
+    
+    Returns
+    -------
+        list_of_filtered_files : list
+    """
+    path = Path(path)
+    print(f"Current directory: {path}")
+    # Retrieve file list in the specifier directory
+    list_of_files = [f.name for f in path.iterdir() if f.is_file()]
+    # Filename filtering
+    regex = re.compile(rule)
+    list_of_filtered_files = list(filter(regex.match, list_of_files))
+    
+    # Sort the filtered list alphabetically
+    list_of_filtered_files = sorted(list_of_filtered_files)
+    
+    # Check if no file found
+    if len(list_of_filtered_files) == 0:
+        raise ValueError(f"No NetCDF file matching the pattern '{rule}' were found in the directory.")
+    
+    if verbose:
+        # Show the user the list of filtered files with indices
+        print(f"There are {len(list_of_filtered_files)} filtered files according to the rule:")
+        for i, file in enumerate(list_of_filtered_files):
+            print(f"{i}: {file}")
+    
+    return list_of_filtered_files
+
+
+def _open(
+        file_index: int = None, 
+        path: str = '', 
+        rule: str = '(.*).nc', 
+        decode_times: bool = True,
+    ):
+    """
+    Search for .nc files in 'path' directory, opens one chosen or prompt user to choose one
+    and return it as a xr.Dataset.
+    
+    Parameters
+    ----------
+    file_index : int, optionnal
+        Index of the file to open, if None, user input will be requested
+    
+    path : str or Path
+        path to file folder.
+    
+    rule : str
+        Filename filtering rule, by default None.
+    
+    decode_times : bool, optionnal
+        If True, decode times encoded in the standard NetCDF datetime format 
+        into datetime objects. Otherwise, leave them encoded as numbers. 
+        This keyword may not be supported by all the backends
+    
+    Returns
+    -------
+    data : xr.Dataset
+        xr.Dataset containing nc data.
+    
+    file : str
+        filename of the opened nc file.
+    """
+    try:
+        path = Path(path)
+        # Ask the user for an index to select the file
+        if file_index is None:
+            list_of_filtered_files = _list_files(path=path, rule=rule, verbose=True)
+            while True:
+                try:
+                    file_index = int(input(f"Enter the index of the file to open (0 to "+
+                                    f"{len(list_of_filtered_files) - 1}) (-1 to cancel): "))
+                    if file_index == -1:
+                        print("Operation cancelled.")
+                        return
+                    elif 0 <= file_index < len(list_of_filtered_files):
+                        break
+                    else:
+                        print(f"Index {file_index} out of range. Select a number between 0 "+
+                            f"and {len(list_of_filtered_files) - 1} (-1 to cancel).")
+                except ValueError:
+                    print("Invalid input. Please enter an integer.")
+        else:
+            list_of_filtered_files = _list_files(path=path, rule=rule, verbose=False)
+        
+        # File to load
+        file = list_of_filtered_files[file_index]
+        path_to_variable = path / file
+        print(f"\nOpening file: {file}")
+        
+        # Reading data
+        data = xr.open_dataset(path_to_variable, decode_times=decode_times)
+        
+        return data, file
+    except Exception:
+        print("_open failed")
+        traceback.print_exc()
+        return
+
+
+def _open_and_merge(files = {
+                     'p': 'PP.nc',
+                     'PP': 'PP.nc',
+                     'QV': 'QV.nc',
+                     'QC': 'QC.nc',
+                     'QI': 'QI.nc',
+                     'QR': 'QR.nc',
+                     'TABS': 'TABS.nc',
+                     'U': 'U.nc',
+                     'V': 'V.nc',
+                     'W': 'W.nc',
+                    }):
+    """
+    Open different nc files in 'files' directories and merge into one xr.Dataset
+    
+    Parameters
+    ----------
+    files : dict
+        Variables and associated filepath.
+        structure = {
+                'var1' : var1_filepath,
+                'var2' : var2_filepath,
+                ...
+        }
+    
+    Returns
+    -------
+    ds_full : xr.Dataset
+        Dataset containing all variables from files.
+    """
+    try:
+        ds_full = xr.Dataset()
+        for var, varfile in files.items():
+            varfile_path = Path(varfile)
+            if varfile_path.is_file():
+                print(f"'{var}' : {varfile_path}")
+                var_ds = xr.open_dataset(varfile_path)
+                ds_full[var] = var_ds[var]
+            else:
+                print(f"'{var}' : file not found : {varfile_path}")
+                
+        return ds_full
+    except Exception:
+        print("_open_and_merge failed")
+        traceback.print_exc()
+        return
+    
+
+def _write_nc(Dataset: xr.Dataset, filename="history", savepath="", mode="w", 
+             erase=True):
+    """
+    Save xr.dataset in a .nc file in the current directory.
+    Any extension given in "filename" is automatically removed by Pathlib.
+    If no path given then save in module folder src/deep_conv_org/.
+    
+    Parameters
+    ----------
+    Dataset : xr.Dataset
+    
+    filename : str, optionnal
+    
+    savepath : str, optionnal
+        If None then save to current folder.
+    
+    mode : str, optional
+        If mode='w', any existing file at this location will be overwritten.
+        If mode='a', existing variables will be overwritten.
+    
+    erase : bool, optionnal
+        If True then erase previous file having the same filename
+    
+    Returns
+    -------
+    NetCDF file : .nc
+    """
+    print("Saving file..", end="\r")
+    # Get folder path
+    save_dir = Path(savepath)
+    
+    # Check filename
+    filename = save_dir / Path(filename).stem
+    
+    if erase:
+        filepath = filename.with_suffix(".nc")
+    else:
+        filepath = _check_filename(filepath=filename, extension=".nc")
+    # Save dataset
+    Dataset.to_netcdf(filepath, mode=mode)
+    print(f"File Saved as {filepath}")
+    
+    return
+
+
+def _standardize_dim_names(ds: xr.Dataset,
+                          dims = {
+                             'x': 'ni_v',
+                             'y': 'nj_u',
+                             'z': 'level',
+                             'time': 't',
+                             'lon': 'longitude',
+                             'lat': 'latitude',
+                            }, 
+                          verbose=True):
+    """
+    Convert variables names 'oldname' to given 'newname'.
+    Usefull for the algorithm to work, 
+    it uses [time, z, y, x] dims and coords.
+    
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Dataset containing data variables.
+    
+    dims : dict
+        Used to convert names of given dims.
+        {'dim1 new name': 'dim1 old name',
+        {'dim2 new name': 'dim2 old name',
+        ...
+        ...
+        }
+    
+    Returns
+    -------
+    ds : xr.Dataset
+        Dataset with new variables and dimensions units.
+    """
+    if verbose:
+        print("dim name changes:")
+    rename_dict = {}
+    for newname, oldname in dims.items():
+            if oldname in ds.dims or oldname in ds.coords:
+                rename_dict[oldname] = newname
+                if verbose:
+                    print(f"'{oldname}' → '{newname}'")
+    
+    ds = ds.rename(rename_dict)
+    return ds
+
+
+def _standardize_var_names(ds: xr.Dataset,
+                          vars = {
+                            'U': 'UT',
+                            'V': 'VT',
+                            'W': 'WT',
+                            'p': 'PABST',
+                            'TABS': 'T',
+                            'QV': 'RVT',
+                            'QR': 'RRT',
+                            'QC': 'RCT',
+                            'QI': 'RIT',
+                          },
+                          verbose=True):
+    """
+    Convert variables names 'oldname' to given 'newname'.
+    
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Dataset containing data variables.
+    
+    vars : dict
+        Used to convert names of given variables.
+        {'variable1 new name': 'variable1 old name',
+        {'variable2 new name': 'variable2 old name',
+        ...
+        ...
+        }
+    
+    Returns
+    -------
+    ds : xr.Dataset
+        Dataset with new variables and dimensions units.
+    """
+    if verbose:
+        print("var name changes:")
+    rename_dict = {}
+    for newname, oldname in vars.items():
+            if oldname in ds.variables:
+                rename_dict[oldname] = newname
+                if verbose:
+                    print(f"'{oldname}' → '{newname}'")
+    ds = ds.rename(rename_dict)
+    return ds
+
+
+def _standardize_units(ds: xr.Dataset,
+                      units = {
+                        'p': {'factor': 100, 'to': 'Pa'},
+                        'QV': {'factor': 1/1000, 'to': 'kg/kg'},
+                        'QR': {'factor': 1/1000, 'to': 'kg/kg'},
+                        'QC': {'factor': 1/1000, 'to': 'kg/kg'},
+                        'QI': {'factor': 1/1000, 'to': 'kg/kg'},
+                        'x': {'factor': 1, 'to': 'm'},
+                        'y': {'factor': 1, 'to': 'm'},
+                        'lon': {'factor': 1, 'to': '°'},
+                        'lat': {'factor': 1, 'to': '°'},
+                      },
+                      verbose=True):
+    """
+    Convert given variables and dimensions to given units.
+    
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Dataset containing data variables.
+    
+    units : dict
+        Used to convert units of given variables.
+        {'variable1': {'factor': factor1, 'to': 'new unit1'},
+        {'variable2': {'factor': factor2, 'to': 'new unit2'},
+        ...
+        ...
+        }
+    
+    Returns
+    -------
+    ds : xr.Dataset
+        Dataset with new variables and dimensions units.
+    """
+    if verbose:
+        print("unit changes:")
+    for name, meta in units.items():
+        if name in ds.data_vars:
+            var = ds[name]
+            is_coord = False
+        elif name in ds.coords:
+            var = ds.coords[name]
+            is_coord = True
+        else:
+            if verbose:
+                print(f"'{name}' not found in dataset")
+            continue
+        
+        # Log
+        if verbose:
+            print(f"'{name}' from {var.units.strip()} to {meta['to']} (factor={meta['factor']})")
+        
+        # Save attributes
+        attrs = var.attrs.copy()
+        
+        # Conversion
+        var = var * meta["factor"]
+        attrs["units"] = meta["to"]
+        var.attrs = attrs
+        if is_coord:
+            ds = ds.assign_coords({name: var})
+        else:
+            ds[name] = var
+    return ds
+
+
+def _lonlat_to_xy(
+        ds: xr.Dataset,
+        lon: str = "lon",
+        lat: str = "lat",
+        verbose=True
+        ):
+    """
+    Convert longitude/latitude to x/y [m] coordinates.
+    Keeps original lon/lat dimensions in the dataset.
+    
+    Parameters
+    ----------
+    ds : xr.Dataset
+        dataset dims must contain ('lon', 'lat').
+        
+    lon : str
+        Name of longitude dimension.
+    
+    lat : str
+        Name of latitude dimension.
+    
+    verbose : bool, optional
+        If true print advancements.
+    
+    Returns
+    -------
+    ds : xr.Dataset
+        new dataset with (lon, lat, x, y) dims
+    """
+    if lon not in ds.coords or lat not in ds.coords:
+        raise ValueError(f"{lon} and {lat} coordinates not found in dataset.")
+    
+    if verbose:
+        print("Projecting lon/lat to x/y [m]:", end="\r")
+    
+    lon_vals = ds[lon]
+    lat_vals = ds[lat]
+    
+    # Convert longitude {0; 360} to {-180; 180} norm
+    if ds[lon].max() > 180:
+        new_lon = (((ds[lon] + 180) % 360) - 180)
+        new_lon.attrs = ds[lon].attrs
+        ds = ds.assign_coords({lon: new_lon})
+    
+    # Projection WGS84 (geographic coordinates)
+    proj_wgs84 = pyproj.CRS("EPSG:4326")
+    
+    # Determine UTM zone depending on mean coordinates
+    lon_mean = ds[lon].mean().item()
+    lat_mean = ds[lat].mean().item()
+    utm_zone_number = int((lon_mean + 180) / 6) + 1
+    utm_epsg = 32600 + utm_zone_number if lat_mean >= 0 else 32700 + utm_zone_number
+    proj_utm = pyproj.CRS(f"EPSG:{utm_epsg}")
+    
+    if verbose:
+        print(f"Projecting lon/lat to x/y [m]: UTM {utm_epsg}")
+    
+    # Create transformer
+    transformer = pyproj.Transformer.from_crs(proj_wgs84, proj_utm, always_xy=True)
+    
+    # Coordinates 2D grid
+    lons2d, lats2d = np.meshgrid(ds[lon].values, ds[lat].values)
+    
+    # Projected coordinates in meters
+    x2d, y2d = transformer.transform(lons2d, lats2d)
+    x = xr.DataArray(x2d[0, :], dims="x", attrs={'units': 'm'})
+    y = xr.DataArray(y2d[:, 0], dims="y", attrs={'units': 'm'})
+    ds = ds.rename({"lon": "x", "lat": "y"})
+    ds = ds.assign_coords({"x": x, "y": y})
+    ds = ds.assign_coords({"lon": lon_vals, "lat": lat_vals})
+
+    return ds
+
+
+def _xy_to_lonlat(ds: xr.Dataset):
+    """
+    Delete xy coordinates and project variables on longitude/latitude grid.
+    Only work if lon/lat is available in "ds.coords" .
+    
+    Parameters
+    ----------
+    ds : xr.Dataset
+        dataset dims must contain ('lon', 'lat', 'x', 'y').
+    
+    Returns
+    -------
+    ds : xr.Dataset
+        new dataset with (lon, lat) dims
+    """
+    if ('lon' not in ds.coords or 'lat' not in ds.coords 
+        or 'x' not in ds.coords or 'y' not in ds.coords):
+        raise ValueError("('lon', 'lat', 'x', 'y') coordinates not found in dataset.")
+    lon = ds.lon
+    lat = ds.lat
+    ds = ds.drop_vars(['lon', 'lat'])
+    ds = ds.rename({'x': 'lon', 'y': 'lat'})
+    
+    ds = ds.assign_coords({'lon': lon, 'lat': lat})
+   
+    return ds
+
+
+def _open_choice(
+        file_index: int,
+        dim_x: str,
+        dim_y: str,
+        dim_z: str,
+        dim_time: str, 
+        path: str = "",
+        rule: str = "(.*).nc",
+        model: str = "SAM/RCE",
+        namepart1: str | None = "",
+        day: str | None = "",
+        namepart2: str | None = "",
+        zone: str | None = "",
+        LON: slice | None = None,
+        LAT: slice | None = None,
+        varnames: dict = {
+            "P": "p",
+            "T": "TABS",
+            "U": "U",
+            "V": "V",
+            "W": "W",
+            "QV": "QV",
+            "QC": "QC",
+            "QI": "QI",
+            "QR": "QR",
+        },
+        doslice: tuple[bool | slice, slice] = (False, slice(None, 2)),
+        decode_times: bool = True,
+    ):
+    if model == "SAM/RCE":
+        ds, filename = _open(
+            file_index=file_index, path=path, rule=rule
+        )
+        if doslice[0]:
+            ds = ds.isel({dim_time: doslice[1]})
+        #-------------------------
+        #       Convert units
+        #-------------------------
+        ds = _standardize_units(ds, units = {
+            varnames["P"]: {'factor': 100, 'to': 'Pa'},
+            varnames["QV"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            varnames["QR"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            # varnames["QC"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            # varnames["QI"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            }
+        )
+        #-------------------------
+        #       Shear offset
+        #-------------------------
+        P = ds[varnames["P"]] + ds["PP"]
+        T = ds[varnames["T"]]
+        U = ds[varnames["U"]]
+        V = ds[varnames["V"]]
+        W = ds[varnames["W"]]
+        QV = ds[varnames["QV"]]
+        QR = ds[varnames["QR"]]
+    elif model == "ICON/NARVAL":
+        base = f"{namepart1}{day}{namepart2}"
+        zone = zone
+        varnames = varnames
+        ds = _open_and_merge(
+            files={
+                varnames["P"] :  f"{path}{base}{varnames["P"]}{zone}.nc",
+                varnames["T"] :  f"{path}{base}{varnames["T"]}{zone}.nc",
+                varnames["U"] :  f"{path}{base}{varnames["U"]}{zone}.nc",
+                varnames["V"] :  f"{path}{base}{varnames["V"]}{zone}.nc",
+                varnames["W"] :  f"{path}{base}{varnames["W"]}{zone}.nc",
+                varnames["QV"] : f"{path}{base}{varnames["QV"]}{zone}.nc",
+                varnames["QR"] : f"{path}{base}{varnames["QR"]}{zone}.nc",
+                # varnames["QC"] : f"{path}{base}{varnames["QC"]}{zone}.nc",
+                # varnames["QI"] : f"{path}{base}{varnames["QI"]}{zone}.nc",
+            }
+        )
+        filename = f"{base}_{zone}_lon{LON.start:d}-{LON.stop:d}_lat{LAT.start:d}-{LAT.stop:d}"
+        if doslice[0]:
+            ds = ds.isel({dim_time: doslice[1]})
+        #-------------------------
+        #   Select subregion
+        #-------------------------
+        ds = ds.sel({dim_x: LON, dim_y: LAT})
+        #-------------------------
+        #       Reindex z
+        #-------------------------
+        ds[varnames["W"]] = ds[varnames["W"]].rename({'height_2': dim_z})
+        if len(ds[varnames["W"]][dim_z]) > len(ds[dim_z]):
+            ds[varnames["W"]] = ds[varnames["W"]].isel({dim_z: slice(0, len(ds[dim_z]))})
+        ds[varnames["W"]] = ds[varnames["W"]].assign_coords({dim_z: ds[dim_z]})
+        ds.coords[dim_z] = np.array(
+            [30000, 28795.119, 27645.499, 26500.66, 25500.824, 
+            24500.989, 23546.733, 22636.251, 21767.907, 20940.211, 
+            20151.800, 19401.420, 18687.915, 18010.213, 17367.319, 
+            16758.310, 16182.321, 15638.545, 15126.227, 14644.658, 
+            14193.173, 13793.173, 13393.173, 12993.173, 12593.173,
+            12193.173, 11793.173, 11393.173, 10993.173, 10593.173, 
+            10193.173, 9793.173, 9393.173, 8995.528, 8607.627, 8229.290, 
+            7860.350, 7500.646, 7150.031, 6808.362, 6475.509, 6151.347, 
+            5835.760, 5528.640, 5229.886, 4939.405, 4657.110, 4382.922, 
+            4116.769, 3858.585, 3608.312, 3365.901, 3131.307, 2904.496, 
+            2685.439, 2474.119, 2270.525, 2074.656, 1886.524, 1706.151,
+            1533.570, 1368.833, 1212.003, 1063.166, 922.430, 789.928, 665.828, 
+            550.338, 443.719, 346.303, 258.520, 180.943, 114.376, 60.027, 
+            20.000])
+        ds[dim_z].attrs = {'units': 'm'}
+        ds = ds.reindex({dim_z: ds[dim_z][::-1]})
+        #-------------------------
+        #   LON/LAT to x/y
+        #-------------------------
+        ds = _lonlat_to_xy(ds=ds, lon=dim_x, lat=dim_y)
+        P = ds[varnames["P"]]
+        T = ds[varnames["T"]]
+        U = ds[varnames["U"]]
+        V = ds[varnames["V"]]
+        W = ds[varnames["W"]]
+        QV = ds[varnames["QV"]]
+        QR = ds[varnames["QR"]]
+    elif model == "SAM/DYAMOND":
+        ds = _open_and_merge(
+            files={
+                "PP"          : f"{path}{day}{varnames["P"]}{zone}.nc",
+                varnames["P"] : f"{path}{day}{varnames["P"]}{zone}.nc",
+                varnames["T"] : f"{path}{day}{varnames["T"]}{zone}.nc",
+                varnames["U"] : f"{path}{day}{varnames["U"]}{zone}.nc",
+                varnames["V"] : f"{path}{day}{varnames["V"]}{zone}.nc",
+                varnames["W"] : f"{path}{day}{varnames["W"]}{zone}.nc",
+                varnames["QV"]: f"{path}{day}{varnames["QV"]}{zone}.nc",
+                varnames["QR"]: f"{path}{day}{varnames["QR"]}{zone}.nc",
+                # varnames["QC"]: f"{path}{day}{varnames["QC"]}{zone}.nc",
+                # varnames["QI"]: f"{path}{day}{varnames["QI"]}{zone}.nc",
+            }
+        )
+        filename = f"{day}_{zone}_lon{LON.start:d}-{LON.stop:d}_lat{LAT.start:d}-{LAT.stop:d}"
+        if doslice[0]:
+            ds = ds.isel({dim_time: doslice[1]})
+        #-------------------------
+        #   Select subregion
+        #-------------------------
+        ds = ds.sel({dim_x: LON, dim_y:LAT})
+        #-------------------------
+        #       Convert units
+        #-------------------------
+        ds = _standardize_units(ds, units = {
+            varnames["P"]: {'factor': 100, 'to': 'Pa'},
+            varnames["QV"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            varnames["QR"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            # varnames["QC"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            # varnames["QI"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            }
+        )
+        #-------------------------
+        #   LON/LAT to x/y
+        #-------------------------
+        ds = _lonlat_to_xy(ds=ds, lon=dim_x, lat=dim_y)
+        P = ds[varnames["P"]] + ds["PP"]
+        T = ds[varnames["T"]]
+        U = ds[varnames["U"]]
+        V = ds[varnames["V"]]
+        W = ds[varnames["W"]]
+        QV = ds[varnames["QV"]]
+        QR = ds[varnames["QR"]]
+
+    return ds, filename, P, T, U, V, W, QV, QR
