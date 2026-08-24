@@ -8,8 +8,7 @@ from scipy.ndimage import label, binary_dilation
 from skimage.measure import regionprops
 import matplotlib.pyplot as plt
 import traceback
-from . import util
-from . import physics
+from pyconv import util, physics
 
 ##############################################################################
 #                               DETECTION
@@ -7313,8 +7312,7 @@ def _fields_alltimes(
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
     import seaborn as sns
-    from . import netcdf
-    from . import plots
+    from pyconv import netcdf, plots
     # RCE ---------------------------------------------------
     dim_x = "x"
     dim_y = "y"

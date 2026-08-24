@@ -1919,9 +1919,7 @@ def OLD_autospeed_alltimes(
 
 #%%                     Tests
 if __name__ == "__main__":
-    from . import netcdf
-    from . import physics
-    from . import plots
+    from pyconv import netcdf, physics, plots
     
     path = "/data/msegueni/SAMRCE/"
     rule = "(.*).nc"

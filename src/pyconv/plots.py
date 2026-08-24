@@ -2729,7 +2729,7 @@ def _stats_pdf_ldg(
 
 #%% Test
 if __name__ == "__main__":
-    from . import netcdf
+    from pyconv import netcdf
     path = "/data/msegueni/SAMRCE/"
     rule = "(.*).nc"
     # path = "/bdd/NARVAL/narval2/"

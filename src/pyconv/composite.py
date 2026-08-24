@@ -4,7 +4,7 @@ import xarray as xr
 from tqdm import tqdm
 import timeit
 import traceback
-from . import util
+from pyconv import util
 
 
 def _roll_and_slice(
@@ -920,12 +920,14 @@ if __name__ == "__main__":
     import matplotlib.gridspec as gridspec
     from scipy.interpolate import RegularGridInterpolator
     from pathlib import Path
-    from . import netcdf
-    from . import physics
-    from . import coldpool
-    from . import updraft
-    from . import plots
-    from . import autocorrelation
+    from pyconv import (
+        netcdf,
+        physics,
+        coldpool,
+        updraft,
+        plots,
+        autocorrelation,
+    )
     rule ="(.*).nc"
     path = "/data/msegueni/SAMRCE"
 

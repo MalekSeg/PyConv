@@ -8,7 +8,7 @@ import matplotlib.lines as mlines
 import matplotlib.colors as mcolors
 import traceback
 from collections import defaultdict
-from . import plots
+from pyconv import plots
 pd.set_option('display.max_colwidth', None)
 
 

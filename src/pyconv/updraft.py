@@ -5,7 +5,7 @@ from tqdm import tqdm
 from scipy.ndimage import label, binary_dilation
 import traceback
 import time as timeit
-from . import util
+from pyconv import util
 
 
 def compute_cell_area(x, y, edge):
@@ -479,8 +479,7 @@ def _Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.Dat
 #%%Tests ------------------------------------------------------------------------------
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
-    from . import netcdf
-    from . import plots
+    from pyconv import netcdf, plots
 
     path = "../work/data/samrce/H1000"
     rule = "(.*).nc"

@@ -6,8 +6,7 @@ from tqdm import tqdm
 import traceback
 import cloudmetrics
 from scipy.ndimage import label
-from . import organization_indices
-# import organization_indices # Only if testing
+from pyconv import organization_indices
 
 
 def _iorg(
@@ -484,10 +483,7 @@ def _squallorg_alltimes(
 #%% Tests ------------------------------------------------------------------------
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
-    from . import netcdf
-    from . import physics
-    from . import updraft
-    from . import plots
+    from pyconv import netcdf, physics, updraft, plots
     rule ="(.*).nc"
     path = "../work/data/for_malek"
 
