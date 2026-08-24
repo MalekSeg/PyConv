@@ -1,0 +1,39 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# NetCDF and large data files
+*.nc
+*.nc4
+*.h5
+*.hdf5
+data/
+!data/.gitkeep
+
+# Plots and media
+plots/
+!plots/.gitkeep
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.mp4
+*.mkv
+*.bmp
+*.svg
+
+# CSV and tabular outputs
+*.csv
+*.mat
+
+# Slurm / HPC outputs
+*.out
+*.log
+*.err
+
+# Virtual environments and IDE
+.vscode/
+.idea/
+.venv/
+env/
