@@ -4,7 +4,7 @@ import numpy as np
 import time
 import traceback
 from math import gamma
-from pyconv import util
+from PyConv import util
 
 
 def _density(T: xr.DataArray, 

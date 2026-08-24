@@ -1,7 +1,7 @@
 import pytest
 import numpy as np
 import xarray as xr
-from pyconv import autocorrelation
+from PyConv import autocorrelation
 
 
 def test_rotate_sigma():

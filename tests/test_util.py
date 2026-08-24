@@ -2,7 +2,7 @@ import pytest
 import numpy as np
 import xarray as xr
 from scipy.ndimage import label
-from pyconv import util
+from PyConv import util
 
 
 def test_dz():

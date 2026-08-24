@@ -5,7 +5,7 @@ from tqdm import tqdm
 from scipy.ndimage import label, binary_dilation
 import traceback
 import time as timeit
-from pyconv import util
+from PyConv import util
 
 
 def compute_cell_area(x, y, edge):

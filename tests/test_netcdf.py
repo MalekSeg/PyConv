@@ -1,7 +1,7 @@
 import pytest
 import numpy as np
 import xarray as xr
-from pyconv import netcdf
+from PyConv import netcdf
 
 
 def test_standardize_dim_names():

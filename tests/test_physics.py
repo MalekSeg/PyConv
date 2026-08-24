@@ -1,7 +1,7 @@
 import pytest
 import numpy as np
 import xarray as xr
-from pyconv import physics
+from PyConv import physics
 
 
 def test_density():

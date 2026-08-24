@@ -33,4 +33,4 @@ dependencies = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/pyconv"]
+packages = ["src/PyConv"]

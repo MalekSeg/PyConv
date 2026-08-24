@@ -4,7 +4,7 @@ import xarray as xr
 from tqdm import tqdm
 import timeit
 import traceback
-from pyconv import util
+from PyConv import util
 
 
 def _roll_and_slice(

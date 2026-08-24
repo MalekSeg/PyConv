@@ -1,7 +1,7 @@
 import pytest
 import numpy as np
 import xarray as xr
-from pyconv import aggregation
+from PyConv import aggregation
 
 
 def test_iorg():

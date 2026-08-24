@@ -6,7 +6,7 @@ from tqdm import tqdm
 import traceback
 import cloudmetrics
 from scipy.ndimage import label
-from pyconv import organization_indices
+from PyConv import organization_indices
 
 # Compatibility shim for numpy >= 2.0 where np.trapz was renamed to np.trapezoid
 if not hasattr(np, "trapz"):

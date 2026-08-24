@@ -8,7 +8,7 @@ from scipy.ndimage import label, binary_dilation
 from skimage.measure import regionprops
 import matplotlib.pyplot as plt
 import traceback
-from pyconv import util, physics
+from PyConv import util, physics
 
 ##############################################################################
 #                               DETECTION
