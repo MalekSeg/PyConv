@@ -866,13 +866,3 @@ def _stats_pdf_ldg(
     return fig, ax
 
 
-#%% Tests
-if __name__ == "__main__":
-    data_path = "../work/data/csv/samrce"
-    percentile = 25
-
-    # csv filenames keywords
-    csv_keywords = ["Lorg_", "UP_", f"DENS_percentile{percentile}_"]
-
-    csvdata = _load_sim_csv(directory=data_path, csv_keywords=csv_keywords)
-    csvdata2 = _group_sim_csv(csvdata, csv_keywords=csv_keywords)

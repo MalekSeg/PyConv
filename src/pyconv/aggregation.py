@@ -8,6 +8,11 @@ import cloudmetrics
 from scipy.ndimage import label
 from pyconv import organization_indices
 
+# Compatibility shim for numpy >= 2.0 where np.trapz was renamed to np.trapezoid
+if not hasattr(np, "trapz"):
+    np.trapz = getattr(np, "trapezoid", None)
+
+
 
 def _iorg(
         mask: xr.DataArray, 
@@ -480,129 +485,4 @@ def _squallorg_alltimes(
 
 
 
-#%% Tests ------------------------------------------------------------------------
-if __name__ == "__main__":
-    import matplotlib.pyplot as plt
-    from pyconv import netcdf, physics, updraft, plots
-    rule ="(.*).nc"
-    path = "../work/data/for_malek"
 
-    ds, filename = netcdf._open(path=path, rule=rule)
-    ds = netcdf._standardize_units(ds, units = {
-        'p': {'factor': 100, 'to': 'Pa'},
-        'QV': {'factor': 1/1000, 'to': 'kg/kg'},
-        'QR': {'factor': 1/1000, 'to': 'kg/kg'},
-        'QC': {'factor': 1/1000, 'to': 'kg/kg'},
-        'QI': {'factor': 1/1000, 'to': 'kg/kg'}
-        })
-    #%%     updraft density precip
-    UP, nUP, dUP = updraft._updraft_alltimes(method='Tompkins',
-                                            dim_x = "x",
-                                            dim_y = "y",
-                                            dim_z = "z",
-                                            dim_time = "time",
-                                            P = ds.p+ds.PP,
-                                            W = ds.W,
-                                            merge = False,
-                                            periodic = True)
-    # rho = physics._density(T=ds.TABS, P=ds.p+ds.PP, verbose=True)
-    # precip = physics._precipitation(QR=ds.QR, rho=rho, verbose=True)
-        #%%     iorg Lorg Iorg
-    t = 0
-    mask = (UP.isel(time=t)>0).values
-    data = ds.TABS.isel(time=t, z=0)
-    iorg = _iorg(mask=mask, periodic=True)
-    
-    dxy = ds.x.diff(dim="x").mean().values
-    rmax = ds.x.max().values
-    bins = ds.x.values
-    Lorg, Iorg = _Lorg(dxy=dxy, mask=mask,
-                       rmax=rmax, bins=bins,
-                       periodic_BCs=True, periodic_zonal=False,
-                       clustering_algo=True)
-    fig, ax = plt.subplots(1,1, figsize=(5,4))
-    sc = ax.pcolor(data.values, cmap="coolwarm")
-    cbar = fig.colorbar(sc, ax=ax, label=data.units.strip())
-    ax.contour(mask, colors="black")
-    ax.set_title(f"{data.name.strip()} - nUP {nUP.isel(time=t).values}\n"+
-                 f"iorg : {iorg:.4f} - "+
-                 f"Iorg : {Iorg:.4f} - "+
-                 f"Lorg : {Lorg:.4f}")
-    fig.tight_layout()
-    fig.show()
-    #%%     iorg Lorg Iorg alltimes
-    periodic = True
-    merge = False
-
-    rho = physics._density(T=ds.TABS, P=ds.p+ds.PP)
-    
-    PW = physics._precipitable_water(z=ds.z, QV=ds.QV, rho=rho)
-    maskPW = PW > np.percentile(PW, 99)
-    
-    precip = physics._precipitation(z=ds.z, QR=ds.QR, rho=rho)
-    maskPrecip = precip.isel(z=0) > np.percentile(precip.isel(z=0), 95)
-
-    fig, ax = plt.subplots(1,1, figsize=(6,4))
-    ax.pcolor(ds.TABS.isel(time=0, z=0), cmap="coolwarm")
-    ax.contour(maskPrecip.isel(time=0))
-    fig.show()
-    
-    upBeck, nBeck, dBeck = updraft._updraft_alltimes(
-        method='Becker',
-        dim_x = "x",
-        dim_y = "y",
-        dim_z = "z",
-        dim_time = "time",
-        P = ds.p+ds.PP,
-        W = ds.W,
-        QC = ds.QC,
-        QI = ds.QI,
-        periodic = periodic,
-        merge = merge
-        )
-    upTomp, nTomp, dTomp = updraft._updraft_alltimes(
-        method='Tompkins',
-        dim_x = "x",
-        dim_y = "y",
-        dim_z = "z",
-        dim_time = "time",
-        P = ds.p+ds.PP,
-        W = ds.W,
-        periodic = periodic,
-        merge = merge
-        )
-    upW, nW, dW = updraft._updraft_alltimes(
-        method='W',
-        dim_x = "x",
-        dim_y = "y",
-        dim_z = "z",
-        dim_time = "time",
-        P = ds.p+ds.PP,
-        W = ds.W,
-        periodic = periodic,
-        merge = merge
-        )
-    
-    iorgPW = _iorg_alltimes(mask=maskPW, dim_x="x", dim_y="y", dim_time="time", periodic=periodic)
-    iorgPrecip = _iorg_alltimes(mask=maskPrecip, dim_x="x", dim_y="y", dim_time="time", periodic=periodic)
-    iorgTomp = _iorg_alltimes(mask=upTomp, dim_x="x", dim_y="y", dim_time="time", periodic=periodic)
-    iorgBeck = _iorg_alltimes(mask=upBeck, dim_x="x", dim_y="y", dim_time="time", periodic=periodic)
-    iorgW = _iorg_alltimes(mask=upW, dim_x="x", dim_y="y", dim_time="time", periodic=periodic)
-    Lorg, Iorg = _Lorg_alltimes(mask=maskPrecip, dim_x="x", dim_y="y", dim_time="time",
-                                periodic_BCs=True, periodic_zonal=False, 
-                                clustering_algo=False, verbose=True)
-    
-    x = np.arange(0,len(ds.time.values))
-    fig, ax = plt.subplots(1,1, figsize=(6,4))
-    ax.plot(x, iorgPW, label="PW", marker="o", alpha=0.7)
-    ax.plot(x, iorgPrecip, label="Precipitation", marker="o", alpha=0.7)
-    ax.plot(x, iorgW, label="W", marker="x", alpha=0.7)
-    ax.plot(x, iorgTomp, label="Tompkins", marker="x", alpha=0.7)
-    ax.plot(x, iorgBeck, label="Becker", marker="+", alpha=0.7)
-    ax.plot(x, Lorg, label="Lorg", marker="+", alpha=0.7)
-    ax.set_ylabel("Iorg")
-    ax.set_xlabel("time")
-    ax.set_ylim(0,1)
-    ax.set_title(f"Test des différents Iorg\n{filename}")
-    ax.legend()
-    fig.show()
