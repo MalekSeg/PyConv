@@ -1,4 +1,3 @@
-#%%
 import time as timeit
 from tqdm import tqdm
 import numpy as np
