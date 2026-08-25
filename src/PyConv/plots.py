@@ -1,13 +1,18 @@
 #%%
+import os
+import re
+import pandas as pd
 import xarray as xr
 import numpy as np
 import imageio.v3 as imageio
 import plotly.graph_objects as go
 import matplotlib.pyplot as plt
-from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.lines import Line2D
+from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
 from matplotlib.axes import Axes
 from matplotlib.patches import Rectangle
+from collections import defaultdict
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
 import ipywidgets as widgets
@@ -305,25 +310,15 @@ def _map(
     # =========================
     #      kw HANDLING 
     # =========================
-    user_title = dict(title_kw or {})
-    default_title = {"label": "", "fontsize": 30} if "size" not in user_title else {"label": ""}
-    title_kw = {**default_title, **user_title}
-
-    user_xlabel = dict(xlabel_kw or {})
-    default_xlabel = {"xlabel": "x", "fontsize": 20} if "size" not in user_xlabel else {"xlabel": "x"}
-    xlabel_kw = {**default_xlabel, **user_xlabel}
-
-    user_ylabel = dict(ylabel_kw or {})
-    default_ylabel = {"ylabel": "y", "fontsize": 20} if "size" not in user_ylabel else {"ylabel": "y"}
-    ylabel_kw = {**default_ylabel, **user_ylabel}
-
+    title_kw = {"label": "", "fontsize": 30, **(title_kw or {})}
+    xlabel_kw = {"xlabel": "x", "fontsize": 20, **(xlabel_kw or {})}
+    ylabel_kw = {"ylabel": "y", "fontsize": 20, **(ylabel_kw or {})}
     pcolor_kw = {} if pcolor_kw is None else pcolor_kw
     cbar_kw   = {} if cbar_kw is None else cbar_kw
-
-    user_cbarlabel = dict(cbarlabel_kw or {})
-    default_cbarlabel = {"label": "", "fontsize": 15, "labelpad": 20} if "size" not in user_cbarlabel else {"label": "", "labelpad": 20}
-    cbarlabel_kw = {**default_cbarlabel, **user_cbarlabel}
-
+    cbarlabel_kw = {
+        "label": "", "fontsize": 15, "labelpad": 20,
+        **(cbarlabel_kw or {})
+        }
     cbarticks_kw = {
         "labelsize": 15, "rotation": 0,
         **(cbarticks_kw or {})
@@ -601,15 +596,6 @@ def _pdf_cdf(
     figsize: tuple = (20, 15),
     dpi: int = 100,
     aspect: str = "auto",
-    title: str | None = None,
-    xlabel: str | None = None,
-    ylabel: str | None = None,
-    color: str | None = None,
-    density: bool | None = None,
-    cdf: bool | None = None,
-    alpha: float | None = None,
-    element: str | None = None,
-    bins: int | None = None,
     hist_kw: dict | None = None,
     title_kw: dict | None = None,
     xlabel_kw: dict | None = None,
@@ -619,7 +605,6 @@ def _pdf_cdf(
     grid_kw: dict | None = None,
     legend_kw: dict | None = None,
     vline_kw: dict | None = None,
-    **kwargs,
     ):
     try:
         # =========================
@@ -634,22 +619,9 @@ def _pdf_cdf(
             "alpha": 1,
             "linewidth": 2,
             **(hist_kw or {})}
-        if color is not None:
-            hist_kw["color"] = color
-        if density is not None:
-            hist_kw["density"] = density
-        if cdf is not None:
-            hist_kw["cumulative"] = cdf
-        if alpha is not None:
-            hist_kw["alpha"] = alpha
-        if element is not None:
-            hist_kw["histtype"] = element
-        if bins is not None:
-            hist_kw["bins"] = bins
-
-        title_kw = {"label": title, "fontsize": 30, **(title_kw or {})}
-        xlabel_kw = {"xlabel": xlabel, "fontsize": 20, **(xlabel_kw or {})}
-        ylabel_kw = {"ylabel": ylabel, "fontsize": 20, **(ylabel_kw or {})}
+        title_kw = {"label": None, "fontsize": 30, **(title_kw or {})}
+        xlabel_kw = {"xlabel": None, "fontsize": 20, **(xlabel_kw or {})}
+        ylabel_kw = {"ylabel": None, "fontsize": 20, **(ylabel_kw or {})}
         xticks_kw = {
             "rotation": 0, "labelsize": 15, "top": True, "bottom": True,
             "left": True, "right": True, "direction": "out",
@@ -768,7 +740,6 @@ def _map_transect(
         data_crs = ccrs.PlateCarree(), # Projection of the data
         gridlabel_kw: dict | None = None,
         patch_kw: dict | None = None,
-        **kwargs,
     ):
     if transect is None:
         transect = {
@@ -782,18 +753,6 @@ def _map_transect(
         # =========================
         #      kw HANDLING 
         # =========================
-        pcolor_kw = kwargs.get("pcolor_kwargs", pcolor_kw)
-        contour_kw = kwargs.get("contour_kwargs", contour_kw)
-        cbar_kw = kwargs.get("cbar_kwargs", cbar_kw)
-        cbarlabel_kw = kwargs.get("cbarlabel_kwargs", cbarlabel_kw)
-        title_kw = kwargs.get("title_kwargs", title_kw)
-        xlabel_kw = kwargs.get("xlabel_kwargs", xlabel_kw)
-        ylabel_kw = kwargs.get("ylabel_kwargs", ylabel_kw)
-        xticks_kw = kwargs.get("xticks_kwargs", xticks_kw)
-        yticks_kw = kwargs.get("yticks_kwargs", yticks_kw)
-        gridlabel_kw = kwargs.get("gridlabel_kwargs", gridlabel_kw)
-        patch_kw = kwargs.get("patch_kwargs", patch_kw)
-
         pcolor_kw = {} if pcolor_kw is None else pcolor_kw
         contour_kw = {"colors": "black", "linewidths": 3, **(contour_kw or {})}
         cbar_kw   = {} if cbar_kw is None else cbar_kw
@@ -966,8 +925,6 @@ def _show_map(
         figsize: tuple = (20, 15),
         dpi: int = 100,
         aspect: str = "equal",
-        xlabel: str | None = None,
-        ylabel: str | None = None,
         pcolor_kw: dict | None = None,
         cbar_kw: dict | None = None,
         cbarlabel_kw: dict | None = None,
@@ -984,28 +941,8 @@ def _show_map(
         map_crs = ccrs.PlateCarree(),
         data_crs = ccrs.PlateCarree(),
         gridlabel_kw: dict | None = None,
-        **kwargs,
     ):
     try:
-        pcolor_kw = kwargs.get("pcolor_kwargs", pcolor_kw)
-        cbar_kw = kwargs.get("cbar_kwargs", cbar_kw)
-        cbarlabel_kw = kwargs.get("cbarlabel_kwargs", cbarlabel_kw)
-        cbarticks_kw = kwargs.get("cbarticks_kwargs", cbarticks_kw)
-        title_kw = kwargs.get("title_kwargs", title_kw)
-        xlabel_kw = kwargs.get("xlabel_kwargs", xlabel_kw)
-        ylabel_kw = kwargs.get("ylabel_kwargs", ylabel_kw)
-        xticks_kw = kwargs.get("xticks_kwargs", xticks_kw)
-        yticks_kw = kwargs.get("yticks_kwargs", yticks_kw)
-        contour1_kw = kwargs.get("contour1_kwargs", contour1_kw)
-        contour2_kw = kwargs.get("contour2_kwargs", contour2_kw)
-        mask_kw = kwargs.get("mask_kwargs", mask_kw)
-        gridlabel_kw = kwargs.get("gridlabel_kwargs", gridlabel_kw)
-
-        if xlabel is not None:
-            xlabel_kw = {"xlabel": xlabel, **(xlabel_kw or {})}
-        if ylabel is not None:
-            ylabel_kw = {"ylabel": ylabel, **(ylabel_kw or {})}
-
         contour1_kw = {"colors": "blue", "linewidths": 2, **(contour1_kw or {})}
         contour2_kw = {"colors": "green", "linewidths": 2, **(contour2_kw or {})}
         mask_kw = {"colors": "black", "linewidths": 2, **(mask_kw or {})}
@@ -1167,8 +1104,6 @@ def _show_map_save(
         figsize: tuple = (20, 15),
         dpi: int = 100,
         aspect: str = "equal",
-        xlabel: str | None = None,
-        ylabel: str | None = None,
         pcolor_kw: dict | None = None,
         cbar_kw: dict | None = None,
         cbarlabel_kw: dict | None = None,
@@ -1187,27 +1122,8 @@ def _show_map_save(
         gridlabel_kw: dict | None = None,
         path: str = "",
         check_if_exist: bool = True,
-        **kwargs,
     ) -> None:
     try:
-        pcolor_kw = kwargs.get("pcolor_kwargs", pcolor_kw)
-        cbar_kw = kwargs.get("cbar_kwargs", cbar_kw)
-        cbarlabel_kw = kwargs.get("cbarlabel_kwargs", cbarlabel_kw)
-        cbarticks_kw = kwargs.get("cbarticks_kwargs", cbarticks_kw)
-        title_kw = kwargs.get("title_kwargs", title_kw)
-        xlabel_kw = kwargs.get("xlabel_kwargs", xlabel_kw)
-        ylabel_kw = kwargs.get("ylabel_kwargs", ylabel_kw)
-        xticks_kw = kwargs.get("xticks_kwargs", xticks_kw)
-        yticks_kw = kwargs.get("yticks_kwargs", yticks_kw)
-        contour1_kw = kwargs.get("contour1_kwargs", contour1_kw)
-        contour2_kw = kwargs.get("contour2_kwargs", contour2_kw)
-        mask_kw = kwargs.get("mask_kwargs", mask_kw)
-        gridlabel_kw = kwargs.get("gridlabel_kwargs", gridlabel_kw)
-
-        if xlabel is not None:
-            xlabel_kw = {"xlabel": xlabel, **(xlabel_kw or {})}
-        if ylabel is not None:
-            ylabel_kw = {"ylabel": ylabel, **(ylabel_kw or {})}
         filename = path + dataset[variable].name.strip()
         if contour1_show:
             filename = filename + f"_{contour1_name}"
@@ -1289,8 +1205,6 @@ def _show_map_interactive_Jupyter(
         figsize: tuple = (20, 15),
         dpi: int = 100,
         aspect: str = "equal",
-        xlabel: str | None = None,
-        ylabel: str | None = None,
         pcolor_kw: dict | None = None,
         cbar_kw: dict | None = None,
         cbarlabel_kw: dict | None = None,
@@ -1309,27 +1223,8 @@ def _show_map_interactive_Jupyter(
         gridlabel_kw: dict | None = None,
         path: str = "",
         check_if_exist: bool = True,
-        **kwargs,
     ) -> None:
     try:
-        pcolor_kw = kwargs.get("pcolor_kwargs", pcolor_kw)
-        cbar_kw = kwargs.get("cbar_kwargs", cbar_kw)
-        cbarlabel_kw = kwargs.get("cbarlabel_kwargs", cbarlabel_kw)
-        cbarticks_kw = kwargs.get("cbarticks_kwargs", cbarticks_kw)
-        title_kw = kwargs.get("title_kwargs", title_kw)
-        xlabel_kw = kwargs.get("xlabel_kwargs", xlabel_kw)
-        ylabel_kw = kwargs.get("ylabel_kwargs", ylabel_kw)
-        xticks_kw = kwargs.get("xticks_kwargs", xticks_kw)
-        yticks_kw = kwargs.get("yticks_kwargs", yticks_kw)
-        contour1_kw = kwargs.get("contour1_kwargs", contour1_kw)
-        contour2_kw = kwargs.get("contour2_kwargs", contour2_kw)
-        mask_kw = kwargs.get("mask_kwargs", mask_kw)
-        gridlabel_kw = kwargs.get("gridlabel_kwargs", gridlabel_kw)
-
-        if xlabel is not None:
-            xlabel_kw = {"xlabel": xlabel, **(xlabel_kw or {})}
-        if ylabel is not None:
-            ylabel_kw = {"ylabel": ylabel, **(ylabel_kw or {})}
         contour_option = []
         for var in list(dataset.data_vars.keys()):
             if "long_name" in dataset[var].attrs and "mask" in dataset[var].attrs["long_name"]:
@@ -1905,9 +1800,7 @@ def _panel(
     common_kw: dict | None = None,
     map_kw: dict | None = None,
     contours_kw: list | None = None,
-    title: str | None = None,
     verbose: bool = True,
-    **kwargs,
     ):
     """
     Draw one complete titled panel.
@@ -1928,9 +1821,6 @@ def _panel(
     contours_kw = contours_kw or [{"colors": "black", "linewidths": 2}] * len(contours)
     map_kw = map_kw or {}
     common_kw = common_kw or {}
-
-    if title is not None:
-        common_kw.setdefault("title_kw", {})["label"] = title
 
     if verbose and len(contours) != len(contours_kw):
         print(
