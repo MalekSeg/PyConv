@@ -942,6 +942,7 @@ def _show_map(
         contour1_kw = {"colors": "blue", "linewidths": 2, **(contour1_kw or {})}
         contour2_kw = {"colors": "green", "linewidths": 2, **(contour2_kw or {})}
         mask_kw = {"colors": "black", "linewidths": 2, **(mask_kw or {})}
+        title_kw = {**(title_kw or {})}
         data = dataset[variable]
         
         if len(data.dims) < 3:
@@ -1007,7 +1008,8 @@ def _show_map(
             number_of_objects2 = len(np.unique(contour2)) - 1
             title = title + f"{contour2_name} : {number_of_objects2}"
 
-        title_kw["label"] = title
+        if title_kw.get("label") is None:
+            title_kw["label"] = title
         
         # Plot
         fig, ax, cbar = _map(
