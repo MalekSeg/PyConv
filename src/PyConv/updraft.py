@@ -393,34 +393,30 @@ def _Mb(updraft: xr.DataArray, rho: xr.DataArray, W: xr.DataArray):
     try:
         Mb = xr.zeros_like(rho, dtype=np.float32)
         # Get object labels (exclude background = 0)
-        object_ids = np.unique(UP.values)
+        object_ids = np.unique(updraft.values)
         object_ids = object_ids[object_ids != 0]
-        # Compute cell surface (assumes regular grid — optional to improve)
-        dx = float(UP.coords["x"].diff("x").mean())
-        dy = float(UP.coords["y"].diff("y").mean())
+        # Compute cell surface (assumes regular grid)
+        dx = float(np.abs(updraft.coords["x"].diff("x").mean().item()))
+        dy = float(np.abs(updraft.coords["y"].diff("y").mean().item()))
         S = dx * dy
         for obj_id in object_ids:
             # 2D mask of current object (y,x)
-            mask2d = UP == obj_id
-            if mask2d:
+            mask2d = updraft == obj_id
+            if mask2d.any():
                 # Extend to 3D mask (z,y,x)
                 mask3d = mask2d.expand_dims(z=rho.coords["z"])
-            else:
-                mask3d = mask2d
-            # Masked rho and W
-            rho_obj = rho.where(mask3d)
-            W_obj = W.where(mask3d)
-            # Mb at each level averaged horizontally in current updraft
-            Mb_obj = rho_obj * W_obj * S
-            Mb_mean = Mb_obj.mean(dim=("y", "x"), skipna=True)
-            # Inject values only where mask applies
-            Mb = Mb.where(~mask3d, Mb_obj)
+                # Masked rho and W
+                rho_obj = rho.where(mask3d)
+                W_obj = W.where(mask3d)
+                # Mb at each level in current updraft
+                Mb_obj = rho_obj * W_obj * S
+                Mb = Mb.where(~mask3d, Mb_obj)
         
         return Mb
     except Exception:
         print("_Mb failed")
         traceback.print_exc()
-        return
+        return Mb
 
 
 def _Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.DataArray,

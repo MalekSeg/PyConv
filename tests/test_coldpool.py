@@ -58,3 +58,39 @@ def test_hmix():
     )
     assert hmix.shape == (ny, nx)
     assert (hmix.values > 0).all()
+
+
+def test_interp_z1d():
+    z = np.array([0, 100, 200, 300])
+    vals = xr.DataArray(
+        np.tile(np.array([10.0, 20.0, 30.0, 40.0]).reshape(4, 1, 1), (1, 2, 2)),
+        dims=["z", "y", "x"],
+        coords={"z": z, "y": [0, 1], "x": [0, 1]},
+    )
+    v_at_150 = coldpool._interp_z1D(dim_z="z", variable=vals, z_interp=150.0)
+    assert v_at_150.shape == (2, 2)
+    assert np.isclose(v_at_150.values[0, 0], 25.0)
+
+
+def test_differentiate():
+    y = np.linspace(0, 1000, 11)
+    x = np.linspace(0, 1000, 11)
+    field = np.tile(x, (11, 1))
+    df_dy, df_dx = coldpool._differentiate_yx_linear(variable=field, y=y, x=x)
+    assert np.allclose(df_dy, 0.0)
+    assert np.allclose(df_dx, 1.0)
+
+
+def test_vorticity():
+    nz, ny, nx = 4, 8, 8
+    z = np.linspace(0, 3000, nz)
+    y = np.linspace(0, 8000, ny)
+    x = np.linspace(0, 8000, nx)
+    U = xr.DataArray(np.zeros((nz, ny, nx)), dims=["z", "y", "x"], coords={"z": z, "y": y, "x": x})
+    V = xr.DataArray(np.zeros((nz, ny, nx)), dims=["z", "y", "x"], coords={"z": z, "y": y, "x": x})
+    W = xr.DataArray(np.zeros((nz, ny, nx)), dims=["z", "y", "x"], coords={"z": z, "y": y, "x": x})
+    
+    vx, vy, vz = coldpool._vorticity(dim_x="x", dim_y="y", dim_z="z", U=U, V=V, W=W, verbose=False)
+    assert vx.shape == (nz - 1, ny, nx)
+    assert vy.shape == (nz - 1, ny, nx)
+    assert vz.shape == (nz - 1, ny, nx)

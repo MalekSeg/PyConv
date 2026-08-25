@@ -12,6 +12,16 @@ def test_dz():
     assert dz[0] == 0.0
 
 
+def test_merge_labels():
+    mask = np.array([
+        [0, 1, 2],
+        [0, 1, 2],
+        [0, 0, 0]
+    ])
+    merged = util._merge_labels(mask)
+    assert merged.shape == mask.shape
+
+
 def test_merge_labels_periodic():
     mask = np.array([
         [False, False, True, True, True],
@@ -38,6 +48,10 @@ def test_keep_touching_labels():
         [0, 0, 0]
     ])
     result = util._keep_touching_labels(mask1, mask2)
-    # Label 1 touches mask2, Label 2 does not
     assert np.any(result == 1)
     assert not np.any(result == 2)
+
+
+def test_create_discrete_colormap():
+    cmap = util.create_discrete_colormap(cmap="viridis", num_colors=5)
+    assert cmap is not None

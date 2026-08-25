@@ -315,8 +315,8 @@ def _Lorg_alltimes(
             
         return Lorg, Iorg
     except Exception:
-        print(f"_Lorg_alltimes failed:\n{traceback.print_exc()}")
-        return
+        print(f"_Lorg_alltimes failed:\n{traceback.format_exc()}")
+        return None, None
 
 
 def _squallorg(
@@ -475,13 +475,10 @@ def _squallorg_alltimes(
                 pbar.close()
             else:
                 end_time = timeit.time()
-                print(f"squallorg... Done "+
-                      f"\t({end_time - start_time:.2f}s)")
-            
         return squallstate, squallorg
     except Exception:
-        print(f"_squallorg_alltimes failed:\n{traceback.print_exc()}")
-        return
+        print(f"_squallorg_alltimes failed:\n{traceback.format_exc()}")
+        return None, None
 
 
 
