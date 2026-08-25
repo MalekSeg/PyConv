@@ -71,14 +71,18 @@ def _make_xarray_plottable(coords: list,
         else:
             dataarray = xarray
         
-        # List missing coords
-        ALL_COORDS = coords
-        dataarray_coords = list(dataarray.coords)
-        missing_coords = list(set(ALL_COORDS) - set(dataarray_coords))
+        # List missing dims
+        ALL_DIMS = coords
+        dataarray_dims = list(dataarray.dims)
+        missing_dims = [c for c in ALL_DIMS if c not in dataarray_dims]
         
-        # Add missing coords
-        for missing_coord in missing_coords:
-            dataarray = dataarray.assign_coords({missing_coord: 0}).expand_dims({missing_coord: 1})
+        # Add missing dims
+        for missing_dim in missing_dims:
+            if missing_dim in dataarray.coords:
+                coord_val = dataarray.coords[missing_dim].values
+                dataarray = dataarray.drop_vars(missing_dim).expand_dims({missing_dim: [coord_val.item() if coord_val.ndim == 0 else coord_val[0]]})
+            else:
+                dataarray = dataarray.expand_dims({missing_dim: [0]})
         
         # Transpose coords in the right order
         return dataarray.transpose(coords[0], coords[1], coords[2], coords[3])
