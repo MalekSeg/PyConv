@@ -770,13 +770,20 @@ def _stats_plot_dict(
 def _stats_pdf_ldg(
         csvdata: dict,
         var: str,
-        ldg_config: dict,
-        alpha: float,
+        ldg_config: dict | None = None,
+        alpha: float = 0.6,
         title: str = "",
         xlabel: str = "",
         density: bool = True,
         cdf: bool = True,
-        element: str = "step"):
+        element: str = "step",
+        filter_zeros: bool = True,
+        squall_manual_config: dict | None = None,
+        legend_config: dict | None = None,
+        xmin: float | None = None,
+        xmax: float | None = None,
+        **kwargs):
+    config = squall_manual_config or ldg_config or legend_config or {}
     ldg_rem = np.array([])
     ldg_des = np.array([])
     popcorn = np.array([])
@@ -786,7 +793,7 @@ def _stats_pdf_ldg(
     i = 0
     for key, dic in csvdata.items():
         label = None
-        for k, v in legend_config.items():
+        for k, v in config.items():
             if k in key:
                 label = v.get("label")
                 break
