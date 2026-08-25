@@ -777,13 +777,101 @@ def _stats_pdf_ldg(
         density: bool = True,
         cdf: bool = True,
         element: str = "step",
+        categories: dict | None = None,
+        mean: bool = False,
         filter_zeros: bool = True,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        pdf_cdf_kw: dict | None = None,
+        fig = None,
+        ax = None,
+        verbose: bool = True,
         squall_manual_config: dict | None = None,
         legend_config: dict | None = None,
         xmin: float | None = None,
         xmax: float | None = None,
         **kwargs):
+    """
+    Plots probability density functions (PDF) or CDF across simulations.
+    Supports either dynamic `categories` dictionary or traditional `legend_config`.
+    """
     config = squall_manual_config or ldg_config or legend_config or {}
+
+    if categories is not None:
+        category_data = {label: [] for label in categories.keys()}
+        pdf_cdf_kw = pdf_cdf_kw or {}
+        pdf_cdf_kw.setdefault("hist_kw", {})
+
+        for i, (key, dic) in enumerate(csvdata.items(), start=0):
+            label = None
+            for k, v in config.items():
+                if k in key:
+                    label = v.get("label")
+                    break
+            
+            x = np.array(csvdata[key][var], dtype=float)
+            if filter_zeros:
+                mask = ((x != 0) & ~np.isnan(x))
+            else:
+                mask = ~np.isnan(x)
+            x = x[mask]
+
+            if x.size == 0:
+                if verbose:
+                    print(f"Simu {i:>2d}: {key:<50}\tfull NaN or zero values - skip")
+                continue
+            
+            if mean:
+                x = np.array([np.mean(x)])
+            
+            if label in category_data:
+                category_data[label].append(x)
+            else:
+                label = "not in category : SKIP"
+            
+            if verbose:
+                print(f"Simu {i:>2d}: {key:<50}\t{label}")
+        
+        for label, cat_cfg in categories.items():
+            data = np.concatenate(category_data[label]) if category_data[label] else np.array([])
+            pdf_cdf_kw["hist_kw"]["edgecolor"] = cat_cfg.get("color")
+            pdf_cdf_kw["hist_kw"]["linestyle"] = cat_cfg.get("linestyle", "-")
+            if data.flatten().size >= 1:
+                if fig is None:
+                    fig, ax = plots._pdf_cdf(
+                        data=data,
+                        label=cat_cfg.get("name", label),
+                        title=title,
+                        xlabel=xlabel,
+                        density=density,
+                        cdf=cdf,
+                        element=element,
+                        alpha=alpha,
+                        **pdf_cdf_kw
+                    )
+                else:
+                    fig, ax = plots._pdf_cdf(
+                        data=data,
+                        fig=fig,
+                        ax=ax,
+                        label=cat_cfg.get("name", label),
+                        title=title,
+                        xlabel=xlabel,
+                        density=density,
+                        cdf=cdf,
+                        element=element,
+                        alpha=alpha,
+                        **pdf_cdf_kw
+                    )
+        
+        if ax is not None:
+            if xlim is not None:
+                ax.set_xlim(xlim)
+            if ylim is not None:
+                ax.set_ylim(ylim)
+        return fig, ax
+
+    # Traditional popcorn/ldg/desag/doute mode
     ldg_rem = np.array([])
     ldg_des = np.array([])
     popcorn = np.array([])
@@ -799,7 +887,7 @@ def _stats_pdf_ldg(
                 break
         x_vals = csvdata[key][var]
         x = np.array(x_vals, dtype=float)
-        mask = ((x != 0) & ~np.isnan(x))
+        mask = ((x != 0) & ~np.isnan(x)) if filter_zeros else ~np.isnan(x)
         x = x[mask]
         if label == "popcorn":
             popcorn = np.concatenate((popcorn, x))
@@ -813,7 +901,8 @@ def _stats_pdf_ldg(
             doute = np.concatenate((doute, x))
             
         i += 1
-        print(f"Simu {i}\t{key}\t{label}")
+        if verbose:
+            print(f"Simu {i}\t{key}\t{label}")
 
     fig, ax = plots._pdf_cdf(
         data=popcorn,
@@ -822,7 +911,9 @@ def _stats_pdf_ldg(
         cdf=cdf,
         element=element,
         alpha=alpha,
-        label="popcorn"
+        label="popcorn",
+        fig=fig,
+        ax=ax,
     )
     fig, ax = plots._pdf_cdf(
         data=ldg_rem,
@@ -870,6 +961,11 @@ def _stats_pdf_ldg(
         alpha=alpha,
         label="doute"
     )
+    if ax is not None:
+        if xlim is not None:
+            ax.set_xlim(xlim)
+        if ylim is not None:
+            ax.set_ylim(ylim)
     return fig, ax
 
 
