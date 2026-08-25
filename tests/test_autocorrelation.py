@@ -1,6 +1,5 @@
 import pytest
 import numpy as np
-import xarray as xr
 from PyConv import autocorrelation
 
 

@@ -1,6 +1,5 @@
 import pytest
 import numpy as np
-import xarray as xr
 from scipy.ndimage import label
 from PyConv import util
 
