@@ -636,6 +636,7 @@ def _wlift(
         comp_v: xr.DataArray,
         comp_w: xr.DataArray,
         comp_hcp: xr.DataArray,
+        zwlift: float | None = None,
         zshear: float = 1000,
         shear_threshold: float = 1,
         nx: int = 2,
@@ -645,9 +646,9 @@ def _wlift(
     profile = U_profile.isel({dim_z: slice(0, izshear)})
     shear   = profile.differentiate(dim_z).mean() * 1e3
 
-    ix         = np.where(~np.isnan(comp_hcp.values))[0]
-    ix_wlift2  = None
-    xleft2     = None
+    ix = np.where(~np.isnan(comp_hcp.values))[0]
+    ix_wlift2 = None
+    xleft2 = None
     if shear <= -shear_threshold:
         ix_wlift1 = ix[0] - 1
     elif shear >= shear_threshold:
@@ -658,7 +659,8 @@ def _wlift(
         xleft2    = x[ix_wlift2]
     xleft1 = x[ix_wlift1]
     
-    zwlift   = comp_hcp.max().item()
+    if zwlift is None:
+        zwlift = comp_hcp.max().item()
     i_zwlift = np.abs(z - zwlift).argmin().item() + 1 
     if i_zwlift == 0:
         zbot = 0
