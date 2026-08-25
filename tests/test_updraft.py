@@ -85,3 +85,6 @@ def test_Mb_alltimes(sample_dataset):
     )
     assert mb_all is not None
     assert "time" in mb_all.dims
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])

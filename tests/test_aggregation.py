@@ -97,3 +97,6 @@ def test_squallorg_alltimes(sample_dataset):
     assert len(state_da) == len(time)
     assert len(score_da) == len(time)
     assert state_da.values[0] == "squall"
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])

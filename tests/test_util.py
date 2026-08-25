@@ -55,3 +55,6 @@ def test_keep_touching_labels():
 def test_create_discrete_colormap():
     cmap = util.create_discrete_colormap(cmap="viridis", num_colors=5)
     assert cmap is not None
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])

@@ -81,3 +81,6 @@ def test_composite_times(sample_dataset):
     )
     assert comp is not None
     assert count >= 0
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])

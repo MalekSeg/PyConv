@@ -50,3 +50,6 @@ def test_precipitation(sample_dataset):
     precip = physics._precipitation(QR=ds.QR, rho=rho, verbose=False)
     assert precip.shape == ds.QR.shape
     assert (precip.values >= 0).all()
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])

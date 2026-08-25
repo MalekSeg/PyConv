@@ -51,3 +51,6 @@ def test_compute_organization():
     assert "I_org" in result
     assert "L_org" in result
     assert isinstance(result["I_org"], (float, np.floating))
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])

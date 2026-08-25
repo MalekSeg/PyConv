@@ -47,3 +47,6 @@ def test_stats_plot_r():
     assert fig is not None
     assert ax is not None
     plt.close(fig)
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])

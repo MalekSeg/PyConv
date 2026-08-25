@@ -64,3 +64,6 @@ def test_write_nc(tmp_path):
     )
     netcdf._write_nc(ds, filename="test_output", savepath=str(tmp_path))
     assert os.path.exists(tmp_path / "test_output.nc")
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])

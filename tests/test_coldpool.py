@@ -103,3 +103,35 @@ def test_launch_algorithm(sample_dataset):
     assert "GUST" in algo
     assert "DENS" in algo
     assert "hcp" in algo
+
+
+def test_launch_algorithm_alltimes(sample_dataset):
+    ds = sample_dataset
+    dim_x, dim_y, dim_z, dim_time = "x", "y", "z", "time"
+    profile = ds.U.mean(dim=[dim_x, dim_y], skipna=True)
+    U_anomaly = ds.U - profile
+
+    algo = coldpool._launch_algorithm_alltimes(
+        dim_x=dim_x,
+        dim_y=dim_y,
+        dim_z=dim_z,
+        dim_time=dim_time,
+        T=ds.TABS,
+        P=ds.p + ds.PP,
+        U=ds.U,
+        V=ds.V,
+        QV=ds.QV,
+        U_anomaly=U_anomaly,
+        verbose=False,
+        progress_bar=False,
+    )
+    assert algo is not None
+    assert "hmix" in algo
+    assert "GUST" in algo
+    assert "DENS" in algo
+    assert "hcp" in algo
+    assert len(algo.time) == len(ds.time)
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])

@@ -87,3 +87,6 @@ def test_eccentricity(sample_dataset):
     ecc, mask = autocorrelation._eccentricity(image=ac, threshold=0.5, verbose=False)
     assert isinstance(ecc, (float, np.floating))
     assert ecc >= 0
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "-s"])
