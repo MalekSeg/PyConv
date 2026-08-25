@@ -1,18 +1,13 @@
 #%%
-import os
-import re
-import pandas as pd
 import xarray as xr
 import numpy as np
 import imageio.v3 as imageio
 import plotly.graph_objects as go
 import matplotlib.pyplot as plt
-from matplotlib.lines import Line2D
-from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.figure import Figure
 from matplotlib.axes import Axes
 from matplotlib.patches import Rectangle
-from collections import defaultdict
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
 import ipywidgets as widgets
