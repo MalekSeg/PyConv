@@ -239,8 +239,18 @@ def _write_nc(Dataset: xr.Dataset, filename="history", savepath="", mode="w",
         filepath = filename.with_suffix(".nc")
     else:
         filepath = _check_filename(filepath=filename, extension=".nc")
+    # Sanitize boolean attributes for NetCDF4 compatibility
+    ds_to_save = Dataset.copy()
+    for k, v in list(ds_to_save.attrs.items()):
+        if isinstance(v, bool):
+            ds_to_save.attrs[k] = str(v)
+    for var in list(ds_to_save.variables):
+        for k, v in list(ds_to_save[var].attrs.items()):
+            if isinstance(v, bool):
+                ds_to_save[var].attrs[k] = str(v)
+
     # Save dataset
-    Dataset.to_netcdf(filepath, mode=mode)
+    ds_to_save.to_netcdf(filepath, mode=mode)
     print(f"File Saved as {filepath}")
     
     return

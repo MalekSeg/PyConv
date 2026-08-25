@@ -30,6 +30,7 @@ dependencies = [
     "pandas",
     "tqdm",
     "cloudmetrics",
+    "pytest",
 ]
 
 [tool.hatch.build.targets.wheel]

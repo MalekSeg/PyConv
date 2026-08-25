@@ -305,15 +305,25 @@ def _map(
     # =========================
     #      kw HANDLING 
     # =========================
-    title_kw = {"label": "", "fontsize": 30, **(title_kw or {})}
-    xlabel_kw = {"xlabel": "x", "fontsize": 20, **(xlabel_kw or {})}
-    ylabel_kw = {"ylabel": "y", "fontsize": 20, **(ylabel_kw or {})}
+    user_title = dict(title_kw or {})
+    default_title = {"label": "", "fontsize": 30} if "size" not in user_title else {"label": ""}
+    title_kw = {**default_title, **user_title}
+
+    user_xlabel = dict(xlabel_kw or {})
+    default_xlabel = {"xlabel": "x", "fontsize": 20} if "size" not in user_xlabel else {"xlabel": "x"}
+    xlabel_kw = {**default_xlabel, **user_xlabel}
+
+    user_ylabel = dict(ylabel_kw or {})
+    default_ylabel = {"ylabel": "y", "fontsize": 20} if "size" not in user_ylabel else {"ylabel": "y"}
+    ylabel_kw = {**default_ylabel, **user_ylabel}
+
     pcolor_kw = {} if pcolor_kw is None else pcolor_kw
     cbar_kw   = {} if cbar_kw is None else cbar_kw
-    cbarlabel_kw = {
-        "label": "", "fontsize": 15, "labelpad": 20,
-        **(cbarlabel_kw or {})
-        }
+
+    user_cbarlabel = dict(cbarlabel_kw or {})
+    default_cbarlabel = {"label": "", "fontsize": 15, "labelpad": 20} if "size" not in user_cbarlabel else {"label": "", "labelpad": 20}
+    cbarlabel_kw = {**default_cbarlabel, **user_cbarlabel}
+
     cbarticks_kw = {
         "labelsize": 15, "rotation": 0,
         **(cbarticks_kw or {})
