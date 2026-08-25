@@ -676,6 +676,10 @@ def _wlift(
         Ulift2 = np.sqrt(ulift2**2 + vlift2**2 + wlift2**2)
         Ulift = (Ulift1 + Ulift2) / 2
     else:
+        ulift2 = None
+        vlift2 = None
+        wlift2 = None
+        Ulift2 = None
         Ulift = Ulift1
 
     dx = util._dz(x, add_0=False)[0]
@@ -688,76 +692,6 @@ def _wlift(
         ulift1, vlift1, wlift1, Ulift1,
         ulift2, vlift2, wlift2, Ulift2,
         Ulift)
-
-
-def OLD_hovmoller(
-    dim_x, 
-    dim_y,
-    dim_time,
-    field,
-    field_extreme,
-    ):
-    """
-    Compute a Hovmöller composite of 'field' centered on 
-    extremes of 'field_extreme'.
-
-    Parameters
-    ----------
-    field : xr.DataArray, shape (time, y, x)
-        Field to composite.
-        
-    field_extreme : xr.DataArray, shape(time, y ,x)
-        Field used to detect extremes.
-
-    dim_time, dim_x, dim_y : str
-        Dimension names.
-
-    Returns
-    -------
-    field_centered : xr.DataArray, shape(time, x)
-        Hovmöller.
-
-    max_x_per_t : xr.DataArray, shape(time, x)
-        Extremes position compared to the half time
-        extreme.
-    """
-    # --- Grid properties ---
-    x  = field[dim_x]
-    nx = len(x)
-    cx = nx // 2
-    dx = float(x[1] - x[0])
-
-    time = field[dim_time]
-    nt   = len(time)
-    dt   = float(time[1] - time[0])
-
-    # ── Reduce y, slice time ──────────────────────────────────────────────────────
-    t_mid = nt // 2
-    half = nt // 2 - 1 
-    t_start = t_mid - half
-    t_end = t_mid + half
-    field_x = field.isel({dim_time: slice(t_start, t_end)}).mean(dim=dim_y)  # (nt, x)
-    field_extreme_x = field_extreme.isel({dim_time: slice(t_start, t_end)}).mean(dim=dim_y)  # (nt, x)
-
-    # ── Re-center x on the max-PREC position at t_mid ──────────────────────────────
-    x0_idx = int(field_extreme.values[half].argmax())
-    shift = nx // 2 - x0_idx
-    x_centered = (np.arange(nx) - nx // 2) * dx
-    t_centered = time.values[t_start:t_end] - t0
-    t_centered = t_centered - t_centered[half]
-
-    # ── Intrinsically centered DataArray ─────────────────────────────────────────
-    field_centered = field_x.roll(
-        {dim_x: shift}, roll_coords=False
-    ).assign_coords({dim_x: x_centered, dim_time: t_centered})
-    field_extreme_centered = field_extreme_x.roll(
-        {dim_x: shift}, roll_coords=False
-    ).assign_coords({dim_x: x_centered, dim_time: t_centered})
-
-    # max_x_per_t = x_centered[field_centered.values.argmax(axis=1)]
-    max_x_per_t = x_centered[field_extreme_centered.values.argmax(axis=1)]
-
-    return field_centered, max_x_per_t
 
 
 def _hovmoller_composite(
