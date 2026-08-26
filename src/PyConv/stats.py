@@ -1,9 +1,5 @@
 import os
 import re
-import traceback
-from collections import defaultdict
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -11,6 +7,8 @@ from matplotlib.lines import Line2D
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from matplotlib.axes import Axes
+from collections import defaultdict
+import traceback
 
 
 def _load_sim_csv(
