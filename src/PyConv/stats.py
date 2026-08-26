@@ -728,12 +728,6 @@ def _plot_stat(
         return None
 
 
-# Aliases
-plot_stat = _plot_stat
-_stats_plot = _plot_stat
-_stats_plot_R = _plot_stat
-
-
 def _stats_plot_dict(
         csvdata: dict,
         title: str,
