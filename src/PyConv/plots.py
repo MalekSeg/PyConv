@@ -1997,3 +1997,16 @@ def _animate(
     except Exception:
         print(f"_animate failed\n{traceback.format_exc()}")
         return None
+
+
+#-----------------------------------------------------------------------------
+# Statistical functions (re-exported from PyConv.stats for backward compatibility)
+#-----------------------------------------------------------------------------
+from PyConv.stats import (
+    _load_sim_csv,
+    _group_sim_csv,
+    _stats_plot_R,
+    _stats_plot_dict,
+    _stats_pdf_ldg,
+)
+
