@@ -1,16 +1,17 @@
 import os
 import re
-import pandas as pd
+import traceback
+from collections import defaultdict
+from pathlib import Path
+
 import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
-from matplotlib.figure import Figure
-from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 from matplotlib.colors import Normalize
-from collections import defaultdict
-import traceback
-from PyConv import plots
-pd.set_option('display.max_colwidth', None)
+from matplotlib.figure import Figure
+from matplotlib.axes import Axes
+
 
 def _load_sim_csv(
         directory: str,
@@ -55,6 +56,7 @@ def _load_sim_csv(
                 break # To not match several variables at the same time
 
     return data_dict
+
 
 def _group_sim_csv(
         csvdata: dict, 
@@ -160,8 +162,6 @@ def _stats_plot_R(
     Marker type = f(subsidence from hPad_config)
     Ignores zero values in x/y for statistics.
     legend1 and legend2 are generic (user-defined meaning and titles).
-
-    [Full docstring parameters remain the same...]
     """
     # =========================
     #      kw HANDLING 
@@ -253,7 +253,6 @@ def _stats_plot_R(
         # =========================
         #      LOOP ON EACH SIM     
         # =========================
-        # Lists to hold handles and labels for each legend
         legend1_config = legend1_config or {}
         legend2_config = legend2_config or {}
         
@@ -276,7 +275,7 @@ def _stats_plot_R(
                         else:
                             plot_kw["marker"] = v1.get("marker", "o")
                         handles1_kw["marker"] = v1.get("marker", "o")
-                        legend1_print = f"\t{v1.get("val")}"
+                        legend1_print = f"\t{v1.get('val')}"
                         break
                 # Skip only if legend1_config exists but no match found
                 if legend1_label is None:
@@ -308,12 +307,10 @@ def _stats_plot_R(
                     cmap_vals = [cfg["val"] for cfg in legend2_config.values()]
                     cmap_norm = Normalize(vmin=min(cmap_vals), vmax=max(cmap_vals))
                 except Exception:
-                    # si la structure n'est pas conforme, on n'utilise pas la normalisation
                     cmap_norm = None
             else:
                 cmap_norm = None
                 
-            # Choix de la couleur : normalisée si legend2_norm existe, sinon couleur par défaut
             if cmap_norm is not None and legend2_val is not None:
                 plot_kw["color"] = cmap_obj(cmap_norm(legend2_val))
                 handles2_kw["color"] = cmap_obj(cmap_norm(legend2_val))
@@ -333,8 +330,6 @@ def _stats_plot_R(
             x_raw = dic[x_var]
             y_raw = dic[y_var]
             
-            # Normalize scalars to single-element lists up front
-            # so that later the mapping treat element by element correctly
             if isinstance(x_raw, str):
                 x_raw = [x_raw]
             if isinstance(y_raw, str):
@@ -356,13 +351,12 @@ def _stats_plot_R(
                     return True
                 return False
             
-            # Ignore NaN or inf (both numeric and str)
+            # Ignore NaN or inf
             mask_valid = np.array([
                 not (_is_nan_like(xv) or _is_nan_like(yv)
                      or _is_inf_like(xv) or _is_inf_like(yv))
                 for xv, yv in zip(x_raw, y_raw)
             ])
-            # Apply mask on raw data
             x_raw = [v for v, m in zip(x_raw, mask_valid) if m]
             y_raw = [v for v, m in zip(y_raw, mask_valid) if m]
             # =========================
@@ -436,7 +430,7 @@ def _stats_plot_R(
                 Xerr = xscale*xsem
                 Yerr = yscale*ysem
                 ax.errorbar(X, Y, xerr=Xerr, yerr=Yerr, **plot_kw)
-                if annotate: # Show simulation index
+                if annotate:
                     ax.annotate(str(i), xy=(X, Y), **annotate_kw)
             else:
                 X = xscale*x
@@ -509,12 +503,12 @@ def _stats_plot_R(
                 handles=[h[1] for h in sorted_handles],
                 **legend2_kw
             )
-        # plt.show()
         return fig, ax
     except Exception:
-        print(f"_plot_R failed\n{traceback.format_exc()}")
+        print(f"_stats_plot_R failed\n{traceback.format_exc()}")
         return None
-   
+
+
 def _stats_plot_dict(
         csvdata: dict,
         title: str,
@@ -537,51 +531,42 @@ def _stats_plot_dict(
     """
     Plot y = f(shear)
     Marker color = f(subsidence values from 'legend1_config')
-
-    [Full docstring parameters remain the same...]
     """
     try:
-        # Lists to hold handles and labels
         legend_config = legend_config or {}
         legend_handles = {}
 
         cmap_obj = plt.get_cmap(cmap)
 
-        # Normalization based on legend2 numeric labels (if available)
         if legend_config:
             try:
                 cmap_vals = [cfg["val"] for cfg in legend_config.values()]
                 cmap_norm = Normalize(vmin=min(cmap_vals), vmax=max(cmap_vals))
             except Exception:
-                # si la structure n'est pas conforme, on n'utilise pas la normalisation
                 cmap_norm = None
         else:
             cmap_norm = None
         
         fig, ax = plt.subplots(1, 1, figsize=(7, 5))
         
-        # Loop on each simulation
         i = 0
         for key, dic in csvdata.items():
-            # ---- Identify x value ----
             xval = None
             for xkey, xdic in xconfig.items():
                 if xkey in key:
                     xval = xdic.get("val")
-                    break  # Only one shear matches
+                    break
             if xval is None:
-                    continue  # Ignore sims without x values
+                continue
             
-            # ---- Identify y value ----
             yval = None
             for ykey, ydic in yconfig.items():
                 if ykey in key:
                     yval = ydic.get("val")
-                    break  # Only one shear matches
+                    break
             if yval is None:
-                    continue  # Ignore sims without selected y values
+                continue
             
-            # ---- Find legend1 (color) if config provided ----
             legend_label = None
             legend_val = None
             if legend_config:
@@ -589,18 +574,16 @@ def _stats_plot_dict(
                     if legend_key in key:
                         legend_label = legend_vals.get("label")
                         legend_val = legend_vals.get("val")
-                        break  # Only one subsidence matches
+                        break
                 if legend_label is None:
-                        continue  # Ignore sims without selected subsidences
+                    continue
             
             i += 1
             print(f"{i}: {key}\t{xval}\t{yval}")
 
-            # Colormap for the current subsidence
             if cmap_norm is not None and legend_val is not None:
                 color = cmap_obj(cmap_norm(legend_val))
             else:
-                # fallback : couleur fixe (on prend milieu de la colormap)
                 color = cmap_obj(0.5)
             
             ax.scatter(
@@ -610,13 +593,12 @@ def _stats_plot_dict(
                 color=color,
                 alpha=alpha,
                 linestyle='None'
-                )
+            )
                 
-            if annotate: # Show simulation index
+            if annotate:
                 ax.annotate(str(i), xy=(xval, yval), fontsize=8,
                             textcoords="offset points", xytext=(1, 2))
 
-            # legend handle once
             if legend_config and (legend_label is not None) and (legend_label not in legend_handles):
                 legend_handles[legend_label] = Line2D(
                     [], [], 
@@ -625,7 +607,7 @@ def _stats_plot_dict(
                     linestyle='None',
                     markersize=6, 
                     label=f"{legend_label}"
-                    )
+                )
         
         ax.tick_params("x", rotation=ticksrot)
         if xscale != 1.0:
@@ -638,16 +620,15 @@ def _stats_plot_dict(
         ax.set_ylim(ylim)
         ax.set_title(title)
 
-        # --- Legends only if title is not None ---
         if legend_title and len(legend_handles) > 0:
             legend = ax.legend(
                 handles = list(legend_handles.values()), 
-                title = legend_title,
+                title = legend_title, 
                 fontsize = 8, 
                 title_fontsize = 8,
                 framealpha = alpha_legend,
                 loc = legend_loc
-                )
+            )
             ax.add_artist(legend)
 
         ax.grid()
@@ -658,11 +639,12 @@ def _stats_plot_dict(
         print(f"_plot_dict failed\n{traceback.format_exc()}")
         return None
 
+
 def _stats_pdf_ldg(
         csvdata: dict,
         var: str,
-        legend_config: dict,
-        categories: dict,  # NEW: {label: {"name": str, "color": str}, ...}
+        legend_config: dict | None = None,
+        categories: dict | None = None,
         mean: bool = True,
         filter_zeros: bool = True,
         xlim: tuple[float, float] | None = None,
@@ -670,20 +652,49 @@ def _stats_pdf_ldg(
         pdf_cdf_kw: dict | None = {},
         fig = None,
         ax = None,
-        verbose: bool = True
+        verbose: bool = True,
+        ldg_config: dict | None = None,
+        squall_manual_config: dict | None = None,
+        alpha: float = 0.6,
+        title: str = "",
+        xlabel: str = "",
+        density: bool = True,
+        cdf: bool = True,
+        element: str = "step",
+        **kwargs
         ):
+    """
+    Plots probability density functions (PDF) or CDF across simulations.
+    Supports either dynamic `categories` dictionary or legacy `legend_config` / `squall_manual_config`.
+    """
+    from PyConv import plots
+
+    config = squall_manual_config or ldg_config or legend_config or {}
+    pdf_cdf_kw = pdf_cdf_kw or {}
+    pdf_cdf_kw.setdefault("hist_kw", {})
+
+    if categories is None:
+        # Default standard categories if not provided
+        categories = {
+            "popcorn": {"name": "popcorn", "color": "violet", "linestyle": "-"},
+            "ldg remonte": {"name": "ldg remonte", "color": "teal", "linestyle": "-"},
+            "ldg descend": {"name": "ldg descend", "color": "green", "linestyle": "-"},
+            "desag": {"name": "desag", "color": "red", "linestyle": "-"},
+            "doute": {"name": "doute", "color": "yellow", "linestyle": "-"},
+        }
     
-    # Initialize data storage dynamically
     category_data = {label: [] for label in categories.keys()}
     
     for i, (key, dic) in enumerate(csvdata.items(), start=0):
         label = None
-        for k, v in legend_config.items():
+        for k, v in config.items():
             if k in key:
                 label = v.get("label")
                 break
         
-        x = np.array(csvdata[key][var], dtype=float)
+        if var not in dic:
+            continue
+        x = np.array(dic[var], dtype=float)
         if filter_zeros:
             mask = ((x != 0) & ~np.isnan(x))
         else:
@@ -691,16 +702,13 @@ def _stats_pdf_ldg(
         x = x[mask]
 
         if x.size == 0:
-            if filter_zeros:
-                print(f"full NaN or zero values in simulation - skip")
-            else:
-                print(f"full NaN values in simulation - skip")
+            if verbose:
+                print(f"Simu {i:>2d}: {key:<50}\tfull NaN or zero values - skip")
             continue
         
         if mean:
             x = np.array([np.mean(x)])
         
-        # Store in appropriate category if it exists
         if label in category_data:
             category_data[label].append(x)
         else:
@@ -709,31 +717,47 @@ def _stats_pdf_ldg(
         if verbose:
             print(f"Simu {i:>2d}: {key:<50}\t{label}")
     
-    # Concatenate and plot for each category
-    for label, config in categories.items():
+    for label, cat_cfg in categories.items():
         data = np.concatenate(category_data[label]) if category_data[label] else np.array([])
-        pdf_cdf_kw["hist_kw"]["edgecolor"] = config.get("color")
-        pdf_cdf_kw["hist_kw"]["linestyle"] = config.get("linestyle", "-")
+        cat_pdf_kw = dict(pdf_cdf_kw)
+        cat_pdf_kw["hist_kw"] = dict(pdf_cdf_kw.get("hist_kw", {}))
+        cat_pdf_kw["hist_kw"]["edgecolor"] = cat_cfg.get("color")
+        cat_pdf_kw["hist_kw"]["linestyle"] = cat_cfg.get("linestyle", "-")
+        if "color" in cat_cfg:
+            cat_pdf_kw["hist_kw"]["color"] = cat_cfg["color"]
+        if alpha is not None:
+            cat_pdf_kw["hist_kw"]["alpha"] = alpha
+        if density is not None:
+            cat_pdf_kw["hist_kw"]["density"] = density
+        if cdf is not None:
+            cat_pdf_kw["hist_kw"]["cumulative"] = cdf
+        if element is not None:
+            cat_pdf_kw["hist_kw"]["histtype"] = element
+
         if data.flatten().size >= 1:
             if fig is None:
-                # First plot: create new figure
                 fig, ax = plots._pdf_cdf(
                     data=data,
-                    label=config["name"],
-                    **pdf_cdf_kw
+                    label=cat_cfg.get("name", label),
+                    title_kw={"label": title} if title else None,
+                    xlabel_kw={"xlabel": xlabel} if xlabel else None,
+                    **cat_pdf_kw
                 )
             else:
-                # Subsequent plots: add to existing figure
                 fig, ax = plots._pdf_cdf(
                     data=data,
                     fig=fig,
                     ax=ax,
-                    label=config["name"],
-                    **pdf_cdf_kw
+                    label=cat_cfg.get("name", label),
+                    title_kw={"label": title} if title else None,
+                    xlabel_kw={"xlabel": xlabel} if xlabel else None,
+                    **cat_pdf_kw
                 )
     
     if ax is not None:
-        ax.set_xlim(xlim)
-        ax.set_ylim(ylim)
+        if xlim is not None:
+            ax.set_xlim(xlim)
+        if ylim is not None:
+            ax.set_ylim(ylim)
     
     return fig, ax
