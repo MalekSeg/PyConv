@@ -125,7 +125,7 @@ def _plot_stat(
     xlabel: str,
     ylabel: str,
     title: str,
-    cmap: str,
+    mean: bool = False,
     fig: Figure | None = None,
     ax: Axes | None = None,
     xscale: float | None = 1,
@@ -144,15 +144,15 @@ def _plot_stat(
     dpi: int = 100,
     figsize: tuple = (20, 15),
     annotate: bool = False,
-    mean: bool = False,
-    plot_kw: dict | None = None,
     annotate_kw: dict | None = None,
+    plot_kw: dict | None = None,
     title_kw: dict | None = None,
     xlabel_kw: dict | None = None,
     ylabel_kw: dict | None = None,
     xticks_kw: dict | None = None,
     yticks_kw: dict | None = None,
     grid_kw: dict = {},
+    cmap: str | None = "viridis",
     c_var: str | None = None,
     cscale: float | None = 1,
     colorbar: bool = False,
@@ -161,6 +161,7 @@ def _plot_stat(
     clim: tuple[float, float] | None = None,
     cbar_kw: dict | None = None,
     cbarlabel_kw: dict | None = None,
+    cbarticks_kw: dict | None = None,
     xerror: str | None = None,
     yerror: str | None = None,
     verbose: bool = True,
@@ -256,6 +257,8 @@ def _plot_stat(
         Keyword arguments passed to fig.colorbar.
     cbarlabel_kw : dict, optional
         Keyword arguments passed to cbar.set_label.
+    cbarticks_kw : dict, optional
+        Keyword arguments passed to cbar.ax.tick_params (e.g. labelsize, rotation).
     xerror : str, optional
         Variable name in csvdata used for custom x error bar values.
     yerror : str, optional
@@ -333,6 +336,10 @@ def _plot_stat(
     cbarlabel_kw = {
         "fontsize": 15,
         **(cbarlabel_kw or {})
+    }
+    cbarticks_kw = {
+        "labelsize": 15, "rotation": 0,
+        **(cbarticks_kw or {})
     }
     grid_kw = {"alpha": 1, **(grid_kw or {})}
     try:
@@ -691,6 +698,10 @@ def _plot_stat(
             sm.set_array([])
             cbar_obj = fig.colorbar(sm, ax=ax, **cbar_kw)
 
+            # Colorbar ticks
+            if cbarticks_kw:
+                cbar_obj.ax.tick_params(**cbarticks_kw)
+                
             # Colorbar label
             lbl = cbar_label if cbar_label is not None else (c_var if c_var is not None else "")
             if lbl:
