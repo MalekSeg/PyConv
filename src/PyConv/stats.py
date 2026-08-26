@@ -415,9 +415,9 @@ def _plot_stat(
                 cmap_norm = None
         else:
             cmap_norm = None
-
+        
         # =========================
-        #      LOOP ON EACH SIM     
+        #      LOOP ON EACH SIM    
         # =========================
         legend1_config = legend1_config or {}
         legend2_config = legend2_config or {}
