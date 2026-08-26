@@ -488,11 +488,11 @@ def _plot_stat(
                     c_arr = c_arr[~np.isnan(c_arr) & ~np.isinf(c_arr)]
                     if filter_zeros[0] is True and "c" in str(filter_zeros[1]):
                         c_arr = c_arr[c_arr != 0]
-                    if len(c_arr) > 1 and verbose:
-                        if mean:
-                            print(f"\t[Warning] '{c_var}' has {len(c_arr)} values (dim time) for sim '{key}'. Averaging to {np.mean(c_arr):.3f}.")
-                        else:
-                            print(f"\t[Warning] '{c_var}' has {len(c_arr)} values (dim time) for sim '{key}'.")
+                    # if len(c_arr) > 1 and verbose:
+                    #     if mean:
+                    #         print(f"\t[Warning] '{c_var}' has {len(c_arr)} values (dim time) for sim '{key}'. Averaging to {np.mean(c_arr):.3f}.")
+                    #     else:
+                    #         print(f"\t[Warning] '{c_var}' has {len(c_arr)} values (dim time) for sim '{key}'.")
                     if len(c_arr) > 0:
                         sim_cval = np.mean(c_arr) * cscale if mean else (c_arr * cscale)
                 except Exception:
@@ -505,19 +505,19 @@ def _plot_stat(
                     color = cmap_obj(cmap_norm(sim_cval))
                     plot_kw_sim["color"] = color
                     handles2_kw_sim["color"] = color
-
+            
             if verbose:
-                c_info = f"\t{c_var}={sim_cval:.2f}" if (c_var and sim_cval is not None and np.isscalar(sim_cval)) else ""
+                c_info = f"\t{c_var} = {sim_cval:.2f}" if (c_var and sim_cval is not None and np.isscalar(sim_cval)) else ""
                 print(f"Simu {i:>2d}: {key:<50} {legend1_print}{legend2_print}{c_info}")
 
             # =========================
             #      DATA EXTRACTION     
             # =========================
             if x_var not in dic:
-                print(f"\t{x_var} not found, skip")
+                # print(f"\t{x_var} not found, skip")
                 continue
             if y_var not in dic:
-                print(f"\t{y_var} not found, skip")
+                # print(f"\t{y_var} not found, skip")
                 continue
             
             x_raw = dic[x_var]
@@ -701,7 +701,7 @@ def _plot_stat(
             # Colorbar ticks
             if cbarticks_kw:
                 cbar_obj.ax.tick_params(**cbarticks_kw)
-                
+
             # Colorbar label
             lbl = cbar_label if cbar_label is not None else (c_var if c_var is not None else "")
             if lbl:
