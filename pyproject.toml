@@ -23,14 +23,14 @@ dependencies = [
     "plotly",
     "kaleido<0.3",
     "matplotlib",
-    "cartopy",
     "anywidget",
     "ipython",
     "jupyter",
     "pandas",
     "tqdm",
+    "cartopy",
     "cloudmetrics",
-    "pytest",
+    "metpy",
 ]
 
 [tool.hatch.build.targets.wheel]

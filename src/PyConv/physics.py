@@ -3,6 +3,8 @@ import numpy as np
 import time
 import traceback
 from math import gamma
+import metpy.calc as mpcalc
+from metpy.units import units
 from PyConv import util
 
 
@@ -305,4 +307,614 @@ def _precipitation(QR: xr.DataArray,
         print(f"_precipitation failed\n{traceback.format_exc()}")
         return
     
+
+def _dewpoint_temperature(P: xr.DataArray,
+                          QV: xr.DataArray,
+                          verbose: bool = True):
+    """
+    Computes Dewpoint Temperature [K] based on Pressure [Pa] and 
+    Water Vapor mixing ratio [kg/kg] using MetPy.
     
+    Parameters
+    ----------
+    P : xr.DataArray
+        Pressure [Pa].
+    QV : xr.DataArray
+        Water Vapor mixing ratio [kg/kg].
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Dewpoint Temperature...", end="\r")
+        
+        # Broadcast P to match QV dimensions if needed
+        P_broadcast = P.broadcast_like(QV)
+        
+        # Specific humidity: q = QV / (1 + QV)
+        spfh = QV / (1 + QV)
+        
+        td_vals = mpcalc.dewpoint_from_specific_humidity(
+            P_broadcast.values * units.Pa,
+            spfh.values * units("kg/kg")
+        ).to("kelvin")
+        
+        Td = xr.DataArray(
+            td_vals.magnitude,
+            coords=QV.coords,
+            dims=QV.dims
+        )
+        Td.attrs = {
+            "long_name": "Dewpoint Temperature",
+            "units": "K",
+        }
+        Td = Td.rename("Td")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Dewpoint Temperature... Done\t({end_time - start_time:.2f}s)")
+        
+        return Td.round(3)
+    except Exception:
+        print(f"_dewpoint_temperature failed\n{traceback.format_exc()}")
+        return
+
+
+def _calc_column_cape_cin(P: xr.DataArray,
+                          T: xr.DataArray,
+                          Td: xr.DataArray,
+                          dim_z: str,
+                          func=mpcalc.surface_based_cape_cin):
+    """
+    Internal helper to compute vertical column-based CAPE and CIN across
+    arbitrary input dimensions (1D profile, 2D time-height, 3D/4D fields).
+    """
+    dims = list(T.dims)
+    if dim_z not in dims:
+        raise ValueError(f"'{dim_z}' dimension not found in T (dimensions: {dims})")
+    
+    P_b = P.broadcast_like(T)
+    Td_b = Td.broadcast_like(T)
+    
+    other_dims = [d for d in dims if d != dim_z]
+    transposed_dims = other_dims + [dim_z]
+    
+    T_trans = T.transpose(*transposed_dims).values
+    P_trans = P_b.transpose(*transposed_dims).values
+    Td_trans = Td_b.transpose(*transposed_dims).values
+    
+    target_shape = T_trans.shape[:-1]
+    nz = T_trans.shape[-1]
+    n_cols = int(np.prod(target_shape)) if len(target_shape) > 0 else 1
+    
+    T_flat = T_trans.reshape(n_cols, nz)
+    P_flat = P_trans.reshape(n_cols, nz)
+    Td_flat = Td_trans.reshape(n_cols, nz)
+    
+    cape_flat = np.full(n_cols, np.nan)
+    cin_flat = np.full(n_cols, np.nan)
+    
+    for i in range(n_cols):
+        p_col = P_flat[i]
+        t_col = T_flat[i]
+        td_col = Td_flat[i]
+        
+        valid = np.isfinite(p_col) & np.isfinite(t_col) & np.isfinite(td_col)
+        if not np.any(valid):
+            continue
+        
+        p_v = p_col[valid]
+        t_v = t_col[valid]
+        td_v = td_col[valid]
+        
+        # MetPy expects pressure strictly decreasing (surface to TOA)
+        if p_v[0] < p_v[-1]:
+            p_v, t_v, td_v = p_v[::-1], t_v[::-1], td_v[::-1]
+            
+        try:
+            cape_val, cin_val = func(
+                p_v * units.Pa,
+                t_v * units.kelvin,
+                td_v * units.kelvin
+            )
+            cape_flat[i] = float(cape_val.magnitude)
+            cin_flat[i] = float(cin_val.magnitude)
+        except Exception:
+            pass
+            
+    if len(target_shape) == 0:
+        return xr.DataArray(cape_flat[0]), xr.DataArray(cin_flat[0])
+    
+    coords = {d: T.coords[d] for d in other_dims if d in T.coords}
+    cape_da = xr.DataArray(cape_flat.reshape(target_shape), coords=coords, dims=other_dims)
+    cin_da = xr.DataArray(cin_flat.reshape(target_shape), coords=coords, dims=other_dims)
+    return cape_da, cin_da
+
+
+def _surface_cape_cin(dim_z: str,
+                      P: xr.DataArray,
+                      T: xr.DataArray,
+                      Td: xr.DataArray,
+                      verbose: bool = True):
+    """
+    Computes Surface-Based Convective Available Potential Energy (CAPE) [J/kg]
+    and Convective Inhibition (CIN) [J/kg] using MetPy.
+    
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z/level) dimension.
+    P : xr.DataArray
+        Pressure [Pa].
+    T : xr.DataArray
+        Temperature [K].
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    CAPE : xr.DataArray
+        Surface-based CAPE [J/kg].
+    CIN : xr.DataArray
+        Surface-based CIN [J/kg].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Surface CAPE & CIN...", end="\r")
+        
+        cape, cin = _calc_column_cape_cin(P=P, T=T, Td=Td, dim_z=dim_z, func=mpcalc.surface_based_cape_cin)
+        
+        cape.attrs = {
+            "long_name": "Surface-based Convective Available Potential Energy",
+            "units": "J/kg",
+        }
+        cape = cape.rename("CAPE")
+        
+        cin.attrs = {
+            "long_name": "Surface-based Convective Inhibition",
+            "units": "J/kg",
+        }
+        cin = cin.rename("CIN")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Surface CAPE & CIN... Done\t({end_time - start_time:.2f}s)")
+        
+        return cape.round(3), cin.round(3)
+    except Exception:
+        print(f"_surface_cape_cin failed\n{traceback.format_exc()}")
+        return
+
+
+def _surface_cin(dim_z: str,
+                 P: xr.DataArray,
+                 T: xr.DataArray,
+                 Td: xr.DataArray,
+                 verbose: bool = True):
+    """
+    Computes Surface-Based Convective Inhibition (CIN) [J/kg] using MetPy.
+    
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z/level) dimension.
+    P : xr.DataArray
+        Pressure [Pa].
+    T : xr.DataArray
+        Temperature [K].
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    CIN : xr.DataArray
+        Surface-based Convective Inhibition [J/kg].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Surface CIN...", end="\r")
+        
+        _, cin = _calc_column_cape_cin(P=P, T=T, Td=Td, dim_z=dim_z, func=mpcalc.surface_based_cape_cin)
+        
+        cin.attrs = {
+            "long_name": "Surface-based Convective Inhibition",
+            "units": "J/kg",
+        }
+        cin = cin.rename("CIN")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Surface CIN... Done\t({end_time - start_time:.2f}s)")
+        
+        return cin.round(3)
+    except Exception:
+        print(f"_surface_cin failed\n{traceback.format_exc()}")
+        return
+
+
+def _surface_cape(dim_z: str,
+                  P: xr.DataArray,
+                  T: xr.DataArray,
+                  Td: xr.DataArray,
+                  verbose: bool = True):
+    """
+    Computes Surface-Based Convective Available Potential Energy (CAPE) [J/kg] using MetPy.
+    
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z/level) dimension.
+    P : xr.DataArray
+        Pressure [Pa].
+    T : xr.DataArray
+        Temperature [K].
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    CAPE : xr.DataArray
+        Surface-based Convective Available Potential Energy [J/kg].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Surface CAPE...", end="\r")
+        
+        cape, _ = _calc_column_cape_cin(P=P, T=T, Td=Td, dim_z=dim_z, func=mpcalc.surface_based_cape_cin)
+        
+        cape.attrs = {
+            "long_name": "Surface-based Convective Available Potential Energy",
+            "units": "J/kg",
+        }
+        cape = cape.rename("CAPE")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Surface CAPE... Done\t({end_time - start_time:.2f}s)")
+        
+        return cape.round(3)
+    except Exception:
+        print(f"_surface_cape failed\n{traceback.format_exc()}")
+        return
+
+
+def _most_unstable_cape_cin(dim_z: str,
+                            P: xr.DataArray,
+                            T: xr.DataArray,
+                            Td: xr.DataArray,
+                            verbose: bool = True):
+    """
+    Computes Most Unstable Convective Available Potential Energy (MUCAPE) [J/kg]
+    and Most Unstable Convective Inhibition (MUCIN) [J/kg] using MetPy.
+    
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z/level) dimension.
+    P : xr.DataArray
+        Pressure [Pa].
+    T : xr.DataArray
+        Temperature [K].
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    MUCAPE : xr.DataArray
+        Most Unstable CAPE [J/kg].
+    MUCIN : xr.DataArray
+        Most Unstable CIN [J/kg].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Most Unstable CAPE & CIN...", end="\r")
+        
+        cape, cin = _calc_column_cape_cin(P=P, T=T, Td=Td, dim_z=dim_z, func=mpcalc.most_unstable_cape_cin)
+        
+        cape.attrs = {
+            "long_name": "Most Unstable Convective Available Potential Energy",
+            "units": "J/kg",
+        }
+        cape = cape.rename("MUCAPE")
+        
+        cin.attrs = {
+            "long_name": "Most Unstable Convective Inhibition",
+            "units": "J/kg",
+        }
+        cin = cin.rename("MUCIN")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Most Unstable CAPE & CIN... Done\t({end_time - start_time:.2f}s)")
+        
+        return cape.round(3), cin.round(3)
+    except Exception:
+        print(f"_most_unstable_cape_cin failed\n{traceback.format_exc()}")
+        return
+
+
+def _most_unstable_cin(dim_z: str,
+                       P: xr.DataArray,
+                       T: xr.DataArray,
+                       Td: xr.DataArray,
+                       verbose: bool = True):
+    """
+    Computes Most Unstable Convective Inhibition (MUCIN) [J/kg] using MetPy.
+    
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z/level) dimension.
+    P : xr.DataArray
+        Pressure [Pa].
+    T : xr.DataArray
+        Temperature [K].
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    MUCIN : xr.DataArray
+        Most Unstable Convective Inhibition [J/kg].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Most Unstable CIN...", end="\r")
+        
+        _, cin = _calc_column_cape_cin(P=P, T=T, Td=Td, dim_z=dim_z, func=mpcalc.most_unstable_cape_cin)
+        
+        cin.attrs = {
+            "long_name": "Most Unstable Convective Inhibition",
+            "units": "J/kg",
+        }
+        cin = cin.rename("MUCIN")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Most Unstable CIN... Done\t({end_time - start_time:.2f}s)")
+        
+        return cin.round(3)
+    except Exception:
+        print(f"_most_unstable_cin failed\n{traceback.format_exc()}")
+        return
+
+
+def _most_unstable_cape(dim_z: str,
+                        P: xr.DataArray,
+                        T: xr.DataArray,
+                        Td: xr.DataArray,
+                        verbose: bool = True):
+    """
+    Computes Most Unstable Convective Available Potential Energy (MUCAPE) [J/kg] using MetPy.
+    
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z/level) dimension.
+    P : xr.DataArray
+        Pressure [Pa].
+    T : xr.DataArray
+        Temperature [K].
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    MUCAPE : xr.DataArray
+        Most Unstable Convective Available Potential Energy [J/kg].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Most Unstable CAPE...", end="\r")
+        
+        cape, _ = _calc_column_cape_cin(P=P, T=T, Td=Td, dim_z=dim_z, func=mpcalc.most_unstable_cape_cin)
+        
+        cape.attrs = {
+            "long_name": "Most Unstable Convective Available Potential Energy",
+            "units": "J/kg",
+        }
+        cape = cape.rename("MUCAPE")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Most Unstable CAPE... Done\t({end_time - start_time:.2f}s)")
+        
+        return cape.round(3)
+    except Exception:
+        print(f"_most_unstable_cape failed\n{traceback.format_exc()}")
+        return
+
+
+def _mixed_layer_cape_cin(dim_z: str,
+                          P: xr.DataArray,
+                          T: xr.DataArray,
+                          Td: xr.DataArray,
+                          depth: float = 5000,
+                          verbose: bool = True):
+    """
+    Computes Mixed-Layer Convective Available Potential Energy (MLCAPE) [J/kg]
+    and Mixed-Layer Convective Inhibition (MLCIN) [J/kg] using MetPy.
+    
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z/level) dimension.
+    P : xr.DataArray
+        Pressure [Pa].
+    T : xr.DataArray
+        Temperature [K].
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    depth : float or pint.Quantity, default 5000
+        Pressure depth of the mixed layer [Pa] (e.g. 5000 Pa = 50 hPa).
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    MLCAPE : xr.DataArray
+        Mixed-Layer CAPE [J/kg].
+    MLCIN : xr.DataArray
+        Mixed-Layer CIN [J/kg].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Mixed-Layer CAPE & CIN...", end="\r")
+        
+        depth_q = depth if hasattr(depth, "units") else depth * units.Pa
+        func = lambda p, t, td: mpcalc.mixed_layer_cape_cin(p, t, td, depth=depth_q)
+        cape, cin = _calc_column_cape_cin(P=P, T=T, Td=Td, dim_z=dim_z, func=func)
+        
+        cape.attrs = {
+            "long_name": "Mixed-Layer Convective Available Potential Energy",
+            "units": "J/kg",
+        }
+        cape = cape.rename("MLCAPE")
+        
+        cin.attrs = {
+            "long_name": "Mixed-Layer Convective Inhibition",
+            "units": "J/kg",
+        }
+        cin = cin.rename("MLCIN")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Mixed-Layer CAPE & CIN... Done\t({end_time - start_time:.2f}s)")
+        
+        return cape.round(3), cin.round(3)
+    except Exception:
+        print(f"_mixed_layer_cape_cin failed\n{traceback.format_exc()}")
+        return
+
+
+def _mixed_layer_cin(dim_z: str,
+                     P: xr.DataArray,
+                     T: xr.DataArray,
+                     Td: xr.DataArray,
+                     depth: float = 5000,
+                     verbose: bool = True):
+    """
+    Computes Mixed-Layer Convective Inhibition (MLCIN) [J/kg] using MetPy.
+    
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z/level) dimension.
+    P : xr.DataArray
+        Pressure [Pa].
+    T : xr.DataArray
+        Temperature [K].
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    depth : float or pint.Quantity, default 5000
+        Pressure depth of the mixed layer [Pa] (e.g. 5000 Pa = 50 hPa).
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    MLCIN : xr.DataArray
+        Mixed-Layer Convective Inhibition [J/kg].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Mixed-Layer CIN...", end="\r")
+        
+        depth_q = depth if hasattr(depth, "units") else depth * units.Pa
+        func = lambda p, t, td: mpcalc.mixed_layer_cape_cin(p, t, td, depth=depth_q)
+        _, cin = _calc_column_cape_cin(P=P, T=T, Td=Td, dim_z=dim_z, func=func)
+        
+        cin.attrs = {
+            "long_name": "Mixed-Layer Convective Inhibition",
+            "units": "J/kg",
+        }
+        cin = cin.rename("MLCIN")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Mixed-Layer CIN... Done\t({end_time - start_time:.2f}s)")
+        
+        return cin.round(3)
+    except Exception:
+        print(f"_mixed_layer_cin failed\n{traceback.format_exc()}")
+        return
+
+
+def _mixed_layer_cape(dim_z: str,
+                      P: xr.DataArray,
+                      T: xr.DataArray,
+                      Td: xr.DataArray,
+                      depth: float = 5000,
+                      verbose: bool = True):
+    """
+    Computes Mixed-Layer Convective Available Potential Energy (MLCAPE) [J/kg] using MetPy.
+    
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z/level) dimension.
+    P : xr.DataArray
+        Pressure [Pa].
+    T : xr.DataArray
+        Temperature [K].
+    Td : xr.DataArray
+        Dewpoint Temperature [K].
+    depth : float or pint.Quantity, default 5000
+        Pressure depth of the mixed layer [Pa] (e.g. 5000 Pa = 50 hPa).
+    verbose : bool, optional
+        If True print details.
+    
+    Returns
+    -------
+    MLCAPE : xr.DataArray
+        Mixed-Layer Convective Available Potential Energy [J/kg].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Mixed-Layer CAPE...", end="\r")
+        
+        depth_q = depth if hasattr(depth, "units") else depth * units.Pa
+        func = lambda p, t, td: mpcalc.mixed_layer_cape_cin(p, t, td, depth=depth_q)
+        cape, _ = _calc_column_cape_cin(P=P, T=T, Td=Td, dim_z=dim_z, func=func)
+        
+        cape.attrs = {
+            "long_name": "Mixed-Layer Convective Available Potential Energy",
+            "units": "J/kg",
+        }
+        cape = cape.rename("MLCAPE")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"Mixed-Layer CAPE... Done\t({end_time - start_time:.2f}s)")
+        
+        return cape.round(3)
+    except Exception:
+        print(f"_mixed_layer_cape failed\n{traceback.format_exc()}")
+        return
