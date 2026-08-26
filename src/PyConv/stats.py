@@ -505,21 +505,27 @@ def _plot_stat(
                     color = cmap_obj(cmap_norm(sim_cval))
                     plot_kw_sim["color"] = color
                     handles2_kw_sim["color"] = color
-            
-            if verbose:
-                c_info = f"\t{c_var} = {sim_cval:.2f}" if (c_var and sim_cval is not None and np.isscalar(sim_cval)) else ""
-                print(f"Simu {i:>2d}: {key:<50} {legend1_print}{legend2_print}{c_info}")
 
             # =========================
             #      DATA EXTRACTION     
             # =========================
             if x_var not in dic:
-                # print(f"\t{x_var} not found, skip")
+                if verbose:
+                    print(f"Simu {i:>2d}: {key:<60}\tSKIP ({x_var} not found)")
                 continue
             if y_var not in dic:
-                # print(f"\t{y_var} not found, skip")
+                if verbose:
+                    print(f"Simu {i:>2d}: {key:<60}\tSKIP ({y_var} not found)")
+                continue
+            if c_var is not None and c_var not in dic and legend2_config is None:
+                if verbose:
+                    print(f"Simu {i:>2d}: {key:<60}\tSKIP ({c_var} not found)")
                 continue
             
+            if verbose:
+                c_info = f"\t{c_var} = {sim_cval:.2f}" if (c_var and sim_cval is not None and np.isscalar(sim_cval)) else ""
+                print(f"Simu {i:>2d}: {key:<60} {legend1_print}{legend2_print}{c_info}")
+
             x_raw = dic[x_var]
             y_raw = dic[y_var]
             
