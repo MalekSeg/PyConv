@@ -415,9 +415,9 @@ def _plot_stat(
                 cmap_norm = None
         else:
             cmap_norm = None
-
+        
         # =========================
-        #      LOOP ON EACH SIM     
+        #      LOOP ON EACH SIM    
         # =========================
         legend1_config = legend1_config or {}
         legend2_config = legend2_config or {}
@@ -726,12 +726,6 @@ def _plot_stat(
     except Exception:
         print(f"_plot_stat failed\n{traceback.format_exc()}")
         return None
-
-
-# Aliases
-plot_stat = _plot_stat
-_stats_plot = _plot_stat
-_stats_plot_R = _plot_stat
 
 
 def _stats_plot_dict(
