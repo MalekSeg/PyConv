@@ -5,6 +5,8 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.colors import Normalize
+from matplotlib.cm import ScalarMappable
+from matplotlib.colorbar import Colorbar
 from matplotlib.figure import Figure
 from matplotlib.axes import Axes
 from collections import defaultdict
@@ -115,7 +117,8 @@ def _group_sim_csv(
 
     return grouped_sorted
 
-def _stats_plot_R(
+
+def _plot_stat(
     csvdata: dict,
     x_var: str,
     y_var: str,
@@ -128,42 +131,151 @@ def _stats_plot_R(
     xscale: float | None = 1,
     yscale: float | None = 1,
     legend1_config: dict | None = None,
+    legend1_kw: dict | None = None,
+    handles1_kw: dict | None = None,
     legend2_config: dict | None = None,
+    legend2_kw: dict | None = None,
+    handles2_kw: dict | None = None,
     xlim: float | None = None,
     ylim: float | None = None,
-    annotate: bool = False,
-    mean: bool = False,
     filter_zeros: tuple = (False, "xy"),
     x_mapping: dict | None = None,
     y_mapping: dict | None = None,
-    figsize: tuple = (20, 15),
     dpi: int = 100,
+    figsize: tuple = (20, 15),
+    annotate: bool = False,
+    mean: bool = False,
     plot_kw: dict | None = None,
     annotate_kw: dict | None = None,
-    handles1_kw: dict | None = None,
-    handles2_kw: dict | None = None,
-    legend1_kw: dict | None = None,
-    legend2_kw: dict | None = None,
     title_kw: dict | None = None,
     xlabel_kw: dict | None = None,
     ylabel_kw: dict | None = None,
     xticks_kw: dict | None = None,
     yticks_kw: dict | None = None,
     grid_kw: dict = {},
+    c_var: str | None = None,
+    cscale: float | None = 1,
+    colorbar: bool = False,
+    cbar: bool | None = None,
+    cbar_label: str | None = None,
+    clim: tuple[float, float] | None = None,
+    cbar_kw: dict | None = None,
+    cbarlabel_kw: dict | None = None,
     xerror: str | None = None,
     yerror: str | None = None,
     verbose: bool = True,
     ):
     """
-    Plot y = f(x1) or y = f(x1/x2) if x2_var is not None.
-    Marker color = f(shear values from 'shear_config')
-    Marker type = f(subsidence from hPad_config)
-    Ignores zero values in x/y for statistics.
-    legend1 and legend2 are generic (user-defined meaning and titles).
+    Plot statistical relationship y = f(x) across simulations.
+    
+    Parameters
+    ----------
+    csvdata : dict
+        Structured dictionary containing simulation datasets:
+        {'sim1': {'var1': list | np.ndarray, ...}, ...}
+    x_var : str
+        Variable name for the x-axis in csvdata.
+    y_var : str
+        Variable name for the y-axis in csvdata.
+    xlabel : str
+        Label of the x-axis.
+    ylabel : str
+        Label of the y-axis.
+    title : str
+        Figure title.
+    cmap : str
+        Colormap name (e.g. 'viridis', 'plasma', 'berlin').
+    fig : Figure, optional
+        Matplotlib Figure object to plot on. If None, a new figure is created.
+    ax : Axes, optional
+        Matplotlib Axes object to plot on. If None, a new axis is created.
+    xscale : float, optional, default 1.0
+        Multiplicative scaling factor applied to x values.
+    yscale : float, optional, default 1.0
+        Multiplicative scaling factor applied to y values.
+    legend1_config : dict, optional
+        Marker configuration dictionary mapping key substrings to marker styles:
+        {key_substring: {'label': str, 'marker': str, 'val': float | int}}
+    legend1_kw : dict, optional
+        Keyword arguments passed to ax.legend for legend1 (e.g. title, loc, fontsize).
+    handles1_kw : dict, optional
+        Keyword arguments for legend1 Line2D handles (e.g. markersize, color).
+    legend2_config : dict, optional
+        Color configuration dictionary mapping key substrings to colors/values:
+        {key_substring: {'label': str, 'val': float}}
+    legend2_kw : dict, optional
+        Keyword arguments passed to ax.legend for legend2 (e.g. title, loc, fontsize).
+    handles2_kw : dict, optional
+        Keyword arguments for legend2 Line2D handles.
+    xlim : tuple(float, float), optional
+        Limits of the x-axis.
+    ylim : tuple(float, float), optional
+        Limits of the y-axis.
+    filter_zeros : tuple, optional, default (False, "xy")
+        Tuple (apply_filter, 'x'|'y'|'xy'|'c') indicating whether to mask out zero and NaN values.
+    x_mapping : dict, optional
+        Mapping dictionary for categorical x values to numeric positions.
+    y_mapping : dict, optional
+        Mapping dictionary for categorical y values to numeric positions.
+    dpi : int, optional, default 100
+        Figure DPI resolution.
+    figsize : tuple(float, float), optional, default (20, 15)
+        Figure size in inches.
+    annotate : bool, optional, default False
+        If True, displays the simulation index next to each point.
+    mean : bool, optional, default False
+        If True, computes the temporal mean for each simulation and plots
+        the 99% confidence interval as error bars.
+    plot_kw : dict, optional
+        Keyword arguments passed to ax.errorbar (mean=True) or ax.scatter (mean=False).
+    annotate_kw : dict, optional
+        Keyword arguments passed to ax.annotate.
+    title_kw : dict, optional
+        Keyword arguments passed to ax.set_title.
+    xlabel_kw : dict, optional
+        Keyword arguments passed to ax.set_xlabel.
+    ylabel_kw : dict, optional
+        Keyword arguments passed to ax.set_ylabel.
+    xticks_kw : dict, optional
+        Keyword arguments passed to ax.tick_params('x').
+    yticks_kw : dict, optional
+        Keyword arguments passed to ax.tick_params('y').
+    grid_kw : dict, optional
+        Keyword arguments passed to ax.grid.
+    c_var : str, optional
+        Variable name in csvdata used to color markers (e.g. 'Lorg').
+    cscale : float, optional, default 1.0
+        Multiplicative scaling factor for c_var color values.
+    colorbar / cbar : bool, optional, default False
+        If True, renders a colorbar instead of discrete legend2 handles.
+    cbar_label : str, optional
+        Label for the colorbar. Defaults to c_var if not specified.
+    clim : tuple(float, float), optional
+        Explicit (vmin, vmax) normalization limits for the colormap.
+    cbar_kw : dict, optional
+        Keyword arguments passed to fig.colorbar.
+    cbarlabel_kw : dict, optional
+        Keyword arguments passed to cbar.set_label.
+    xerror : str, optional
+        Variable name in csvdata used for custom x error bar values.
+    yerror : str, optional
+        Variable name in csvdata used for custom y error bar values.
+    verbose : bool, optional, default True
+        If True, prints simulation details and warnings during execution.
+
+    Returns
+    -------
+    tuple
+        (fig, ax, cbar) if colorbar is True, otherwise (fig, ax).
     """
     # =========================
     #      kw HANDLING 
     # =========================
+    use_colorbar = colorbar or (cbar is True)
+    xscale = 1.0 if xscale is None else xscale
+    yscale = 1.0 if yscale is None else yscale
+    cscale = 1.0 if cscale is None else cscale
+
     if mean:
         plot_kw = {
             "fmt": "o", "markersize": 10,
@@ -178,7 +290,7 @@ def _stats_plot_R(
             **(plot_kw or {})
         }
     annotate_kw = {
-        "fontsize": 8, "xytext": (5,5), "textcoords": "offset points",
+        "fontsize": 8, "xytext": (5, 5), "textcoords": "offset points",
         **(annotate_kw or {})
     }
     handles1_kw = {
@@ -187,7 +299,7 @@ def _stats_plot_R(
         **(handles1_kw or {})
     }
     handles2_kw = {
-        "color": plot_kw["color"], "marker": "s", 
+        "color": plot_kw.get("color", "r"), "marker": "s", 
         "linestyle": 'None', "markersize": 8,
         **(handles2_kw or {})
     }
@@ -213,6 +325,14 @@ def _stats_plot_R(
         "title": "", "loc": "center right", "fontsize": 12,
         "title_fontsize": 15, "framealpha": 0.3,
         **(legend2_kw or {})
+    }
+    cbar_kw = {
+        "pad": 0.02, "fraction": 0.046,
+        **(cbar_kw or {})
+    }
+    cbarlabel_kw = {
+        "fontsize": 15,
+        **(cbarlabel_kw or {})
     }
     grid_kw = {"alpha": 1, **(grid_kw or {})}
     try:
@@ -248,6 +368,54 @@ def _stats_plot_R(
         y_unique = None if y_is_numeric else list(dict.fromkeys(y_all_labels))
         x_mapping = None if x_is_numeric else (x_mapping or {lab: i for i, lab in enumerate(x_unique)})
         y_mapping = None if y_is_numeric else (y_mapping or {lab: i for i, lab in enumerate(y_unique)})
+
+        # =========================
+        #   COLORMAP NORMALIZATION
+        # =========================
+        cmap_obj = plt.get_cmap(cmap)
+
+        if clim is not None:
+            cmap_norm = Normalize(vmin=clim[0], vmax=clim[1])
+        elif c_var is not None:
+            c_vals_list = []
+            for dic in csvdata.values():
+                if c_var in dic:
+                    raw = dic[c_var]
+                    if isinstance(raw, str):
+                        raw = [raw]
+                    try:
+                        arr = np.array(raw, dtype=float)
+                        arr = arr[~np.isnan(arr) & ~np.isinf(arr)]
+                        if filter_zeros[0] is True and "c" in str(filter_zeros[1]):
+                            arr = arr[arr != 0]
+                        if mean and len(arr) > 0:
+                            c_vals_list.append(np.mean(arr) * cscale)
+                        elif len(arr) > 0:
+                            c_vals_list.extend(arr * cscale)
+                    except Exception:
+                        pass
+            if len(c_vals_list) > 0:
+                cmin, cmax = float(min(c_vals_list)), float(max(c_vals_list))
+                if cmin == cmax:
+                    cmax = cmin + 1.0
+                cmap_norm = Normalize(vmin=cmin, vmax=cmax)
+            else:
+                cmap_norm = None
+        elif legend2_config:
+            try:
+                cmap_vals = [cfg["val"] * cscale for cfg in legend2_config.values() if "val" in cfg]
+                if len(cmap_vals) > 0:
+                    cmin, cmax = float(min(cmap_vals)), float(max(cmap_vals))
+                    if cmin == cmax:
+                        cmax = cmin + 1.0
+                    cmap_norm = Normalize(vmin=cmin, vmax=cmax)
+                else:
+                    cmap_norm = None
+            except Exception:
+                cmap_norm = None
+        else:
+            cmap_norm = None
+
         # =========================
         #      LOOP ON EACH SIM     
         # =========================
@@ -259,6 +427,10 @@ def _stats_plot_R(
         i = -1
         for key, dic in csvdata.items():
             i += 1
+            plot_kw_sim = dict(plot_kw)
+            handles1_kw_sim = dict(handles1_kw)
+            handles2_kw_sim = dict(handles2_kw)
+
             # =========================
             #      LEGEND1 (marker)
             # =========================
@@ -269,15 +441,16 @@ def _stats_plot_R(
                     if k1 in key:
                         legend1_label = v1.get("label")
                         if mean:
-                            plot_kw["fmt"] = v1.get("marker", "o")
+                            plot_kw_sim["fmt"] = v1.get("marker", "o")
                         else:
-                            plot_kw["marker"] = v1.get("marker", "o")
-                        handles1_kw["marker"] = v1.get("marker", "o")
+                            plot_kw_sim["marker"] = v1.get("marker", "o")
+                        handles1_kw_sim["marker"] = v1.get("marker", "o")
                         legend1_print = f"\t{v1.get('val')}"
                         break
                 # Skip only if legend1_config exists but no match found
                 if legend1_label is None:
                     continue
+
             # =========================
             #       LEGEND2 (color)    
             # =========================   
@@ -291,30 +464,45 @@ def _stats_plot_R(
                         legend2_val = v2.get("val")
                         legend2_print = f"\t{legend2_label}"
                         break
-                # Skip only if legend2_config exists but no match found
-                if legend2_label is None:
+                # Skip only if legend2_config exists but no match found and c_var is not used
+                if legend2_label is None and c_var is None:
                     continue
-            # =========================
-            #         COLORMAP     
-            # =========================
-            cmap_obj = plt.get_cmap(cmap)
 
-            # Colormap normalization based on legend2 numeric labels (if available)
-            if legend2_config:
+            # =========================
+            #     DETERMINE COLOR
+            # =========================
+            sim_cval = None
+            if c_var is not None and c_var in dic:
+                c_raw = dic[c_var]
+                if isinstance(c_raw, str):
+                    c_raw = [c_raw]
                 try:
-                    cmap_vals = [cfg["val"] for cfg in legend2_config.values()]
-                    cmap_norm = Normalize(vmin=min(cmap_vals), vmax=max(cmap_vals))
+                    c_arr = np.array(c_raw, dtype=float)
+                    c_arr = c_arr[~np.isnan(c_arr) & ~np.isinf(c_arr)]
+                    if filter_zeros[0] is True and "c" in str(filter_zeros[1]):
+                        c_arr = c_arr[c_arr != 0]
+                    if len(c_arr) > 1 and verbose:
+                        if mean:
+                            print(f"\t[Warning] '{c_var}' has {len(c_arr)} values (dim time) for sim '{key}'. Averaging to {np.mean(c_arr):.3f}.")
+                        else:
+                            print(f"\t[Warning] '{c_var}' has {len(c_arr)} values (dim time) for sim '{key}'.")
+                    if len(c_arr) > 0:
+                        sim_cval = np.mean(c_arr) * cscale if mean else (c_arr * cscale)
                 except Exception:
-                    cmap_norm = None
-            else:
-                cmap_norm = None
-                
-            if cmap_norm is not None and legend2_val is not None:
-                plot_kw["color"] = cmap_obj(cmap_norm(legend2_val))
-                handles2_kw["color"] = cmap_obj(cmap_norm(legend2_val))
+                    pass
+            elif legend2_val is not None:
+                sim_cval = legend2_val * cscale
+
+            if cmap_norm is not None and sim_cval is not None:
+                if mean or np.isscalar(sim_cval):
+                    color = cmap_obj(cmap_norm(sim_cval))
+                    plot_kw_sim["color"] = color
+                    handles2_kw_sim["color"] = color
 
             if verbose:
-                print(f"Simu {i:>2d}: {key:<50} {legend1_print}{legend2_print}")
+                c_info = f"\t{c_var}={sim_cval:.2f}" if (c_var and sim_cval is not None and np.isscalar(sim_cval)) else ""
+                print(f"Simu {i:>2d}: {key:<50} {legend1_print}{legend2_print}{c_info}")
+
             # =========================
             #      DATA EXTRACTION     
             # =========================
@@ -357,6 +545,7 @@ def _stats_plot_R(
             ])
             x_raw = [v for v, m in zip(x_raw, mask_valid) if m]
             y_raw = [v for v, m in zip(y_raw, mask_valid) if m]
+
             # =========================
             #      TYPE HANDLING
             # =========================
@@ -378,6 +567,7 @@ def _stats_plot_R(
                 except KeyError as e:
                     raise ValueError(f"y value {e} not found in y_mapping")
                 y_labels = list(y_mapping.keys())
+
             # =========================
             #      IGNORE ZEROS     
             # =========================
@@ -394,13 +584,14 @@ def _stats_plot_R(
             if len(x) == 0 or len(y) == 0:
                 print(f"Skip Simu {i} : All values = 0 or NaN")
                 continue
+
             # =========================
             #          AVERAGE         
             # =========================
             if mean:
                 xmean = np.mean(x)
                 ymean = np.mean(y)
-                if xerror is not None:
+                if xerror is not None and xerror in dic:
                     xsem = np.array(dic[xerror])
                 else:
                     if len(x) > 1:
@@ -409,7 +600,7 @@ def _stats_plot_R(
                     else:
                         xstd = 0.0
                         xsem = 0.0
-                if yerror is not None:
+                if yerror is not None and yerror in dic:
                     ysem = np.array(dic[yerror])
                 else:
                     if len(y) > 1:
@@ -427,13 +618,22 @@ def _stats_plot_R(
                 Y = yscale*ymean
                 Xerr = xscale*xsem
                 Yerr = yscale*ysem
-                ax.errorbar(X, Y, xerr=Xerr, yerr=Yerr, **plot_kw)
+                ax.errorbar(X, Y, xerr=Xerr, yerr=Yerr, **plot_kw_sim)
                 if annotate:
                     ax.annotate(str(i), xy=(X, Y), **annotate_kw)
             else:
                 X = xscale*x
                 Y = yscale*y
-                ax.scatter(x=X, y=Y, **plot_kw)
+                if c_var is not None and c_var in dic and not np.isscalar(sim_cval):
+                    c_for_scatter = np.array(dic[c_var], dtype=float)[mask_valid]
+                    if filter_zeros[0] is True:
+                        c_for_scatter = c_for_scatter[mask0]
+                    c_for_scatter = c_for_scatter * cscale
+                    scatter_kw = {k: v for k, v in plot_kw_sim.items() if k != "color"}
+                    ax.scatter(x=X, y=Y, c=c_for_scatter, cmap=cmap_obj, norm=cmap_norm, **scatter_kw)
+                else:
+                    ax.scatter(x=X, y=Y, **plot_kw_sim)
+
             # =========================
             #      HANDLES LEGEND
             # =========================
@@ -441,13 +641,14 @@ def _stats_plot_R(
                 and (legend1_label is not None)
                 and (legend1_label not in legend1_handles)):
                 legend1_handles[legend1_label] = Line2D(
-                    [], [], label=f"{legend1_label}", **handles1_kw
+                    [], [], label=f"{legend1_label}", **handles1_kw_sim
                 )
-            if (legend2_config
+            if (not use_colorbar
+                and legend2_config
                 and (legend2_label is not None) 
                 and (legend2_label not in legend2_handles)):
                 legend2_handles[legend2_label] = Line2D(
-                    [], [], label=f"{legend2_label}", **handles2_kw
+                    [], [], label=f"{legend2_label}", **handles2_kw_sim
                 )
 
         # =========================
@@ -480,6 +681,23 @@ def _stats_plot_R(
                 rotation=yticks_kw["rotation"],
                 fontsize=yticks_kw["labelsize"]
             )
+
+        # =========================
+        #         COLORBAR
+        # =========================
+        cbar_obj = None
+        if use_colorbar and cmap_norm is not None:
+            sm = ScalarMappable(norm=cmap_norm, cmap=cmap_obj)
+            sm.set_array([])
+            cbar_obj = fig.colorbar(sm, ax=ax, **cbar_kw)
+
+            # Colorbar label
+            lbl = cbar_label if cbar_label is not None else (c_var if c_var is not None else "")
+            if lbl:
+                if cscale != 1.0 and cbar_label is None:
+                    lbl += f" × {1/cscale:.0e}"
+                cbar_obj.set_label(lbl, **cbarlabel_kw)
+
         # =========================
         #         LEGEND kw
         # =========================
@@ -490,9 +708,9 @@ def _stats_plot_R(
             )
             ax.add_artist(legend1)
 
-        if len(legend2_handles) > 0:
+        if not use_colorbar and len(legend2_handles) > 0:
             order = {
-                cfg["label"]: cfg["val"] for i, cfg in enumerate(legend2_config.values())
+                cfg["label"]: cfg.get("val", 1e9) for i, cfg in enumerate(legend2_config.values())
             }
             sorted_handles = sorted(
                 legend2_handles.items(), key=lambda x: order.get(x[0], 1e9)
@@ -501,10 +719,19 @@ def _stats_plot_R(
                 handles=[h[1] for h in sorted_handles],
                 **legend2_kw
             )
+
+        if use_colorbar:
+            return fig, ax, cbar_obj
         return fig, ax
     except Exception:
-        print(f"_stats_plot_R failed\n{traceback.format_exc()}")
+        print(f"_plot_stat failed\n{traceback.format_exc()}")
         return None
+
+
+# Aliases
+plot_stat = _plot_stat
+_stats_plot = _plot_stat
+_stats_plot_R = _plot_stat
 
 
 def _stats_plot_dict(
@@ -527,8 +754,55 @@ def _stats_plot_dict(
         annotate: bool = False,
         ticksrot: int = 0):
     """
-    Plot y = f(shear)
-    Marker color = f(subsidence values from 'legend1_config')
+    Plot relationship y = f(x) where x and y values are looked up from configuration dictionaries.
+    
+    Parameters
+    ----------
+    csvdata : dict
+        Structured dictionary containing simulation datasets:
+        {'sim1': {'var1': list, ...}, ...}
+    title : str
+        Figure title.
+    cmap : str
+        Colormap name.
+    xconfig : dict
+        Configuration dictionary for extracting numeric x values:
+        {key_substring: {'val': float, 'label': str, ...}}
+    xtitle : str
+        X-axis label.
+    yconfig : dict
+        Configuration dictionary for extracting numeric y values:
+        {key_substring: {'val': float, 'label': str, ...}}
+    ytitle : str
+        Y-axis label.
+    legend_config : dict, optional
+        Configuration dictionary for marker colors:
+        {key_substring: {'val': float, 'label': str, ...}}
+    legend_title : str, optional
+        Title for the legend.
+    legend_loc : str, optional, default "upper center"
+        Location of the legend.
+    alpha_legend : float, optional, default 0.3
+        Transparency of the legend frame.
+    alpha : float, optional, default 0.6
+        Scatter marker transparency.
+    xscale : float, optional, default 1.0
+        Multiplicative scaling factor for x values.
+    yscale : float, optional, default 1.0
+        Multiplicative scaling factor for y values.
+    xlim : tuple(float, float), optional
+        Limits of the x-axis.
+    ylim : tuple(float, float), optional
+        Limits of the y-axis.
+    annotate : bool, optional, default False
+        If True, displays simulation index number beside each point.
+    ticksrot : int, optional, default 0
+        Rotation angle of x-axis tick labels.
+
+    Returns
+    -------
+    Figure or None
+        Matplotlib Figure object, or None if failed.
     """
     try:
         legend_config = legend_config or {}
@@ -662,8 +936,53 @@ def _stats_pdf_ldg(
         **kwargs
         ):
     """
-    Plots probability density functions (PDF) or CDF across simulations.
-    Supports either dynamic `categories` dictionary or legacy `legend_config` / `squall_manual_config`.
+    Plots probability density functions (PDF) or CDF of a variable across simulations.
+    
+    Parameters
+    ----------
+    csvdata : dict
+        Structured dictionary containing simulation datasets:
+        {'sim1': {'var1': list, ...}, ...}
+    var : str
+        Variable name in csvdata to compute PDF/CDF for.
+    legend_config / ldg_config / squall_manual_config : dict, optional
+        Configuration dictionary mapping simulation keys to category labels.
+    categories : dict, optional
+        Dictionary specifying styling and labels for each category:
+        {category_label: {'name': str, 'color': str, 'linestyle': str}}
+    mean : bool, optional, default True
+        If True, averages values per simulation before computing distribution.
+    filter_zeros : bool, optional, default True
+        If True, filters out zeros and NaNs.
+    xlim : tuple(float, float), optional
+        Limits of the x-axis.
+    ylim : tuple(float, float), optional
+        Limits of the y-axis.
+    pdf_cdf_kw : dict, optional
+        Keyword arguments forwarded to PyConv.plots._pdf_cdf (e.g. hist_kw, title_kw, etc.).
+    fig : Figure, optional
+        Matplotlib Figure object.
+    ax : Axes, optional
+        Matplotlib Axes object.
+    verbose : bool, optional, default True
+        If True, prints simulation classification info.
+    alpha : float, optional, default 0.6
+        Histogram transparency.
+    title : str, optional, default ""
+        Figure title.
+    xlabel : str, optional, default ""
+        X-axis label.
+    density : bool, optional, default True
+        If True, normalizes histogram to form a probability density.
+    cdf : bool, optional, default True
+        If True, computes cumulative distribution function.
+    element : str, optional, default "step"
+        Histogram type ('step', 'stepfilled', 'bar').
+
+    Returns
+    -------
+    tuple
+        (fig, ax) Matplotlib Figure and Axes objects.
     """
     from PyConv import plots
 
