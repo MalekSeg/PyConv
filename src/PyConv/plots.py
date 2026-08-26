@@ -587,6 +587,9 @@ def _pdf_cdf(
     label: str | None = None,
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
+    xscale: str | None = None,
+    yscale: str | None = None,
+    log: bool | None = None,
     figsize: tuple = (20, 15),
     dpi: int = 100,
     aspect: str = "auto",
@@ -600,6 +603,62 @@ def _pdf_cdf(
     legend_kw: dict | None = None,
     vline_kw: dict | None = None,
     ):
+    """
+    Plots the Probability Density Function (PDF) or Cumulative Distribution Function (CDF)
+    of a given data array. Supports linear and logarithmic scaling on both x and y axes.
+    
+    Parameters
+    ----------
+    data : xr.DataArray or array_like
+        Data array to plot distribution for.
+    fig : Figure, optional
+        Matplotlib Figure object.
+    ax : Axes, optional
+        Matplotlib Axes object.
+    vline : float, optional
+        X-position to draw a vertical reference line.
+    label : str, optional
+        Label for histogram legend.
+    xlim : tuple(float, float), optional
+        Limits for x-axis.
+    ylim : tuple(float, float), optional
+        Limits for y-axis.
+    xscale : str, optional
+        Scale for x-axis ('linear', 'log', 'symlog').
+    yscale : str, optional
+        Scale for y-axis ('linear', 'log', 'symlog').
+    log : bool, optional
+        If True, enables logarithmic scale on y-axis (equivalent to yscale='log').
+    figsize : tuple, default (20, 15)
+        Figure size.
+    dpi : int, default 100
+        Figure resolution.
+    aspect : str, default 'auto'
+        Aspect ratio of the axes.
+    hist_kw : dict, optional
+        Keyword arguments forwarded to plt.hist (e.g. bins, density, cumulative, histtype, etc.).
+    title_kw : dict, optional
+        Keyword arguments for ax.set_title.
+    xlabel_kw : dict, optional
+        Keyword arguments for ax.set_xlabel.
+    ylabel_kw : dict, optional
+        Keyword arguments for ax.set_ylabel.
+    xticks_kw : dict, optional
+        Keyword arguments for x-axis tick params.
+    yticks_kw : dict, optional
+        Keyword arguments for y-axis tick params.
+    grid_kw : dict, optional
+        Keyword arguments for ax.grid.
+    legend_kw : dict, optional
+        Keyword arguments for ax.legend.
+    vline_kw : dict, optional
+        Keyword arguments for vertical reference line.
+        
+    Returns
+    -------
+    fig, ax : tuple
+        Matplotlib Figure and Axes.
+    """
     try:
         # =========================
         #      kw HANDLING 
@@ -634,7 +693,17 @@ def _pdf_cdf(
             "color": "r", "label": "", **(vline_kw or {})
         }
         # =========================
-        #      
+        #      Scale & Log flags
+        # =========================
+        if log is True:
+            yscale = yscale or "log"
+        if yscale == "log":
+            hist_kw.setdefault("log", True)
+        elif hist_kw.get("log") is True:
+            yscale = yscale or "log"
+
+        # =========================
+        #      Data & Axes
         # =========================
         if not isinstance(data, xr.DataArray):
             data = xr.DataArray(data)
@@ -659,6 +728,18 @@ def _pdf_cdf(
                 title_kw["label"] = ""
         
         vals = np.array(data).flatten()
+        vals = vals[~np.isnan(vals)]
+
+        # If xscale is log and bins is an integer count, generate log-spaced bins
+        if xscale == "log" and isinstance(hist_kw.get("bins"), int):
+            vals_pos = vals[vals > 0]
+            if vals_pos.size > 0:
+                hist_kw["bins"] = np.logspace(
+                    np.log10(vals_pos.min()),
+                    np.log10(vals_pos.max()),
+                    hist_kw["bins"]
+                )
+
         if vals.size > 2 :
             ax.hist(
                 vals,
@@ -677,6 +758,11 @@ def _pdf_cdf(
         if label is not None or vline is not None:
             ax.legend(**legend_kw)
 
+        if xscale is not None:
+            ax.set_xscale(xscale)
+        if yscale is not None:
+            ax.set_yscale(yscale)
+
         ax.set_xlabel(**xlabel_kw)
         ax.set_ylabel(**ylabel_kw)
         ax.set_title(**title_kw)
@@ -684,8 +770,10 @@ def _pdf_cdf(
         ax.tick_params("x", **xticks_kw)
         ax.tick_params("y", **yticks_kw)
         ax.grid(**grid_kw)
-        ax.set_xlim(xlim)
-        ax.set_ylim(ylim)
+        if xlim is not None:
+            ax.set_xlim(xlim)
+        if ylim is not None:
+            ax.set_ylim(ylim)
         
         return fig, ax
     except Exception:

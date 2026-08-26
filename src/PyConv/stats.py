@@ -932,6 +932,9 @@ def _stats_pdf_ldg(
         filter_zeros: bool = True,
         xlim: tuple[float, float] | None = None,
         ylim: tuple[float, float] | None = None,
+        xscale: str | None = None,
+        yscale: str | None = None,
+        log: bool | None = None,
         pdf_cdf_kw: dict | None = {},
         fig = None,
         ax = None,
@@ -969,6 +972,12 @@ def _stats_pdf_ldg(
         Limits of the x-axis.
     ylim : tuple(float, float), optional
         Limits of the y-axis.
+    xscale : str, optional
+        Scale for x-axis ('linear', 'log', 'symlog').
+    yscale : str, optional
+        Scale for y-axis ('linear', 'log', 'symlog').
+    log : bool, optional
+        If True, enables logarithmic scale on y-axis (equivalent to yscale='log').
     pdf_cdf_kw : dict, optional
         Keyword arguments forwarded to PyConv.plots._pdf_cdf (e.g. hist_kw, title_kw, etc.).
     fig : Figure, optional
@@ -1069,6 +1078,9 @@ def _stats_pdf_ldg(
                     label=cat_cfg.get("name", label),
                     title_kw={"label": title} if title else None,
                     xlabel_kw={"xlabel": xlabel} if xlabel else None,
+                    xscale=xscale,
+                    yscale=yscale,
+                    log=log,
                     **cat_pdf_kw
                 )
             else:
@@ -1079,10 +1091,17 @@ def _stats_pdf_ldg(
                     label=cat_cfg.get("name", label),
                     title_kw={"label": title} if title else None,
                     xlabel_kw={"xlabel": xlabel} if xlabel else None,
+                    xscale=xscale,
+                    yscale=yscale,
+                    log=log,
                     **cat_pdf_kw
                 )
     
     if ax is not None:
+        if xscale is not None:
+            ax.set_xscale(xscale)
+        if yscale is not None:
+            ax.set_yscale(yscale)
         if xlim is not None:
             ax.set_xlim(xlim)
         if ylim is not None:
