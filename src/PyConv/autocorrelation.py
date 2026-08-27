@@ -1,6 +1,7 @@
 import time as timeit
 from tqdm import tqdm
 import numpy as np
+import numba as nb
 from scipy.optimize import curve_fit
 from scipy.signal import correlate2d, find_peaks
 from scipy.special import wofz
@@ -8,6 +9,53 @@ import traceback
 import xarray as xr
 from skimage import measure
 import matplotlib.pyplot as plt
+
+
+# =============================================================================
+# High-Performance Convolution & Autocorrelation Engines (Numba Parallel)
+# =============================================================================
+
+@nb.njit(fastmath=True)
+def _numba_multi_angle_conv_nb(autocorr_2d, gaussians_3d):
+    """
+    Fast convolution of a 2D autocorrelation (ny, nx) with a 3D stack of rotated Gaussians (n_angles, ny, nx).
+    Returns 1D array of convolution values for each angle.
+    """
+    n_angles, ny, nx = gaussians_3d.shape
+    n_pixels = float(ny * nx)
+    conv_values = np.empty(n_angles, dtype=np.float64)
+
+    for ia in range(n_angles):
+        s = 0.0
+        for y in range(ny):
+            for x in range(nx):
+                s += autocorr_2d[y, x] * gaussians_3d[ia, y, x]
+        conv_values[ia] = s / n_pixels
+
+    return conv_values
+
+
+@nb.njit(parallel=True, fastmath=True)
+def _numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
+    """
+    Fast parallel convolution of a 3D autocorrelation (nt, ny, nx) with a 3D stack of rotated Gaussians (n_angles, ny, nx).
+    Returns 2D array of shape (nt, n_angles).
+    """
+    nt, ny, nx = autocorr_3d.shape
+    n_angles = gaussians_3d.shape[0]
+    n_pixels = float(ny * nx)
+    conv_out = np.empty((nt, n_angles), dtype=np.float64)
+
+    for it in nb.prange(nt):
+        for ia in range(n_angles):
+            s = 0.0
+            for y in range(ny):
+                for x in range(nx):
+                    s += autocorr_3d[it, y, x] * gaussians_3d[ia, y, x]
+            conv_out[it, ia] = s / n_pixels
+
+    return conv_out
+
 
 mu = np.array([0.0, 0.0])  # Gaussian mean value
 sigma = np.array([[1.0, -0.985],[-0.985, 1.0]])  # Gaussian variance
@@ -665,8 +713,7 @@ def _convolution_with_gaussian(
         print(f"_convolution_with_gaussian failed\n{traceback.format_exc()}")
         return
     
-
-def _multi_angle_convolution(
+def _multi_angle_convolution(
         autocorrelation: np.ndarray, 
         theta_range_rad: np.ndarray,
         mu: np.ndarray,
@@ -675,8 +722,9 @@ def _multi_angle_convolution(
         direction = 'trigonometric'
     ):
     """
-    Computes the convolution between an 2D autocorrelated image e.g. the variable data (ex: Temperature autocorrelation)
-    and a gaussian through multiple lines defined by multiple angles.
+    Computes the convolution between a 2D autocorrelated image e.g. the variable data
+    (ex: Temperature autocorrelation) and a gaussian through multiple lines defined
+    by multiple angles. Accelerated with Numba.
     
     Parameters
     ----------
@@ -706,26 +754,48 @@ def _multi_angle_convolution(
     convolution values : np.ndarray, shape (len(theta_range_rad))
     """
     try:
-        gaussians = []
-        convolution_values = []
-        for theta in theta_range_rad:
-            conv_value, gaussian_filter = _convolution_with_gaussian(
-                autocorrelation=autocorrelation, 
-                theta=theta, mu=mu, sigma=sigma, 
-                origin=origin, direction=direction
-                )
-            gaussians.append(gaussian_filter)
-            convolution_values.append(conv_value)
-        
-        # stack along a new leading axis -> shape (n_angles, width, length)
-        gaussians = np.stack(gaussians, axis=0)
+        # Precompute the stack of rotated Gaussians
+        length = autocorrelation.shape[1]
+        width = autocorrelation.shape[0]
+        x = np.linspace(-3, 3, length)
+        y = np.linspace(-3, 3, width)
+        xx, yy = np.meshgrid(x, y)
+        positions = np.empty(xx.shape + (2,))
+        positions[:, :, 0] = xx
+        positions[:, :, 1] = yy
 
-        return gaussians, np.array(convolution_values)
+        n_angles = len(theta_range_rad)
+        gaussians = np.empty((n_angles, width, length), dtype=np.float64)
+        for i, theta in enumerate(theta_range_rad):
+            rot_sig = _rotate_sigma(sigma=sigma, theta=theta, direction=direction, origin=origin)
+            gaussians[i] = _multivariate_gaussian(pos=positions, mu=mu, sigma=rot_sig)
+
+        autocorr_np = np.ascontiguousarray(autocorrelation, dtype=np.float64)
+        convolution_values = _numba_multi_angle_conv_nb(autocorr_np, gaussians)
+
+        # =====================================================================
+        # ANCIENT CODE (Kept for reference)
+        # =====================================================================
+        # gaussians = []
+        # convolution_values = []
+        # for theta in theta_range_rad:
+        #     conv_value, gaussian_filter = _convolution_with_gaussian(
+        #         autocorrelation=autocorrelation, 
+        #         theta=theta, mu=mu, sigma=sigma, 
+        #         origin=origin, direction=direction
+        #         )
+        #     gaussians.append(gaussian_filter)
+        #     convolution_values.append(conv_value)
+        # gaussians = np.stack(gaussians, axis=0)
+        # return gaussians, np.array(convolution_values)
+        # =====================================================================
+
+        return gaussians, convolution_values
     except Exception:
         print("_multi_angle_convolution failed")
         traceback.print_exc()
         return
-    
+
 
 def _multi_angle_convolution_alltimes(
         dim_x: str,
@@ -742,8 +812,9 @@ def _multi_angle_convolution_alltimes(
     ):
     """
     For all time steps.
-    Computes the convolution between an 2D autocorrelated image e.g. the variable data (ex: Temperature autocorrelation)
-    and a gaussian through multiple lines defined by multiple angles.
+    Computes the convolution between a 2D autocorrelated image e.g. the variable data
+    (ex: Temperature autocorrelation) and a gaussian through multiple lines defined
+    by multiple angles. Accelerated with parallel Numba kernel across all timesteps.
     
     Parameters
     ----------
@@ -793,51 +864,88 @@ def _multi_angle_convolution_alltimes(
         time = autocorrelation[dim_time]
 
         if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(time), position=0, leave=True, desc="Multi angle convolution")
-            else:
-                start_time = timeit.time()
-                print("Multi angle convolution...", end="\r")
-        
+            start_time = timeit.time()
+            print("Multi angle convolution...", end="\r")
+
+        # Precompute the stack of rotated Gaussians once (shape: n_angles, len(y), len(x))
+        length = len(x)
+        width = len(y)
+        xx = np.linspace(-3, 3, length)
+        yy = np.linspace(-3, 3, width)
+        xx_mesh, yy_mesh = np.meshgrid(xx, yy)
+        positions = np.empty(xx_mesh.shape + (2,))
+        positions[:, :, 0] = xx_mesh
+        positions[:, :, 1] = yy_mesh
+
+        n_angles = len(theta_range_rad)
+        gaussians_np = np.empty((n_angles, width, length), dtype=np.float64)
+        for i, theta in enumerate(theta_range_rad):
+            rot_sig = _rotate_sigma(sigma=sigma, theta=theta, direction=direction, origin=origin)
+            gaussians_np[i] = _multivariate_gaussian(pos=positions, mu=mu, sigma=rot_sig)
+
+        # Transpose autocorrelation to (time, y, x) for safe indexing
+        autocorr_3d = autocorrelation.transpose(dim_time, dim_y, dim_x).values.astype(np.float64)
+
+        # Fast parallel Numba execution across all timesteps
+        conv_vals = _numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_np)
+
         convolution = xr.DataArray(
-            data = np.zeros((len(time), len(theta_range_rad)), dtype=float),
+            data = conv_vals,
             dims = (dim_time, "angle"),
             coords = {dim_time: time, "angle": theta_range_rad},
-            name = f"Convolution_{autocorrelation.name}",
+            name = f"Convolution_{autocorrelation.name if autocorrelation.name else 'field'}",
             attrs = {"long_name": 
-                     (f"Convolution between {autocorrelation.name} "
-                      +f"and gaussian along angles ({theta_range_rad.min()};)"
-                      +f" {theta_range_rad.max()})"), 
+                     (f"Convolution between {autocorrelation.name if autocorrelation.name else 'field'} "
+                      +f"and gaussian along angles ({theta_range_rad.min():.2f}; "
+                      +f"{theta_range_rad.max():.2f})"), 
                      "units":""}
-            )
-        
-        for t in range(len(time)):
-            (gaussians_t, 
-             convolution[{dim_time: t}]) = _multi_angle_convolution(
-                    autocorrelation=autocorrelation.isel({dim_time: t}),
-                    theta_range_rad=theta_range_rad, mu=mu, sigma=sigma,
-                    origin=origin, direction=direction
-                    )
-            if t == 0:
-                gaussians = xr.DataArray(
-                    data = gaussians_t,
-                    dims = ("angle", dim_x, dim_y),
-                    coords = {"angle": theta_range_rad, dim_x: x, dim_y: y},
-                    name = "Gaussians",
-                    attrs = {"long_name": f"Gaussians along angles.", 
-                            "units":""}
-                    )
+        )
 
-            if verbose and progress_bar:
-                    pbar.update(1)
+        gaussians = xr.DataArray(
+            data = gaussians_np,
+            dims = ("angle", dim_y, dim_x),
+            coords = {"angle": theta_range_rad, dim_y: y, dim_x: x},
+            name = "Gaussians",
+            attrs = {"long_name": f"Gaussians along angles.", 
+                     "units":""}
+        )
+
+        # =====================================================================
+        # ANCIENT CODE (Kept for reference)
+        # =====================================================================
+        # convolution = xr.DataArray(
+        #     data = np.zeros((len(time), len(theta_range_rad)), dtype=float),
+        #     dims = (dim_time, "angle"),
+        #     coords = {dim_time: time, "angle": theta_range_rad},
+        #     name = f"Convolution_{autocorrelation.name}",
+        #     attrs = {"long_name": 
+        #              (f"Convolution between {autocorrelation.name} "
+        #               +f"and gaussian along angles ({theta_range_rad.min()};)"
+        #               +f" {theta_range_rad.max()})"), 
+        #              "units":""}
+        #     )
+        # for t in range(len(time)):
+        #     (gaussians_t, 
+        #      convolution[{dim_time: t}]) = _multi_angle_convolution(
+        #             autocorrelation=autocorrelation.isel({dim_time: t}),
+        #             theta_range_rad=theta_range_rad, mu=mu, sigma=sigma,
+        #             origin=origin, direction=direction
+        #             )
+        #     if t == 0:
+        #         gaussians = xr.DataArray(
+        #             data = gaussians_t,
+        #             dims = ("angle", dim_x, dim_y),
+        #             coords = {"angle": theta_range_rad, dim_x: x, dim_y: y},
+        #             name = "Gaussians",
+        #             attrs = {"long_name": f"Gaussians along angles.", 
+        #                     "units":""}
+        #             )
+        # =====================================================================
 
         if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print("Multi angle convolution... Done"+
-                      f"\t({end_time - start_time:.2f}s)")
+            end_time = timeit.time()
+            print("Multi angle convolution... Done"+
+                  f"\t({end_time - start_time:.2f}s)")
 
         return gaussians, convolution
     except Exception:

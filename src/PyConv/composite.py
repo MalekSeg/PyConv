@@ -1,9 +1,173 @@
 import numpy as np
+import numba as nb
 import xarray as xr
 from tqdm import tqdm
 import timeit
 import traceback
 from PyConv import util
+
+
+# =============================================================================
+# High-Performance Composite Engines (Numba Parallel)
+# =============================================================================
+
+@nb.njit(parallel=True, fastmath=True)
+def _numba_composite_nb(field_3d, centers_2d, sw, periodic):
+    """
+    Fast Numba composite of a 3D field (nz, ny, nx) around 2D centers (ny, nx).
+    Returns (count, comp_array).
+    """
+    nz, ny, nx = field_3d.shape
+    n_lags = 2 * sw + 1
+    comp = np.zeros((nz, n_lags), dtype=np.float64)
+    count = 0
+
+    for y in range(ny):
+        for x in range(nx):
+            if centers_2d[y, x]:
+                if not periodic:
+                    if x - sw < 0 or x + sw >= nx:
+                        continue
+                count += 1
+                for iz in range(nz):
+                    for k in range(n_lags):
+                        offset = k - sw
+                        ix = (x + offset) % nx
+                        comp[iz, k] += field_3d[iz, y, ix]
+
+    if count > 0:
+        comp /= count
+    return count, comp
+
+
+@nb.njit(parallel=True, fastmath=True)
+def _numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
+    """
+    Fast Numba composite of a 4D field (nt, nz, ny, nx) around 3D centers (nt, ny, nx).
+    Returns (total_count, comp_array).
+    """
+    nt, nz, ny, nx = field_4d.shape
+    n_lags = 2 * sw + 1
+    comp = np.zeros((nz, n_lags), dtype=np.float64)
+    total_count = 0
+
+    for it in range(nt):
+        for y in range(ny):
+            for x in range(nx):
+                if centers_3d[it, y, x]:
+                    if not periodic:
+                        if x - sw < 0 or x + sw >= nx:
+                            continue
+                    total_count += 1
+                    for iz in range(nz):
+                        for k in range(n_lags):
+                            offset = k - sw
+                            ix = (x + offset) % nx
+                            comp[iz, k] += field_4d[it, iz, y, ix]
+
+    if total_count > 0:
+        comp /= total_count
+    return total_count, comp
+
+
+@nb.njit(parallel=True, fastmath=True)
+def _numba_composite_mask_nb(mask_2d, centers_2d, sw, periodic):
+    """
+    Fast Numba composite of a 2D mask/field (ny, nx) around 2D centers (ny, nx).
+    Returns (comp_sum, n_centers, nvalid, ntrue).
+    """
+    ny, nx = mask_2d.shape
+    n_lags = 2 * sw + 1
+    comp = np.zeros(n_lags, dtype=np.float64)
+    nvalid = np.zeros(n_lags, dtype=np.float64)
+    ntrue = np.zeros(n_lags, dtype=np.float64)
+    n_centers = 0
+
+    for y in range(ny):
+        for x in range(nx):
+            if centers_2d[y, x]:
+                if not periodic:
+                    if x - sw < 0 or x + sw >= nx:
+                        continue
+                n_centers += 1
+                for k in range(n_lags):
+                    offset = k - sw
+                    ix = (x + offset) % nx
+                    val = mask_2d[y, ix]
+                    if not np.isnan(val):
+                        nvalid[k] += 1.0
+                        if val != 0.0:
+                            ntrue[k] += 1.0
+                        comp[k] += val
+
+    return comp, n_centers, nvalid, ntrue
+
+
+@nb.njit(parallel=True, fastmath=True)
+def _numba_composite_mask_times_nb(mask_3d, centers_3d, sw, periodic):
+    """
+    Fast Numba composite of a 3D mask/field (nt, ny, nx) around 3D centers (nt, ny, nx).
+    Returns (comp_sum, ntot, nvalid_tot, ntrue_tot).
+    """
+    nt, ny, nx = mask_3d.shape
+    n_lags = 2 * sw + 1
+    comp_sum = np.zeros(n_lags, dtype=np.float64)
+    nvalid_tot = np.zeros(n_lags, dtype=np.float64)
+    ntrue_tot = np.zeros(n_lags, dtype=np.float64)
+    ntot = 0
+
+    for it in range(nt):
+        for y in range(ny):
+            for x in range(nx):
+                if centers_3d[it, y, x]:
+                    if not periodic:
+                        if x - sw < 0 or x + sw >= nx:
+                            continue
+                    ntot += 1
+                    for k in range(n_lags):
+                        offset = k - sw
+                        ix = (x + offset) % nx
+                        val = mask_3d[it, y, ix]
+                        if not np.isnan(val):
+                            nvalid_tot[k] += 1.0
+                            if val != 0.0:
+                                ntrue_tot[k] += 1.0
+                            comp_sum[k] += val
+
+    return comp_sum, ntot, nvalid_tot, ntrue_tot
+
+
+@nb.njit(parallel=True, fastmath=True)
+def _numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
+    """
+    Fast Numba Hovmöller composite of a 3D field (nt, ny, nx) around 3D centers (nt, ny, nx).
+    Returns (count, hov_2d).
+    """
+    nt, ny, nx = field_3d.shape
+    n_time_lags = 2 * tw + 1
+    n_space_lags = 2 * sw + 1
+    hov = np.zeros((n_time_lags, n_space_lags), dtype=np.float64)
+    count = 0
+
+    for it in range(tw, nt - tw):
+        for y in range(ny):
+            for x in range(nx):
+                if centers_3d[it, y, x]:
+                    if not periodic:
+                        if x - sw < 0 or x + sw >= nx:
+                            continue
+                    count += 1
+                    for dt_idx in range(n_time_lags):
+                        t_offset = dt_idx - tw
+                        t_curr = it + t_offset
+                        for dx_idx in range(n_space_lags):
+                            x_offset = dx_idx - sw
+                            ix = (x + x_offset) % nx
+                            hov[dt_idx, dx_idx] += field_3d[t_curr, y, ix]
+
+    if count > 0:
+        hov /= count
+    return count, hov
 
 
 def _roll_and_slice(
@@ -70,6 +234,7 @@ def _composite(
     ) -> tuple[int, np.ndarray | None]:
     """
     Compute a composited array around given center points of the given field.
+    Accelerated with Numba parallel kernel.
 
     Parameters
     ----------
@@ -115,53 +280,73 @@ def _composite(
         x  = field[dim_transect1]
         dx = x[1] - x[0]
         nx = len(x)
-        cx = nx // 2
 
         if (sw is None) or (np.abs(sw) >= nx // 2):
             print(f"space window ({sw}) > nx//2 ({nx//2}), setting it to {nx//2-1}")
             sw = nx // 2 - 1
 
         x_lags = np.arange(-sw * dx, sw * dx + dx / 2, dx)
-
         z = field[dim_transect2]
 
-        comp = xr.DataArray(
-            np.zeros((len(z), len(x_lags))),
-            dims    = (dim_transect2, dim_transect1),
-            coords  = {dim_transect2: z, dim_transect1: x_lags},
-            name    = "comp",
-            attrs   = {
-                "long_name": f"{field.name.strip()} composite",
-                "units": field.attrs.get("units", "").strip()
-            }
-        )
+        # Fast Numba path
+        field_3d = field.transpose(dim_transect2, dim_fixed, dim_transect1).values.astype(np.float64)
+        centers_2d = centers.transpose(dim_fixed, dim_transect1).values.astype(bool)
 
-        # --- Loop on centers (dim-order-safe) ---
-        count = 0
-        idx_dims = centers.dims
-        idx_pos  = np.where(centers.values)
-        
-        for k in range(len(idx_pos[0])):
-            point = {idx_dims[j]: int(idx_pos[j][k]) for j in range(len(idx_dims))}
-            i_fixed     = point[dim_fixed]
-            i_transect1 = point[dim_transect1]
-
-            window = field.isel({dim_fixed: i_fixed})
-            sample = _roll_and_slice(
-                arr=window, dim1=dim_transect1,
-                ix=i_transect1, cx=cx, sw=sw,
-                nx=nx, periodic=periodic,
-            )
-            if sample is None:
-                continue
-
-            comp.values += sample.values
-            count += 1
+        count, comp_vals = _numba_composite_nb(field_3d, centers_2d, int(sw), bool(periodic))
 
         if count == 0:
             return 0, None
 
-        comp /= count
+        comp = xr.DataArray(
+            comp_vals,
+            dims    = (dim_transect2, dim_transect1),
+            coords  = {dim_transect2: z, dim_transect1: x_lags},
+            name    = "comp",
+            attrs   = {
+                "long_name": f"{field.name.strip() if field.name else 'field'} composite",
+                "units": field.attrs.get("units", "").strip()
+            }
+        )
+
+        # =====================================================================
+        # ANCIENT CODE (Kept for reference)
+        # =====================================================================
+        # cx = nx // 2
+        # comp = xr.DataArray(
+        #     np.zeros((len(z), len(x_lags))),
+        #     dims    = (dim_transect2, dim_transect1),
+        #     coords  = {dim_transect2: z, dim_transect1: x_lags},
+        #     name    = "comp",
+        #     attrs   = {
+        #         "long_name": f"{field.name.strip()} composite",
+        #         "units": field.attrs.get("units", "").strip()
+        #     }
+        # )
+        # count = 0
+        # idx_dims = centers.dims
+        # idx_pos  = np.where(centers.values)
+        #
+        # for k in range(len(idx_pos[0])):
+        #     point = {idx_dims[j]: int(idx_pos[j][k]) for j in range(len(idx_dims))}
+        #     i_fixed     = point[dim_fixed]
+        #     i_transect1 = point[dim_transect1]
+        #
+        #     window = field.isel({dim_fixed: i_fixed})
+        #     sample = _roll_and_slice(
+        #         arr=window, dim1=dim_transect1,
+        #         ix=i_transect1, cx=cx, sw=sw,
+        #         nx=nx, periodic=periodic,
+        #     )
+        #     if sample is None:
+        #         continue
+        #
+        #     comp.values += sample.values
+        #     count += 1
+        #
+        # if count == 0:
+        #     return 0, None
+        # comp /= count
+        # =====================================================================
 
         if verbose:
             print(f"Composite... Done\t({timeit.default_timer() - start_time:.2f}s)")
@@ -186,7 +371,7 @@ def _composite_times(
     ) -> tuple[int, xr.DataArray | None]:
     """
     Compute a composited array around given center points of the given field,
-    over multiple time steps.
+    over multiple time steps. Accelerated with Numba parallel kernel.
 
     Parameters
     ----------
@@ -232,12 +417,8 @@ def _composite_times(
     """
     try:
         if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(field[dim_time]), position=0,
-                            leave=True, desc="Composite")
-            else:
-                start_time = timeit.default_timer()
-                print("Composite...", end="\r")
+            start_time = timeit.default_timer()
+            print("Composite...", end="\r")
 
         # --- Initialize ---
         x  = field[dim_transect1]
@@ -250,47 +431,60 @@ def _composite_times(
 
         z = field[dim_transect2]
 
+        # Fast Numba path
+        field_4d = field.transpose(dim_time, dim_transect2, dim_fixed, dim_transect1).values.astype(np.float64)
+        centers_3d = centers.transpose(dim_time, dim_fixed, dim_transect1).values.astype(bool)
+
+        count_tot, comp_vals = _numba_composite_times_nb(field_4d, centers_3d, int(sw), bool(periodic))
+
+        if count_tot == 0:
+            return 0, None
+
         comp = xr.DataArray(
-            np.zeros((len(z), len(x_lags))),
+            comp_vals,
             dims    = (dim_transect2, dim_transect1),
             coords  = {dim_transect2: z, dim_transect1: x_lags},
             name    = "comp",
             attrs   = {
-                "long_name": f"{field.name.strip()} composite",
+                "long_name": f"{field.name.strip() if field.name else 'field'} composite",
                 "units": field.attrs.get("units", "").strip()
             }
         )
 
-        # --- Time loop ---
-        count_tot = 0
-        for it in range(len(field[dim_time])):
-            count0, comp0 = _composite(
-                dim_transect1 = dim_transect1,
-                dim_transect2 = dim_transect2,
-                dim_fixed     = dim_fixed,
-                field         = field.isel({dim_time: it}),
-                centers       = centers.isel({dim_time: it}),
-                sw            = sw,
-                periodic      = periodic,
-                verbose       = False,
-            )
-            if not count0:
-                if verbose and progress_bar:
-                    pbar.update(1)
-                continue
-            count_tot   += count0
-            comp.values += comp0 * count0
-
-            if verbose and progress_bar:
-                pbar.update(1)
-
-        comp.values /= count_tot
+        # =====================================================================
+        # ANCIENT CODE (Kept for reference)
+        # =====================================================================
+        # comp = xr.DataArray(
+        #     np.zeros((len(z), len(x_lags))),
+        #     dims    = (dim_transect2, dim_transect1),
+        #     coords  = {dim_transect2: z, dim_transect1: x_lags},
+        #     name    = "comp",
+        #     attrs   = {
+        #         "long_name": f"{field.name.strip()} composite",
+        #         "units": field.attrs.get("units", "").strip()
+        #     }
+        # )
+        # count_tot = 0
+        # for it in range(len(field[dim_time])):
+        #     count0, comp0 = _composite(
+        #         dim_transect1 = dim_transect1,
+        #         dim_transect2 = dim_transect2,
+        #         dim_fixed     = dim_fixed,
+        #         field         = field.isel({dim_time: it}),
+        #         centers       = centers.isel({dim_time: it}),
+        #         sw            = sw,
+        #         periodic      = periodic,
+        #         verbose       = False,
+        #     )
+        #     if not count0:
+        #         continue
+        #     count_tot   += count0
+        #     comp.values += comp0 * count0
+        # comp.values /= count_tot
+        # =====================================================================
 
         if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                print(f"Composite... Done\t({timeit.default_timer() - start_time:.2f}s)")
+            print(f"Composite... Done\t({timeit.default_timer() - start_time:.2f}s)")
 
         return count_tot, comp
     except Exception:
@@ -312,19 +506,7 @@ def _composite_mask(
     ) -> tuple[np.ndarray | None, int, np.ndarray | None, np.ndarray | None]:
     """
     Compute a composited 1D array from a (dim1, dim2) mask/field (NaN-aware)
-    around given center points. Averages over centers.
-
-    Two typical uses:
-    - Boolean/probability mask (0/1 field): 
-      average=True, min_frac_valid=None, mask_zeros=False.
-      comp[i] = fraction of transects where the mask was True at lag i.
-      Low values (e.g. 0.08) are meaningful, keep them.
-    - Continuous value field: 
-      average=True, min_frac_valid (e.g. 0.5) to NaN out lags with
-      poor data coverage, and mask_zeros=True if 0 means "nothing there".
-    - average=False: 
-      get raw sums back and do your own aggregation later
-      (e.g. combining several timesteps before dividing).
+    around given center points. Averages over centers. Accelerated with Numba.
 
     Parameters
     ----------
@@ -369,8 +551,7 @@ def _composite_mask(
         Number of transect (or centers).
 
     nvalid : np.ndarray, shape(dim1)
-        Number of transects where mask is (non-NaN) at each position
-        (coverage denominator).
+        Number of transects where mask is (non-NaN) at each position.
 
     ntrue : np.ndarray, shape(dim1)
         Number of transects where mask is (non-NaN and True) at each position.
@@ -382,41 +563,47 @@ def _composite_mask(
 
         x  = mask[dim1]
         nx = len(x)
-        cx = nx // 2
         if (sw is None) or (np.abs(sw) >= nx // 2):
             print(f"space window ({sw}) > nx//2 ({nx//2}), setting it to {nx//2-1}")
             sw = nx // 2 - 1
 
-        comp    = np.zeros(2 * sw + 1, dtype=float)
-        n       = 0
-        nvalid  = np.zeros(2 * sw + 1)
-        ntrue   = np.zeros(2 * sw + 1)
+        mask_2d = mask.transpose(dim2, dim1).values.astype(np.float64)
+        centers_2d = centers.transpose(dim2, dim1).values.astype(bool)
 
-        yc, xc = np.where(centers.values)
-        for iy, ix in zip(yc, xc):  # Loop on each center
-            row = mask.isel({dim2: iy})
-            sample = _roll_and_slice(   # Transect for the current center
-                arr=row, dim1=dim1,
-                ix=ix, cx=cx, sw=sw,
-                nx=nx, periodic=periodic,
-            )
-            if sample is None:
-                continue
-            
-            s = sample.values.astype(float) # T/F to 1/0, or raw values
-            valid = ~np.isnan(s)            # check for missing data in the field
-            
-            n += 1
-            nvalid[valid] += 1
-            ntrue[valid & (s != 0)] += 1
-            comp[valid] += s[valid]         # sum values (or +1 for True, +0 for False)
-            
+        comp, n, nvalid, ntrue = _numba_composite_mask_nb(mask_2d, centers_2d, int(sw), bool(periodic))
+
+        # =====================================================================
+        # ANCIENT CODE (Kept for reference)
+        # =====================================================================
+        # cx = nx // 2
+        # comp    = np.zeros(2 * sw + 1, dtype=float)
+        # n       = 0
+        # nvalid  = np.zeros(2 * sw + 1)
+        # ntrue   = np.zeros(2 * sw + 1)
+        # yc, xc = np.where(centers.values)
+        # for iy, ix in zip(yc, xc):
+        #     row = mask.isel({dim2: iy})
+        #     sample = _roll_and_slice(
+        #         arr=row, dim1=dim1,
+        #         ix=ix, cx=cx, sw=sw,
+        #         nx=nx, periodic=periodic,
+        #     )
+        #     if sample is None:
+        #         continue
+        #     s = sample.values.astype(float)
+        #     valid = ~np.isnan(s)
+        #     n += 1
+        #     nvalid[valid] += 1
+        #     ntrue[valid & (s != 0)] += 1
+        #     comp[valid] += s[valid]
+        # =====================================================================
+
         if n == 0:
             return None, 0, None, None
 
         if average:
             with np.errstate(invalid="ignore"):
-                comp = np.where(nvalid > 0, comp / nvalid, np.nan)  # avg over centers
+                comp = np.where(nvalid > 0, comp / nvalid, np.nan)
 
             if min_frac_valid is not None:
                 with np.errstate(invalid="ignore"):
@@ -450,19 +637,7 @@ def _composite_mask_times(
     ) -> tuple[int, xr.DataArray | None, xr.DataArray | None, xr.DataArray | None]:
     """
     Compute a composited 1D array from a (dim1, dim2, dim_time) mask/field (NaN-aware)
-    around given center points. Averages over centers and timesteps.
-
-    Two typical uses:
-    - Boolean/probability mask (0/1 field): 
-      average=True, min_frac_valid=None, mask_zeros=False.
-      comp[i] = fraction of transects where the mask was True at lag i.
-      Low values (e.g. 0.08) are meaningful, keep them.
-    - Continuous value field: 
-      average=True, min_frac_valid (e.g. 0.5) to NaN out lags with
-      poor data coverage, and mask_zeros=True if 0 means "nothing there".
-    - average=False: 
-      get raw sums back and do your own aggregation later
-      (e.g. combining several timesteps before dividing).
+    around given center points. Averages over centers and timesteps. Accelerated with Numba.
 
     Parameters
     ----------
@@ -482,15 +657,13 @@ def _composite_mask_times(
         Center positions.
 
     sw: int,
-        Spacial windows in dim indexes, if greater
-        than the array half length, falls back to sw//2-1.
+        Spacial windows in dim indexes.
 
     average: bool = False
         If True returns average composite : comp = comp/nvalid
 
     min_frac_valid: float | None = None
         If given then NaN out x pos with < min_frac_valid valid coverage.
-        e.g. 0.5 -> NaN out x pos with < 50% (nvalid/n) coverage
     
     mask_zeros: bool = False
         True -> set comp==0 to NaN (for value composites).
@@ -510,20 +683,15 @@ def _composite_mask_times(
         Number of transect (or centers).
 
     nvalid : xr.DataArray, shape(dim1)
-        Number of transects where mask is (non-NaN) at each position
-        (coverage denominator).
+        Number of transects where mask is (non-NaN) at each position.
 
     ntrue : xr.DataArray, shape(dim1)
         Number of transects where mask is (non-NaN and True) at each position.
     """
     try:
         if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(mask[dim_time]), position=0,
-                            leave=True, desc="composite mask")
-            else:
-                start_time = timeit.default_timer()
-                print("composite mask...", end="\r")
+            start_time = timeit.default_timer()
+            print("composite mask...", end="\r")
 
         x  = mask[dim1]
         nx = len(x)
@@ -533,36 +701,41 @@ def _composite_mask_times(
             sw = nx // 2 - 1
         x_lags = np.arange(-sw * dx, sw * dx + dx / 2, dx)
 
-        comp_sum    = np.zeros(len(x_lags), dtype=float)
-        ntot        = 0
-        nvalid_tot  = np.zeros(len(x_lags), dtype=float)
-        ntrue_tot   = np.zeros(len(x_lags), dtype=float)
-        
-        for it in range(len(mask[dim_time])):
-            comp0, n0, nvalid0, ntrue0 = _composite_mask(
-                dim1     = dim1,
-                dim2     = dim2,
-                mask     = mask.isel({dim_time: it}),
-                centers  = centers.isel({dim_time: it}),
-                sw       = sw,
-                periodic = periodic,
-                verbose  = False,
-                average  = False,   # get raw sums
-                min_frac_valid = None,
-                mask_zeros = False,
-            )
-            if not n0:
-                if verbose and progress_bar:
-                    pbar.update(1)
-                continue
+        # Fast Numba path
+        mask_3d = mask.transpose(dim_time, dim2, dim1).values.astype(np.float64)
+        centers_3d = centers.transpose(dim_time, dim2, dim1).values.astype(bool)
 
-            comp_sum   += comp0
-            nvalid_tot += nvalid0
-            ntrue_tot  += ntrue0
-            ntot       += n0
+        comp_sum, ntot, nvalid_tot, ntrue_tot = _numba_composite_mask_times_nb(
+            mask_3d, centers_3d, int(sw), bool(periodic)
+        )
 
-            if verbose and progress_bar:
-                pbar.update(1)
+        # =====================================================================
+        # ANCIENT CODE (Kept for reference)
+        # =====================================================================
+        # comp_sum    = np.zeros(len(x_lags), dtype=float)
+        # ntot        = 0
+        # nvalid_tot  = np.zeros(len(x_lags), dtype=float)
+        # ntrue_tot   = np.zeros(len(x_lags), dtype=float)
+        # for it in range(len(mask[dim_time])):
+        #     comp0, n0, nvalid0, ntrue0 = _composite_mask(
+        #         dim1     = dim1,
+        #         dim2     = dim2,
+        #         mask     = mask.isel({dim_time: it}),
+        #         centers  = centers.isel({dim_time: it}),
+        #         sw       = sw,
+        #         periodic = periodic,
+        #         verbose  = False,
+        #         average  = False,
+        #         min_frac_valid = None,
+        #         mask_zeros = False,
+        #     )
+        #     if not n0:
+        #         continue
+        #     comp_sum   += comp0
+        #     nvalid_tot += nvalid0
+        #     ntrue_tot  += ntrue0
+        #     ntot       += n0
+        # =====================================================================
 
         if ntot == 0:
             return None, 0, None, None
@@ -585,7 +758,7 @@ def _composite_mask_times(
             coords  = {dim1: x_lags},
             name    = "comp_mask",
             attrs   = {
-                "long_name": f"{mask.name.strip()} composite", 
+                "long_name": f"{mask.name.strip() if mask.name else 'mask'} composite", 
                 "units": mask.attrs.get("units", "").strip(),
                 "ntot": ntot,
             }
@@ -612,10 +785,7 @@ def _composite_mask_times(
         )
 
         if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                print(f"composite mask... Done\t({timeit.default_timer() - start_time:.2f}s)")
+            print(f"composite mask... Done\t({timeit.default_timer() - start_time:.2f}s)")
 
         return comp, ntot, nvalid, ntrue
     except Exception:
@@ -710,7 +880,7 @@ def _hovmoller_composite(
 
     """
     Compute a Hovmöller composite of 'field' centered on
-    extremes of 'field_extreme'.
+    extremes of 'field_extreme'. Accelerated with Numba.
 
     Parameters
     ----------
@@ -724,22 +894,18 @@ def _hovmoller_composite(
         Name of the time dimension.
 
     dim_transect : str
-        Name of the dimension along which the composite is windowed,
-        rolled, and sliced (the "moving" axis of the Hovmöller).
+        Name of the dimension along which the composite is windowed.
 
     dim_fixed : str
-        Name of the dimension pinned to a single index at each center
-        point (not windowed — the Hovmöller collapses this axis).
+        Name of the dimension pinned to a single index at each center point.
 
     tw : int or None
         Half-width of the time window (±tw, gridpoints).
-        If > half the time extent of domain, set to len(time)//2-1.
 
     sw : int or None
         Half-width of the transect window (±sw, gridpoints).
-        If > half the extent of dim_transect, set to len(transect)//2-1.
 
-    periodic : bool
+    periodic : bool, default True
         Whether dim_transect is periodic.
 
     verbose : bool, default True
@@ -758,17 +924,12 @@ def _hovmoller_composite(
     """
     try:
         if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(field[dim_time]), position=0,
-                            leave=True, desc="Hovmoller")
-            else:
-                start_time = timeit.default_timer()
-                print("Hovmoller...", end="\r")
+            start_time = timeit.default_timer()
+            print("Hovmoller...", end="\r")
 
         # --- Grid properties ---
         x    = field[dim_transect].values
         nx   = len(x)
-        cx   = nx // 2
         dx   = float(x[1] - x[0])
         time = field[dim_time].values
         nt   = len(time)
@@ -782,65 +943,75 @@ def _hovmoller_composite(
             print(f"space window ({sw}) > nx//2 ({nx//2}), setting it to {nx//2-1}")
             sw = len(field[dim_transect]) // 2 - 1
 
-        # --- Initialize & Center ---
-        # ---      Composite      ---
         time_lags     = np.arange(-tw * dt, tw * dt + dt / 2, dt)
         transect_lags = np.arange(-sw * dx, sw * dx + dx / 2, dx)
+
+        # Fast Numba path
+        field_3d = field.transpose(dim_time, dim_fixed, dim_transect).values.astype(np.float64)
+        centers_3d = centers.transpose(dim_time, dim_fixed, dim_transect).values.astype(bool)
+
+        count, hov_vals = _numba_hovmoller_composite_nb(
+            field_3d, centers_3d, int(tw), int(sw), bool(periodic)
+        )
+
         hov = xr.DataArray(
-            np.zeros((len(time_lags), len(transect_lags))),
+            hov_vals,
             dims    = (dim_time, dim_transect),
             coords  = {dim_time: time_lags, dim_transect: transect_lags},
             name    = "Hovmoller",
             attrs   = {
-                "long_name": f"{field.name.strip()} Hovmöller",
+                "long_name": f"{field.name.strip() if field.name else 'field'} Hovmöller",
                 "units": field.attrs.get("units", "")
             }
         )
 
-        # --- Loop on time ---
-        count = 0
-        for it in range(nt):
-            if verbose and progress_bar:
-                pbar.update(1)
-            if (it - tw < 0) or (it + tw >= nt):
-                continue
-
-            # --- Loop on centers (dim-order-safe) ---
-            centers_t = centers.isel({dim_time: it})
-            idx_dims  = centers_t.dims
-            idx_pos   = np.where(centers_t.values)
-
-            for k in range(len(idx_pos[0])):
-                point = {idx_dims[j]: int(idx_pos[j][k]) for j in range(len(idx_dims))}
-                i_fixed    = point[dim_fixed]
-                i_transect = point[dim_transect]
-
-                field_window = field.isel({
-                    dim_time : slice(it - tw, it + tw + 1),
-                    dim_fixed: i_fixed,
-                })
-                excerpt = _roll_and_slice(
-                    arr=field_window,
-                    dim1=dim_transect,
-                    ix=i_transect,
-                    cx=cx,
-                    sw=sw,
-                    nx=nx,
-                    periodic=periodic
-                )
-                if excerpt is None:
-                    continue
-
-                hov.values += excerpt.values
-                count += 1
-
-        hov /= count
+        # =====================================================================
+        # ANCIENT CODE (Kept for reference)
+        # =====================================================================
+        # cx = nx // 2
+        # hov = xr.DataArray(
+        #     np.zeros((len(time_lags), len(transect_lags))),
+        #     dims    = (dim_time, dim_transect),
+        #     coords  = {dim_time: time_lags, dim_transect: transect_lags},
+        #     name    = "Hovmoller",
+        #     attrs   = {
+        #         "long_name": f"{field.name.strip()} Hovmöller",
+        #         "units": field.attrs.get("units", "")
+        #     }
+        # )
+        # count = 0
+        # for it in range(nt):
+        #     if (it - tw < 0) or (it + tw >= nt):
+        #         continue
+        #     centers_t = centers.isel({dim_time: it})
+        #     idx_dims  = centers_t.dims
+        #     idx_pos   = np.where(centers_t.values)
+        #     for k in range(len(idx_pos[0])):
+        #         point = {idx_dims[j]: int(idx_pos[j][k]) for j in range(len(idx_dims))}
+        #         i_fixed    = point[dim_fixed]
+        #         i_transect = point[dim_transect]
+        #         field_window = field.isel({
+        #             dim_time : slice(it - tw, it + tw + 1),
+        #             dim_fixed: i_fixed,
+        #         })
+        #         excerpt = _roll_and_slice(
+        #             arr=field_window,
+        #             dim1=dim_transect,
+        #             ix=i_transect,
+        #             cx=cx,
+        #             sw=sw,
+        #             nx=nx,
+        #             periodic=periodic
+        #         )
+        #         if excerpt is None:
+        #             continue
+        #         hov.values += excerpt.values
+        #         count += 1
+        # hov /= count
+        # =====================================================================
 
         if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                print(f"Hovmoller... Done\t({timeit.default_timer() - start_time:.2f}s)")
+            print(f"Hovmoller... Done\t({timeit.default_timer() - start_time:.2f}s)")
 
         return hov, count
     except Exception:
