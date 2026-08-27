@@ -2,6 +2,7 @@ import time as timeit
 from tqdm import tqdm
 import numpy as np
 import numba as nb
+import scipy.fft as sfft
 from scipy.optimize import curve_fit
 from scipy.signal import correlate2d, find_peaks
 from scipy.special import wofz
@@ -11,7 +12,7 @@ from skimage import measure
 import matplotlib.pyplot as plt
 
 # =============================================================================
-# High-Performance Convolution & Autocorrelation Engines (Numba Parallel)
+# High-Performance Convolution & Autocorrelation Engines (Numba & FFT)
 # =============================================================================
 
 @nb.njit(fastmath=True)
@@ -56,6 +57,52 @@ def _numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
     return conv_out
 
 
+def _compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
+    """
+    Computes 2D normalized autocorrelation via Fast Fourier Transform (Wiener-Khinchin theorem).
+    """
+    ny, nx = image.shape
+    pad_shape = (2 * ny - 1, 2 * nx - 1)
+    mean_val = np.nanmean(image)
+    if np.isnan(mean_val):
+        raise ValueError("image is entirely NaN")
+    if np.isnan(image).any():
+        image = np.nan_to_num(image, nan=0.0)
+    c_img = image - mean_val
+    f = sfft.rfft2(c_img, s=pad_shape)
+    full_corr = sfft.fftshift(sfft.irfft2(f * np.conj(f), s=pad_shape))
+    sy = (ny - 1) // 2 if ny % 2 != 0 else ny // 2
+    sx = (nx - 1) // 2 if nx % 2 != 0 else nx // 2
+    autocorr = full_corr[sy:sy + ny, sx:sx + nx]
+    max_val = np.max(autocorr)
+    if max_val <= 0:
+        raise ValueError("max value of autocorrelation is equal to 0")
+    return autocorr / max_val
+
+
+def _compute_fast_autocorr_3d(image_3d: np.ndarray) -> np.ndarray:
+    """
+    Computes batched 3D normalized autocorrelation across all timesteps via vectorized multi-threaded FFT.
+    """
+    nt, ny, nx = image_3d.shape
+    pad_shape = (2 * ny - 1, 2 * nx - 1)
+    means = np.nanmean(image_3d, axis=(-2, -1), keepdims=True)
+    if np.isnan(image_3d).any():
+        image_3d = np.nan_to_num(image_3d, nan=0.0)
+    c_data = image_3d - means
+    F = sfft.rfft2(c_data, s=pad_shape, axes=(-2, -1), workers=-1)
+    power = F * np.conj(F)
+    full_corr = sfft.irfft2(power, s=pad_shape, axes=(-2, -1), workers=-1)
+    full_corr = sfft.fftshift(full_corr, axes=(-2, -1))
+    sy = (ny - 1) // 2 if ny % 2 != 0 else ny // 2
+    sx = (nx - 1) // 2 if nx % 2 != 0 else nx // 2
+    autocorr = full_corr[:, sy:sy + ny, sx:sx + nx]
+    maxs = np.max(autocorr, axis=(-2, -1), keepdims=True)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        autocorr = np.where(maxs > 0, autocorr / maxs, np.nan)
+    return autocorr
+
+
 mu = np.array([0.0, 0.0])  # Gaussian mean value
 sigma = np.array([[1.0, -0.985],[-0.985, 1.0]])  # Gaussian variance
 theta_range_rad = np.linspace(0, np.pi, 100)    # Angle values for gaussian filter
@@ -68,6 +115,7 @@ def _normalized_autocorrelation(
 ):
     """
     Compute normalized autocorrelation from 2D np.array.
+    Accelerated via Fast Fourier Transform (Wiener-Khinchin theorem).
     
     Parameters
     ----------
@@ -83,6 +131,45 @@ def _normalized_autocorrelation(
         
     Credits : A. Hennequin, S. Abramian
     """
+    # =========================================================================
+    # ANCIENT CODE (Kept for reference):
+    # =========================================================================
+    # try:
+    #     if verbose:
+    #         start_time = timeit.time()
+    #         print("Normalized autocorrelation...", end="\r")
+    #
+    #     if len(image.shape) != 2:
+    #         raise ValueError("image must be a 2D np.array")
+    #     
+    #     # Centralize image (NaN-safe mean)
+    #     mean_val = np.nanmean(image)
+    #     if np.isnan(mean_val):
+    #         raise ValueError("image is entirely NaN")
+    #     
+    #     # Replace any remaining NaN with 0 (neutral after centering)
+    #     if np.isnan(image).any():
+    #         image = np.nan_to_num(image, nan=0.0)
+    #
+    #     image = image - mean_val
+    #         
+    #     # Compute autocorrelation
+    #     autocorrelation = correlate2d(image, image, mode="same")
+    #     if np.max(autocorrelation) == 0:
+    #         raise ValueError("max value of autocorrelation is equal to 0")
+    #     autocorrelation = autocorrelation / np.max(autocorrelation)
+    #     
+    #     if verbose:
+    #         end_time = timeit.time()
+    #         print("Normalized autocorrelation... Done"+
+    #                 f"\t({end_time - start_time:.2f}s)")
+    #             
+    #     return autocorrelation
+    # except Exception:
+    #     print(f"_normalized_autocorrelation failed\n{traceback.format_exc()}")
+    #     return
+    # =========================================================================
+
     try:
         if verbose:
             start_time = timeit.time()
@@ -90,23 +177,10 @@ def _normalized_autocorrelation(
 
         if len(image.shape) != 2:
             raise ValueError("image must be a 2D np.array")
-        
-        # Centralize image (NaN-safe mean)
-        mean_val = np.nanmean(image)
-        if np.isnan(mean_val):
-            raise ValueError("image is entirely NaN")
-        
-        # Replace any remaining NaN with 0 (neutral after centering)
-        if np.isnan(image).any():
-            image = np.nan_to_num(image, nan=0.0)
 
-        image = image - mean_val
-            
-        # Compute autocorrelation
-        autocorrelation = correlate2d(image, image, mode="same")
-        if np.max(autocorrelation) == 0:
-            raise ValueError("max value of autocorrelation is equal to 0")
-        autocorrelation = autocorrelation / np.max(autocorrelation)
+        # Fast 2D FFT-based Autocorrelation
+        img_np = image.values if hasattr(image, "values") else np.asarray(image)
+        autocorrelation = _compute_fast_autocorr_2d(img_np)
         
         if verbose:
             end_time = timeit.time()
@@ -128,6 +202,7 @@ def _normalized_autocorrelation_alltimes(image: xr.DataArray,
     """
     Apply _normalized_autocorrelation for all timestep 
     of 'image' xr.DataArray.
+    Accelerated via vectorized multi-threaded 3D Fast Fourier Transform.
 
     Parameters
     ----------
@@ -155,43 +230,87 @@ def _normalized_autocorrelation_alltimes(image: xr.DataArray,
     autocorrelation : xr.DataArray, shape(time, y, x)
         Autocorrelation image with same dims and coords as input.
     """
+    # =========================================================================
+    # ANCIENT CODE (Kept for reference):
+    # =========================================================================
+    # try:
+    #     x = image[dim_x]
+    #     y = image[dim_y]
+    #     time = image[dim_time]
+    #
+    #     if verbose:
+    #         if progress_bar:
+    #             pbar = tqdm(total=len(time), position=0, leave=True, desc="Normalized autocorrelation")
+    #         else:
+    #             start_time = timeit.time()
+    #             print("Normalized autocorrelation...", end="\r")
+    #     
+    #     autocorr = xr.DataArray(
+    #         data = np.zeros((len(time), len(y), len(x)), dtype=float),
+    #         dims = (dim_time, dim_y, dim_x),
+    #         coords = {dim_time: time, dim_y: y, dim_x: x},
+    #         name = f"Autocorr_{image.name}" if image.name else "Autocorr",
+    #         attrs = {"long_name": f"Autocorrelation from {image.name} map" if image.name else "Autocorrelation", 
+    #                  "units":""}
+    #         )
+    #     
+    #     for t in range(len(time)):
+    #         autocorr[{dim_time: t}] = _normalized_autocorrelation(
+    #             image = image.isel({dim_time: t}),
+    #             verbose = False
+    #             )
+    #         if verbose and progress_bar:
+    #                 pbar.update(1)
+    #     
+    #     if verbose:
+    #         if progress_bar:
+    #             pbar.close()
+    #         else:
+    #             end_time = timeit.time()
+    #             print("Normalized autocorrelation... Done"+
+    #                     f"\t({end_time - start_time:.2f}s)")
+    #     
+    #     return autocorr
+    # except Exception:
+    #     print(f"_normalized_autocorrelation_alltimes failed\n{traceback.format_exc()}")
+    #     return
+    # =========================================================================
+
     try:
         x = image[dim_x]
         y = image[dim_y]
         time = image[dim_time]
 
         if verbose:
+            start_time = timeit.time()
             if progress_bar:
                 pbar = tqdm(total=len(time), position=0, leave=True, desc="Normalized autocorrelation")
             else:
-                start_time = timeit.time()
                 print("Normalized autocorrelation...", end="\r")
-        
+
+        # Reorder array to contiguous (dim_time, dim_y, dim_x)
+        data_3d = image.transpose(dim_time, dim_y, dim_x).values.astype(np.float64)
+
+        # Batch 3D FFT autocorrelation across all timesteps simultaneously
+        autocorr_data = _compute_fast_autocorr_3d(data_3d)
+
+        if verbose and progress_bar:
+            pbar.update(len(time))
+            pbar.close()
+
         autocorr = xr.DataArray(
-            data = np.zeros((len(time), len(y), len(x)), dtype=float),
+            data = autocorr_data,
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
             name = f"Autocorr_{image.name}" if image.name else "Autocorr",
             attrs = {"long_name": f"Autocorrelation from {image.name} map" if image.name else "Autocorrelation", 
-                     "units":""}
-            )
-        
-        for t in range(len(time)):
-            autocorr[{dim_time: t}] = _normalized_autocorrelation(
-                image = image.isel({dim_time: t}),
-                verbose = False
-                )
-            if verbose and progress_bar:
-                    pbar.update(1)
-        
+                     "units": ""}
+        )
+
         if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print("Normalized autocorrelation... Done"+
-                        f"\t({end_time - start_time:.2f}s)")
-        
+            end_time = timeit.time()
+            print("Normalized autocorrelation... Done" + f"\t({end_time - start_time:.2f}s)")
+
         return autocorr
     except Exception:
         print(f"_normalized_autocorrelation_alltimes failed\n{traceback.format_exc()}")
