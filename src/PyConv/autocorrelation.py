@@ -10,7 +10,6 @@ import xarray as xr
 from skimage import measure
 import matplotlib.pyplot as plt
 
-
 # =============================================================================
 # High-Performance Convolution & Autocorrelation Engines (Numba Parallel)
 # =============================================================================
@@ -713,7 +712,8 @@ def _convolution_with_gaussian(
         print(f"_convolution_with_gaussian failed\n{traceback.format_exc()}")
         return
     
-def _multi_angle_convolution(
+
+def _multi_angle_convolution(
         autocorrelation: np.ndarray, 
         theta_range_rad: np.ndarray,
         mu: np.ndarray,
