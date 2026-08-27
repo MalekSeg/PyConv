@@ -308,19 +308,232 @@ def _precipitation(QR: xr.DataArray,
         return
     
 
+# =============================================================================
+# High-Performance Thermodynamic Solvers (Numba Accelerated)
+# =============================================================================
+try:
+    import numba as nb
+    HAS_NUMBA = True
+except ImportError:
+    HAS_NUMBA = False
+
+
+if HAS_NUMBA:
+    # Physical Constants
+    _RD = 287.058
+    _CPD = 1005.7
+    _EPSILON = 0.622
+
+    @nb.njit(fastmath=True)
+    def _sat_vapor_pressure_nb(T):
+        """Saturation vapor pressure [Pa] via Bolton (1980)."""
+        return 611.2 * np.exp(17.67 * (T - 273.15) / (T - 29.65))
+
+    @nb.njit(fastmath=True)
+    def _sat_mixing_ratio_nb(P, T):
+        """Saturation mixing ratio [kg/kg]."""
+        es = _sat_vapor_pressure_nb(T)
+        if es >= P:
+            es = P * 0.99
+        return _EPSILON * es / (P - es)
+
+    @nb.njit(fastmath=True)
+    def _calc_lcl_nb(P0, T0, Td0):
+        """Lifting Condensation Level (P_lcl [Pa], T_lcl [K]) via Bolton (1980)."""
+        if Td0 >= T0:
+            return P0, T0
+        T_lcl = 1.0 / (1.0 / (Td0 - 56.0) + np.log(T0 / Td0) / 800.0) + 56.0
+        P_lcl = P0 * (T_lcl / T0) ** (_CPD / _RD)
+        return P_lcl, T_lcl
+
+    @nb.njit(fastmath=True)
+    def _dlnT_dlnP_nb(P, T):
+        """Moist adiabatic lapse rate dlnT / dlnP."""
+        Lv = 2.501e6 - 2370.0 * (T - 273.15)
+        ws = _sat_mixing_ratio_nb(P, T)
+        num = 1.0 + (Lv * ws) / (_RD * T)
+        denom = 1.0 + (Lv * Lv * ws * _EPSILON) / (_CPD * _RD * T * T)
+        return (_RD / _CPD) * (num / denom)
+
+    @nb.njit(fastmath=True)
+    def _single_column_cape_cin_nb(p_col, t_col, td_col):
+        """Computes surface-based CAPE & CIN for a single vertical column."""
+        nz = len(p_col)
+        if nz < 3:
+            return 0.0, 0.0
+
+        p0 = p_col[0]
+        t0 = t_col[0]
+        td0 = td_col[0]
+
+        p_lcl, t_lcl = _calc_lcl_nb(p0, t0, td0)
+        w0 = _sat_mixing_ratio_nb(p0, td0)
+        theta0 = t0 * (100000.0 / p0) ** (_RD / _CPD)
+
+        t_parcel = np.empty(nz)
+        w_parcel = np.empty(nz)
+
+        p_curr = p0
+        t_curr = t0
+        is_saturated = False
+
+        for k in range(nz):
+            p_k = p_col[k]
+            if p_k >= p_lcl:
+                t_parcel[k] = theta0 * (p_k / 100000.0) ** (_RD / _CPD)
+                w_parcel[k] = w0
+                p_curr = p_k
+                t_curr = t_parcel[k]
+            else:
+                if not is_saturated:
+                    p_curr = p_lcl
+                    t_curr = t_lcl
+                    is_saturated = True
+
+                n_sub = 5
+                dlnp = np.log(p_k / p_curr) / n_sub
+                for _ in range(n_sub):
+                    k1 = _dlnT_dlnP_nb(p_curr, t_curr) * t_curr
+                    p_half = p_curr * np.exp(0.5 * dlnp)
+                    t_half1 = t_curr + 0.5 * dlnp * k1
+                    k2 = _dlnT_dlnP_nb(p_half, t_half1) * t_half1
+                    t_half2 = t_curr + 0.5 * dlnp * k2
+                    k3 = _dlnT_dlnP_nb(p_half, t_half2) * t_half2
+                    p_next = p_curr * np.exp(dlnp)
+                    t_end = t_curr + dlnp * k3
+                    k4 = _dlnT_dlnP_nb(p_next, t_end) * t_end
+                    t_curr += (dlnp / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+                    p_curr = p_next
+
+                t_parcel[k] = t_curr
+                w_parcel[k] = _sat_mixing_ratio_nb(p_k, t_curr)
+
+        # Virtual temperature differences: y = Tv_parcel - Tv_env
+        y = np.empty(nz)
+        for k in range(nz):
+            tv_p = t_parcel[k] * (1.0 + 0.608 * w_parcel[k])
+            w_e = _sat_mixing_ratio_nb(p_col[k], td_col[k])
+            tv_e = t_col[k] * (1.0 + 0.608 * w_e)
+            y[k] = tv_p - tv_e
+
+        # Include zero crossings for exact trapezoidal integration
+        x_new = np.empty(2 * nz)
+        y_new = np.empty(2 * nz)
+
+        x_new[0] = p_col[0]
+        y_new[0] = y[0]
+        idx_new = 1
+
+        for k in range(nz - 1):
+            p1, p2 = p_col[k], p_col[k + 1]
+            y1, y2 = y[k], y[k + 1]
+
+            if (y1 > 0.0 and y2 < 0.0) or (y1 < 0.0 and y2 > 0.0):
+                frac = -y1 / (y2 - y1)
+                ln_p = np.log(p1) + frac * (np.log(p2) - np.log(p1))
+                x_new[idx_new] = np.exp(ln_p)
+                y_new[idx_new] = 0.0
+                idx_new += 1
+
+            x_new[idx_new] = p2
+            y_new[idx_new] = y2
+            idx_new += 1
+
+        n_pts = idx_new
+
+        # Find LFC pressure: first level/crossing where y >= 0
+        p_lfc = -1.0
+        if y_new[0] >= 0.0:
+            p_lfc = x_new[0]
+        else:
+            for i in range(n_pts):
+                if y_new[i] >= 0.0:
+                    p_lfc = x_new[i]
+                    break
+
+        if p_lfc < 0.0:
+            return 0.0, 0.0
+
+        # Find EL pressure: highest level where parcel remains buoyant
+        p_el = x_new[n_pts - 1]
+        for i in range(n_pts - 1, -1, -1):
+            if x_new[i] <= p_lfc and y_new[i] >= 0.0:
+                p_el = x_new[i]
+                break
+
+        # Log-pressure trapezoidal integration
+        cape = 0.0
+        cin = 0.0
+
+        for i in range(n_pts - 1):
+            p_bot, p_top = x_new[i], x_new[i + 1]
+            y_bot, y_top = y_new[i], y_new[i + 1]
+
+            dlnp = np.log(p_bot / p_top)
+            layer_val = _RD * 0.5 * (y_bot + y_top) * dlnp
+
+            # CIN: between surface and LFC
+            if p_bot >= p_lfc and p_top >= p_lfc:
+                if layer_val < 0.0:
+                    cin += layer_val
+
+            # CAPE: between LFC and EL
+            if p_bot <= p_lfc and p_top >= p_el:
+                if layer_val > 0.0:
+                    cape += layer_val
+
+        if cin > 0.0:
+            cin = 0.0
+
+        return cape, cin
+
+    @nb.njit(parallel=True, fastmath=True)
+    def _numba_parallel_cape_cin(P_flat, T_flat, Td_flat):
+        """Parallel loop over all sounding columns using all available CPU cores."""
+        n_cols = P_flat.shape[0]
+        cape_out = np.empty(n_cols)
+        cin_out = np.empty(n_cols)
+
+        for i in nb.prange(n_cols):
+            p_c = P_flat[i]
+            t_c = T_flat[i]
+            td_c = Td_flat[i]
+
+            valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
+            if not np.any(valid):
+                cape_out[i] = np.nan
+                cin_out[i] = np.nan
+                continue
+
+            p_v = p_c[valid]
+            t_v = t_c[valid]
+            td_v = td_c[valid]
+
+            if p_v[0] < p_v[-1]:
+                p_v = p_v[::-1]
+                t_v = t_v[::-1]
+                td_v = td_v[::-1]
+
+            c, cin = _single_column_cape_cin_nb(p_v, t_v, td_v)
+            cape_out[i] = c
+            cin_out[i] = cin
+
+        return cape_out, cin_out
+
+
 def _dewpoint_temperature(P: xr.DataArray,
                           QV: xr.DataArray,
                           verbose: bool = True):
     """
     Computes Dewpoint Temperature [K] based on Pressure [Pa] and 
-    Water Vapor mixing ratio [kg/kg] using MetPy.
+    Water Vapor mixing ratio [kg/kg] using high-performance vectorized formulation.
     
     Parameters
     ----------
     P : xr.DataArray
-        Pressure [Pa].
+        Pressure [Pa] (or [hPa/mb], automatically converted).
     QV : xr.DataArray
-        Water Vapor mixing ratio [kg/kg].
+        Water Vapor mixing ratio [kg/kg] (or [g/kg], automatically converted).
     verbose : bool, optional
         If True print details.
     
@@ -336,19 +549,29 @@ def _dewpoint_temperature(P: xr.DataArray,
         
         # 1. Match dimensions (broadcast 1D pressure profile if QV is 2D/3D/4D)
         P_broadcast = P.broadcast_like(QV)
+        p_vals = np.asarray(P_broadcast.values, dtype=float).copy()
+        qv_vals = np.asarray(QV.values, dtype=float).copy()
         
-        # 2. Convert mixing ratio [kg/kg] to specific humidity [kg/kg]: q = QV / (1 + QV)
-        spfh = QV / (1 + QV)
+        # Unit safeguards
+        if np.nanmax(p_vals) < 2000.0:
+            p_vals *= 100.0  # hPa/mb to Pa
+        if np.nanmax(qv_vals) > 0.5:
+            qv_vals /= 1000.0  # g/kg to kg/kg
         
-        # 3. MetPy dewpoint calculation (requires Pint units) converted to Kelvin
-        td_vals = mpcalc.dewpoint_from_specific_humidity(
-            P_broadcast.values * units.Pa,
-            spfh.values * units("kg/kg")
-        ).to("kelvin")
+        # 2. Specific humidity: q = QV / (1 + QV)
+        q = qv_vals / (1.0 + qv_vals)
+        
+        # 3. Vectorized vapor pressure e [Pa] and Bolton / Tetens inverse
+        eps = 0.622
+        e = (p_vals * q) / (eps + q * (1.0 - eps))
+        e = np.clip(e, 1e-4, p_vals * 0.99)
+        
+        ln_e = np.log(e / 611.2)
+        td_vals = 243.5 * ln_e / (17.67 - ln_e) + 273.15
         
         # 4. Wrap output back into xarray.DataArray preserving coordinates and dimensions
         Td = xr.DataArray(
-            td_vals.magnitude,
+            td_vals,
             coords=QV.coords,
             dims=QV.dims
         )
@@ -376,14 +599,17 @@ def _cape_cin(dim_z: str,
     """
     Computes Convective Available Potential Energy (CAPE) [J/kg]
     and Convective Inhibition (CIN) [J/kg] based on vertical profiles
-    of Pressure [Pa], Temperature [K], and Dewpoint Temperature [K] using MetPy.
+    of Pressure [Pa], Temperature [K], and Dewpoint Temperature [K].
+    
+    Accelerated with multi-core parallel Numba compilation for blazing-fast
+    execution across 2D maps, 3D cross-sections, and 4D datasets.
     
     Parameters
     ----------
     dim_z : str
         Name of the vertical (z/level) dimension.
     P : xr.DataArray
-        Pressure [Pa].
+        Pressure [Pa] (or [hPa/mb], automatically converted).
     T : xr.DataArray
         Temperature [K].
     Td : xr.DataArray
@@ -410,14 +636,11 @@ def _cape_cin(dim_z: str,
         if dim_z not in dims:
             raise ValueError(f"'{dim_z}' dimension not found in T (dimensions: {dims})")
         
-        # Align shapes if P or Td has fewer dimensions (e.g., 1D P with 2D/4D T)
         P_b = P.broadcast_like(T)
         Td_b = Td.broadcast_like(T)
         
         # ---------------------------------------------------------------------
         # 2. Reshape into 1D vertical columns
-        #    Move the vertical dimension (dim_z) to the last axis and flatten
-        #    all other dimensions (e.g. time, y, x) into a list of N columns.
         # ---------------------------------------------------------------------
         other_dims = [d for d in dims if d != dim_z]
         transposed_dims = other_dims + [dim_z]
@@ -426,67 +649,59 @@ def _cape_cin(dim_z: str,
         P_trans = P_b.transpose(*transposed_dims).values
         Td_trans = Td_b.transpose(*transposed_dims).values
         
-        target_shape = T_trans.shape[:-1]  # Shape of non-vertical dimensions (e.g. time, y, x)
-        nz = T_trans.shape[-1]             # Number of vertical levels
+        # Automatic unit check: ensure pressure is in Pa
+        if np.nanmax(P_trans) < 2000.0:
+            P_trans = P_trans * 100.0
+            
+        target_shape = T_trans.shape[:-1]
+        nz = T_trans.shape[-1]
         n_cols = int(np.prod(target_shape)) if len(target_shape) > 0 else 1
         
         # Flatten into 2D arrays: (N_columns, N_levels)
-        T_flat = T_trans.reshape(n_cols, nz)
-        P_flat = P_trans.reshape(n_cols, nz)
-        Td_flat = Td_trans.reshape(n_cols, nz)
-        
-        cape_flat = np.full(n_cols, np.nan)
-        cin_flat = np.full(n_cols, np.nan)
+        T_flat = np.ascontiguousarray(T_trans.reshape(n_cols, nz), dtype=np.float64)
+        P_flat = np.ascontiguousarray(P_trans.reshape(n_cols, nz), dtype=np.float64)
+        Td_flat = np.ascontiguousarray(Td_trans.reshape(n_cols, nz), dtype=np.float64)
         
         # ---------------------------------------------------------------------
-        # 3. Compute CAPE & CIN for each vertical column using MetPy
+        # 3. High-Speed Parallel Computation (Numba or MetPy Fallback)
         # ---------------------------------------------------------------------
-        for i in range(n_cols):
-            p_col = P_flat[i]
-            t_col = T_flat[i]
-            td_col = Td_flat[i]
-            
-            # Skip invalid columns containing only NaNs
-            valid = np.isfinite(p_col) & np.isfinite(t_col) & np.isfinite(td_col)
-            if not np.any(valid):
-                continue
-            
-            p_v = p_col[valid]
-            t_v = t_col[valid]
-            td_v = td_col[valid]
-            
-            # MetPy requires pressure to decrease monotonically from surface (bottom) to TOA (top)
-            # If array is ordered top-to-bottom (increasing P), reverse it:
-            if p_v[0] < p_v[-1]:
-                p_v, t_v, td_v = p_v[::-1], t_v[::-1], td_v[::-1]
-                
-            try:
-                # MetPy computes both CAPE and CIN simultaneously in a single pass
-                cape_val, cin_val = mpcalc.surface_based_cape_cin(
-                    p_v * units.Pa,
-                    t_v * units.kelvin,
-                    td_v * units.kelvin
-                )
-                cape_flat[i] = float(cape_val.magnitude)
-                cin_flat[i] = float(cin_val.magnitude)
-            except Exception:
-                pass
+        if HAS_NUMBA:
+            cape_flat, cin_flat = _numba_parallel_cape_cin(P_flat, T_flat, Td_flat)
+        else:
+            cape_flat = np.full(n_cols, np.nan)
+            cin_flat = np.full(n_cols, np.nan)
+            for i in range(n_cols):
+                p_c = P_flat[i]
+                t_c = T_flat[i]
+                td_c = Td_flat[i]
+                valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
+                if not np.any(valid):
+                    continue
+                p_v = p_c[valid]
+                t_v = t_c[valid]
+                td_v = td_c[valid]
+                if p_v[0] < p_v[-1]:
+                    p_v, t_v, td_v = p_v[::-1], t_v[::-1], td_v[::-1]
+                try:
+                    c_val, i_val = mpcalc.surface_based_cape_cin(
+                        p_v * units.Pa, t_v * units.kelvin, td_v * units.kelvin
+                    )
+                    cape_flat[i] = float(c_val.magnitude)
+                    cin_flat[i] = float(i_val.magnitude)
+                except Exception:
+                    pass
                 
         # ---------------------------------------------------------------------
         # 4. Reconstruct output into xarray.DataArray
-        #    Reshape flat arrays back to original dimensions and restore coords.
         # ---------------------------------------------------------------------
         if len(target_shape) == 0:
-            # Case of a single 1D input profile: returns 0D scalar DataArray
             CAPE = xr.DataArray(cape_flat[0])
             CIN = xr.DataArray(cin_flat[0])
         else:
-            # Case of multi-dimensional input (e.g. time series, 2D map, 3D field)
             coords = {d: T.coords[d] for d in other_dims if d in T.coords}
             CAPE = xr.DataArray(cape_flat.reshape(target_shape), coords=coords, dims=other_dims)
             CIN = xr.DataArray(cin_flat.reshape(target_shape), coords=coords, dims=other_dims)
             
-        # Attach physical attributes and standard names
         CAPE.attrs = {
             "long_name": "Convective Available Potential Energy",
             "units": "J/kg",
