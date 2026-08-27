@@ -263,7 +263,7 @@ def _updraft_alltimes(
                 return mask_updraft
         elif method == "Becker":
             pressure = 70000 # [Pa] 90000-60000 hPa
-            z_index = np.abs(P - pressure).argmin(dim="z")
+            z_index = np.abs(P - pressure).argmin(dim=dim_z)
             altitude = z.isel({dim_z: z_index})
             W = W.sel({dim_z: altitude}, method='nearest')
             QC = QC.sel({dim_z: altitude}, method='nearest')
@@ -394,16 +394,20 @@ def _Mb(updraft: xr.DataArray, rho: xr.DataArray, W: xr.DataArray):
         # Get object labels (exclude background = 0)
         object_ids = np.unique(updraft.values)
         object_ids = object_ids[object_ids != 0]
+        dim_x = updraft.dims[-1] if len(updraft.dims) >= 1 else "x"
+        dim_y = updraft.dims[-2] if len(updraft.dims) >= 2 else "y"
+        dim_z = [d for d in rho.dims if d not in (dim_x, dim_y)][0] if len(rho.dims) >= 3 else "z"
+
         # Compute cell surface (assumes regular grid)
-        dx = float(np.abs(updraft.coords["x"].diff("x").mean().item()))
-        dy = float(np.abs(updraft.coords["y"].diff("y").mean().item()))
+        dx = float(np.abs(updraft.coords[dim_x].diff(dim_x).mean().item()))
+        dy = float(np.abs(updraft.coords[dim_y].diff(dim_y).mean().item()))
         S = dx * dy
         for obj_id in object_ids:
             # 2D mask of current object (y,x)
             mask2d = updraft == obj_id
             if mask2d.any():
                 # Extend to 3D mask (z,y,x)
-                mask3d = mask2d.expand_dims(z=rho.coords["z"])
+                mask3d = mask2d.expand_dims({dim_z: rho.coords[dim_z]})
                 # Masked rho and W
                 rho_obj = rho.where(mask3d)
                 W_obj = W.where(mask3d)
@@ -419,7 +423,7 @@ def _Mb(updraft: xr.DataArray, rho: xr.DataArray, W: xr.DataArray):
 
 
 def _Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.DataArray,
-                 W: xr.DataArray, rho: xr.DataArray, updraft: xr.DataArray,verbose=True):
+                 W: xr.DataArray, rho: xr.DataArray, updraft: xr.DataArray, verbose=True):
     """
     Uses 'compute_Mb' method for all timesteps.
     Computes convective mass flux i.e. Mb = rho * W * S
@@ -437,27 +441,32 @@ def _Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.Dat
         Vertically averaged convective mass flux in updrafts.
     """
     try:
+        dim_time = time.dims[0] if hasattr(time, "dims") and time.dims else "time"
+        dim_z = z.dims[0] if hasattr(z, "dims") and z.dims else "z"
+        dim_y = y.dims[0] if hasattr(y, "dims") and y.dims else "y"
+        dim_x = x.dims[0] if hasattr(x, "dims") and x.dims else "x"
+
         if verbose:
             pbar = tqdm(total=len(time), position=0, leave=True, desc=f"Deep convective mass flux")
         
-        zmin = rho.sel(z=0, method='nearest').z.values
-        zmax = rho.sel(z=15000, method='nearest').z.values
-        z = rho.sel(z=slice(zmin, zmax)).z.values
+        zmin = rho.sel({dim_z: 0}, method='nearest')[dim_z].values
+        zmax = rho.sel({dim_z: 15000}, method='nearest')[dim_z].values
+        z_vals = rho.sel({dim_z: slice(zmin, zmax)})[dim_z].values
         
         # Initializing DataArray
         Mb = xr.DataArray(
-            data=np.zeros((len(time), len(z), len(y), len(x)), dtype=np.float32),
-            dims=["time", "z", "y", "x"],
-            coords={"time": time, "z": z, "y": y, "x": x},
+            data=np.zeros((len(time), len(z_vals), len(y), len(x)), dtype=np.float32),
+            dims=[dim_time, dim_z, dim_y, dim_x],
+            coords={dim_time: time, dim_z: z_vals, dim_y: y, dim_x: x},
             name="Mb",
             attrs={"long_name": "Deep convective mass flux", "units": "kg/s"}
         )
         
         # Computing at each timestep
         for t in range(len(time)):
-            Mb[dict(time=t)] = _Mb(updraft = updraft.isel(time=t), 
-                                   rho = rho.sel(z=slice(zmin, zmax)).isel(time=t), 
-                                   W = W.sel(z=slice(zmin, zmax)).isel(time=t))
+            Mb[{dim_time: t}] = _Mb(updraft = updraft.isel({dim_time: t}), 
+                                   rho = rho.sel({dim_z: slice(zmin, zmax)}).isel({dim_time: t}), 
+                                   W = W.sel({dim_z: slice(zmin, zmax)}).isel({dim_time: t}))
             if verbose:
                 pbar.update(1)
         

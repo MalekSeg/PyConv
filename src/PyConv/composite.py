@@ -9,9 +9,11 @@ from PyConv import util
 
 # =============================================================================
 # High-Performance Composite Engines (Numba Parallel)
+# no fastmath=True because NaN values can be contained in some arrays which
+# doesn't work well with fastmath assuming non NaN values.
 # =============================================================================
 
-@nb.njit(parallel=True, fastmath=True)
+@nb.njit(parallel=True)
 def _numba_composite_nb(field_3d, centers_2d, sw, periodic):
     """
     Fast Numba composite of a 3D field (nz, ny, nx) around 2D centers (ny, nx).
@@ -40,7 +42,7 @@ def _numba_composite_nb(field_3d, centers_2d, sw, periodic):
     return count, comp
 
 
-@nb.njit(parallel=True, fastmath=True)
+@nb.njit(parallel=True)
 def _numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
     """
     Fast Numba composite of a 4D field (nt, nz, ny, nx) around 3D centers (nt, ny, nx).
@@ -70,7 +72,7 @@ def _numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
     return total_count, comp
 
 
-@nb.njit(parallel=True, fastmath=True)
+@nb.njit(parallel=True)
 def _numba_composite_mask_nb(mask_2d, centers_2d, sw, periodic):
     """
     Fast Numba composite of a 2D mask/field (ny, nx) around 2D centers (ny, nx).
@@ -103,7 +105,7 @@ def _numba_composite_mask_nb(mask_2d, centers_2d, sw, periodic):
     return comp, n_centers, nvalid, ntrue
 
 
-@nb.njit(parallel=True, fastmath=True)
+@nb.njit(parallel=True)
 def _numba_composite_mask_times_nb(mask_3d, centers_3d, sw, periodic):
     """
     Fast Numba composite of a 3D mask/field (nt, ny, nx) around 3D centers (nt, ny, nx).
@@ -137,7 +139,7 @@ def _numba_composite_mask_times_nb(mask_3d, centers_3d, sw, periodic):
     return comp_sum, ntot, nvalid_tot, ntrue_tot
 
 
-@nb.njit(parallel=True, fastmath=True)
+@nb.njit(parallel=True)
 def _numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
     """
     Fast Numba Hovmöller composite of a 3D field (nt, ny, nx) around 3D centers (nt, ny, nx).
@@ -811,7 +813,7 @@ def _wlift(
         nx: int = 2,
         ):
 
-    izshear = (z >= zshear).argmax().item()
+    izshear = int(np.argmax((z >= zshear).values))
     profile = U_profile.isel({dim_z: slice(0, izshear)})
     shear   = profile.differentiate(dim_z).mean() * 1e3
 
@@ -830,20 +832,20 @@ def _wlift(
     
     if zwlift is None:
         zwlift = comp_hcp.max().item()
-    i_zwlift = np.abs(z - zwlift).argmin().item() + 1 
+    i_zwlift = int(np.argmin(np.abs(z - zwlift).values)) + 1 
     if i_zwlift == 0:
         zbot = 0
     else:
         zbot = z[i_zwlift - 1]
 
-    ulift1 = comp_u.isel(z=i_zwlift, x=slice(ix_wlift1, ix_wlift1 + nx)).mean().item()
-    vlift1 = comp_v.isel(z=i_zwlift, x=slice(ix_wlift1, ix_wlift1 + nx)).mean().item()
-    wlift1 = comp_w.isel(z=i_zwlift, x=slice(ix_wlift1, ix_wlift1 + nx)).mean().item()
+    ulift1 = comp_u.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift1, ix_wlift1 + nx)}).mean().item()
+    vlift1 = comp_v.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift1, ix_wlift1 + nx)}).mean().item()
+    wlift1 = comp_w.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift1, ix_wlift1 + nx)}).mean().item()
     Ulift1 = np.sqrt(ulift1**2 + vlift1**2 + wlift1**2)
     if xleft2 is not None:
-        ulift2 = comp_u.isel(z=i_zwlift, x=slice(ix_wlift2, ix_wlift2 + nx)).mean().item()
-        vlift2 = comp_v.isel(z=i_zwlift, x=slice(ix_wlift2, ix_wlift2 + nx)).mean().item()
-        wlift2 = comp_w.isel(z=i_zwlift, x=slice(ix_wlift2, ix_wlift2 + nx)).mean().item()
+        ulift2 = comp_u.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift2, ix_wlift2 + nx)}).mean().item()
+        vlift2 = comp_v.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift2, ix_wlift2 + nx)}).mean().item()
+        wlift2 = comp_w.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift2, ix_wlift2 + nx)}).mean().item()
         Ulift2 = np.sqrt(ulift2**2 + vlift2**2 + wlift2**2)
         Ulift = (Ulift1 + Ulift2) / 2
     else:

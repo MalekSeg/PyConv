@@ -6136,7 +6136,7 @@ def _vorticity_alltimes(
     try:
         x = U[dim_x]
         y = U[dim_y]
-        z = U[dim_z].sel(z=slice(None, 2000))
+        z = U[dim_z].sel({dim_z: slice(None, 2000)})
         time = U[dim_time]
         if verbose:
             if progress_bar:
