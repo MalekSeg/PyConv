@@ -12,7 +12,6 @@ if not hasattr(np, "trapz"):
     np.trapz = getattr(np, "trapezoid", None)
 
 
-
 def _iorg(
         mask: xr.DataArray, 
         periodic=False

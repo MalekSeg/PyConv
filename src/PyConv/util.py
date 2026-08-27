@@ -1,4 +1,5 @@
 import numpy as np
+import numba as nb
 import xarray as xr
 import traceback
 from scipy.ndimage import binary_dilation, label
@@ -51,9 +52,124 @@ def log_error(custom_message, exception, file):
         print(e)
 
 
+# =============================================================================
+# High-Performance Label Merging (Numba Disjoint Set Union)
+# =============================================================================
+
+@nb.njit(fastmath=True)
+def _dsu_find_nb(parent, i):
+    """Finds the representative root of label `i` with path compression."""
+    root = i
+    while root != parent[root]:
+        root = parent[root]
+    # Path compression: point all traversed nodes directly to root
+    curr = i
+    while curr != root:
+        nxt = parent[curr]
+        parent[curr] = root
+        curr = nxt
+    return root
+
+
+@nb.njit(fastmath=True)
+def _dsu_union_nb(parent, i, j):
+    """Unites sets containing labels `i` and `j`."""
+    ri = _dsu_find_nb(parent, i)
+    rj = _dsu_find_nb(parent, j)
+    if ri != rj:
+        parent[rj] = ri
+
+
+@nb.njit(fastmath=True)
+def _numba_merge_labels_nb(labels):
+    """Fast 8-connectivity adjacent label merger using Numba DSU."""
+    ny, nx = labels.shape
+    max_lbl = 0
+    for y in range(ny):
+        for x in range(nx):
+            if labels[y, x] > max_lbl:
+                max_lbl = labels[y, x]
+
+    if max_lbl <= 1:
+        return labels.copy()
+
+    parent = np.arange(max_lbl + 1, dtype=np.int32)
+
+    # Traverse and union 8-connected neighbors (right, down, down-right, down-left)
+    for y in range(ny):
+        for x in range(nx):
+            cur = labels[y, x]
+            if cur == 0:
+                continue
+            # Right neighbor
+            if x + 1 < nx and labels[y, x + 1] != 0:
+                _dsu_union_nb(parent, cur, labels[y, x + 1])
+            # Downward neighbors
+            if y + 1 < ny:
+                if labels[y + 1, x] != 0:
+                    _dsu_union_nb(parent, cur, labels[y + 1, x])
+                if x + 1 < nx and labels[y + 1, x + 1] != 0:
+                    _dsu_union_nb(parent, cur, labels[y + 1, x + 1])
+                if x - 1 >= 0 and labels[y + 1, x - 1] != 0:
+                    _dsu_union_nb(parent, cur, labels[y + 1, x - 1])
+
+    # Apply root labels to all pixels
+    new_labels = np.empty((ny, nx), dtype=labels.dtype)
+    for y in range(ny):
+        for x in range(nx):
+            if labels[y, x] != 0:
+                new_labels[y, x] = _dsu_find_nb(parent, labels[y, x])
+            else:
+                new_labels[y, x] = 0
+
+    return new_labels
+
+
+@nb.njit(fastmath=True)
+def _numba_merge_labels_periodic_nb(labels):
+    """Fast periodic boundary label merger using Numba DSU."""
+    ny, nx = labels.shape
+    max_lbl = 0
+    for y in range(ny):
+        for x in range(nx):
+            if labels[y, x] > max_lbl:
+                max_lbl = labels[y, x]
+
+    if max_lbl <= 1:
+        return labels.copy()
+
+    parent = np.arange(max_lbl + 1, dtype=np.int32)
+
+    # Connect left (x=0) and right (x=nx-1) edges
+    for y in range(ny):
+        l_lbl = labels[y, 0]
+        r_lbl = labels[y, nx - 1]
+        if l_lbl != 0 and r_lbl != 0:
+            _dsu_union_nb(parent, l_lbl, r_lbl)
+
+    # Connect top (y=0) and bottom (y=ny-1) edges
+    for x in range(nx):
+        t_lbl = labels[0, x]
+        b_lbl = labels[ny - 1, x]
+        if t_lbl != 0 and b_lbl != 0:
+            _dsu_union_nb(parent, t_lbl, b_lbl)
+
+    # Apply root labels
+    new_labels = np.empty((ny, nx), dtype=labels.dtype)
+    for y in range(ny):
+        for x in range(nx):
+            if labels[y, x] != 0:
+                new_labels[y, x] = _dsu_find_nb(parent, labels[y, x])
+            else:
+                new_labels[y, x] = 0
+
+    return new_labels
+
+
 def _merge_labels(labels):
     """
     Merge diagonally and directly adjacent labels within the domain.
+    Accelerated with Numba Disjoint Set Union (DSU) algorithm.
 
     Parameters
     ----------
@@ -66,54 +182,62 @@ def _merge_labels(labels):
         2D array with merged labels for all adjacent regions.
     """
     try:
-        ny, nx = labels.shape
-        new_labels = np.copy(labels)
+        # High-performance Numba implementation
+        labels_np = np.asarray(labels)
+        return _numba_merge_labels_nb(labels_np)
 
-        # Union-Find structure
-        parent = {}
-
-        def find(label):    # Search label's root
-            if parent[label] != label:
-                parent[label] = find(parent[label])
-            return parent[label]
-
-        def union(label1, label2):  # Merge label1 & label2 if they share the same root
-            root1, root2 = find(label1), find(label2)
-            if root1 != root2:
-                parent[root2] = root1
-
-        # Initialize each label as its root (except 0 = background)
-        unique_labels = np.unique(labels)
-        for label_id in unique_labels:
-            if label_id != 0:
-                parent[label_id] = label_id
-
-        # Define 8-connected neighbor offsets
-        neighbors = [(-1, -1), (-1, 0), (-1, 1),
-                     ( 0, -1),          ( 0, 1),
-                     ( 1, -1), ( 1, 0), ( 1, 1)]
-
-        # Traverse each pixel and check 8-connected neighbors
-        for y in range(ny):
-            for x in range(nx):
-                current_label = labels[y, x]
-                if current_label == 0:
-                    continue
-                for dy, dx in neighbors:
-                    ny_idx = y + dy
-                    nx_idx = x + dx
-                    if 0 <= ny_idx < ny and 0 <= nx_idx < nx:
-                        neighbor_label = labels[ny_idx, nx_idx]
-                        if neighbor_label != 0: # If neighbor has label =! 0, union
-                            union(current_label, neighbor_label)
-
-        # Apply the merged labels
-        for y in range(ny):
-            for x in range(nx):
-                if labels[y, x] != 0:
-                    new_labels[y, x] = find(labels[y, x])
-
-        return new_labels
+        # =====================================================================
+        # ANCIENT CODE (Kept for reference)
+        # =====================================================================
+        # ny, nx = labels.shape
+        # new_labels = np.copy(labels)
+        #
+        # # Union-Find structure
+        # parent = {}
+        #
+        # def find(label):    # Search label's root
+        #     if parent[label] != label:
+        #         parent[label] = find(parent[label])
+        #     return parent[label]
+        #
+        # def union(label1, label2):  # Merge label1 & label2 if they share the same root
+        #     root1, root2 = find(label1), find(label2)
+        #     if root1 != root2:
+        #         parent[root2] = root1
+        #
+        # # Initialize each label as its root (except 0 = background)
+        # unique_labels = np.unique(labels)
+        # for label_id in unique_labels:
+        #     if label_id != 0:
+        #         parent[label_id] = label_id
+        #
+        # # Define 8-connected neighbor offsets
+        # neighbors = [(-1, -1), (-1, 0), (-1, 1),
+        #              ( 0, -1),          ( 0, 1),
+        #              ( 1, -1), ( 1, 0), ( 1, 1)]
+        #
+        # # Traverse each pixel and check 8-connected neighbors
+        # for y in range(ny):
+        #     for x in range(nx):
+        #         current_label = labels[y, x]
+        #         if current_label == 0:
+        #             continue
+        #         for dy, dx in neighbors:
+        #             ny_idx = y + dy
+        #             nx_idx = x + dx
+        #             if 0 <= ny_idx < ny and 0 <= nx_idx < nx:
+        #                 neighbor_label = labels[ny_idx, nx_idx]
+        #                 if neighbor_label != 0: # If neighbor has label =! 0, union
+        #                     union(current_label, neighbor_label)
+        #
+        # # Apply the merged labels
+        # for y in range(ny):
+        #     for x in range(nx):
+        #         if labels[y, x] != 0:
+        #             new_labels[y, x] = find(labels[y, x])
+        #
+        # return new_labels
+        # =====================================================================
     except Exception:
         print(f"_merge_labels failed\n{traceback.format_exc()}")
         return
@@ -123,6 +247,7 @@ def _merge_labels_periodic(labels):
     """
     Merge labels across periodic boundaries to ensure continuity.
     This prevents counting objects multiple times at the periodic boundaries.
+    Accelerated with Numba Disjoint Set Union (DSU) algorithm.
 
     Parameters
     ----------
@@ -135,51 +260,59 @@ def _merge_labels_periodic(labels):
         2D array with merged labels, ensuring continuity across periodic boundaries.
     """
     try:
-        ny, nx = labels.shape
-        
-        # Copy of the input labels array
-        new_labels = np.copy(labels)
-        
-        # Union-Find structure
-        parent = {}
+        # High-performance Numba implementation
+        labels_np = np.asarray(labels)
+        return _numba_merge_labels_periodic_nb(labels_np)
 
-        def find(label):
-            """Finds the root label of the given label with path compression."""
-            if parent[label] != label:
-                parent[label] = find(parent[label])
-            return parent[label]
-
-        def union(label1, label2):
-            """Unites two labels under the same root."""
-            root1, root2 = find(label1), find(label2)
-            if root1 != root2:
-                parent[root2] = root1
-
-        # Initialize parent dictionary
-        unique_labels = np.unique(labels)
-        for label in unique_labels:
-            if label != 0:
-                parent[label] = label  # Each label is its own root at the start
-
-        # Connect left and right edges
-        for y in range(ny):
-            left_label, right_label = labels[y, 0], labels[y, -1]
-            if left_label != 0 and right_label != 0:
-                union(left_label, right_label)
-
-        # Connect top and bottom edges
-        for x in range(nx):
-            top_label, bottom_label = labels[0, x], labels[-1, x]
-            if top_label != 0 and bottom_label != 0:
-                union(top_label, bottom_label)
-
-        # Apply the updated label mapping
-        for y in range(ny):
-            for x in range(nx):
-                if labels[y, x] != 0:
-                    new_labels[y, x] = find(labels[y, x])
-
-        return new_labels
+        # =====================================================================
+        # ANCIENT CODE (Kept for reference)
+        # =====================================================================
+        # ny, nx = labels.shape
+        #
+        # # Copy of the input labels array
+        # new_labels = np.copy(labels)
+        #
+        # # Union-Find structure
+        # parent = {}
+        #
+        # def find(label):
+        #     """Finds the root label of the given label with path compression."""
+        #     if parent[label] != label:
+        #         parent[label] = find(parent[label])
+        #     return parent[label]
+        #
+        # def union(label1, label2):
+        #     """Unites two labels under the same root."""
+        #     root1, root2 = find(label1), find(label2)
+        #     if root1 != root2:
+        #         parent[root2] = root1
+        #
+        # # Initialize parent dictionary
+        # unique_labels = np.unique(labels)
+        # for label in unique_labels:
+        #     if label != 0:
+        #         parent[label] = label  # Each label is its own root at the start
+        #
+        # # Connect left and right edges
+        # for y in range(ny):
+        #     left_label, right_label = labels[y, 0], labels[y, -1]
+        #     if left_label != 0 and right_label != 0:
+        #         union(left_label, right_label)
+        #
+        # # Connect top and bottom edges
+        # for x in range(nx):
+        #     top_label, bottom_label = labels[0, x], labels[-1, x]
+        #     if top_label != 0 and bottom_label != 0:
+        #         union(top_label, bottom_label)
+        #
+        # # Apply the updated label mapping
+        # for y in range(ny):
+        #     for x in range(nx):
+        #         if labels[y, x] != 0:
+        #             new_labels[y, x] = find(labels[y, x])
+        #
+        # return new_labels
+        # =====================================================================
     except Exception:
         print(f"__merge_labels_periodic failed\n{traceback.format_exc()}")
         return

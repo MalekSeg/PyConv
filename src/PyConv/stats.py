@@ -162,8 +162,8 @@ def _plot_stat(
     cbar_kw: dict | None = None,
     cbarlabel_kw: dict | None = None,
     cbarticks_kw: dict | None = None,
-    xerror: str | None = None,
-    yerror: str | None = None,
+    xerror: str | float | int | None = None,
+    yerror: str | float | int | None = None,
     verbose: bool = True,
     ):
     """
@@ -283,7 +283,6 @@ def _plot_stat(
         plot_kw = {
             "fmt": "o", "markersize": 10,
             "color": "r", "alpha": 1, 
-            "elinewidth": 1, "capsize": 2,
             **(plot_kw or {})
         }
     else:
@@ -551,13 +550,17 @@ def _plot_stat(
                 return False
             
             # Ignore NaN or inf
-            mask_valid = np.array([
-                not (_is_nan_like(xv) or _is_nan_like(yv)
-                     or _is_inf_like(xv) or _is_inf_like(yv))
-                for xv, yv in zip(x_raw, y_raw)
-            ])
-            x_raw = [v for v, m in zip(x_raw, mask_valid) if m]
-            y_raw = [v for v, m in zip(y_raw, mask_valid) if m]
+            if mean or (len(x_raw) != len(y_raw)):
+                x_raw = [v for v in x_raw if not (_is_nan_like(v) or _is_inf_like(v))]
+                y_raw = [v for v in y_raw if not (_is_nan_like(v) or _is_inf_like(v))]
+            else:
+                mask_valid = np.array([
+                    not (_is_nan_like(xv) or _is_nan_like(yv)
+                         or _is_inf_like(xv) or _is_inf_like(yv))
+                    for xv, yv in zip(x_raw, y_raw)
+                ])
+                x_raw = [v for v, m in zip(x_raw, mask_valid) if m]
+                y_raw = [v for v, m in zip(y_raw, mask_valid) if m]
 
             # =========================
             #      TYPE HANDLING
@@ -585,14 +588,20 @@ def _plot_stat(
             #      IGNORE ZEROS     
             # =========================
             if filter_zeros[0] is True:
-                if filter_zeros[1] == "x":
-                    mask0 = (x != 0)
-                elif filter_zeros[1] == "y":
-                    mask0 = (y != 0)
+                if mean or (len(x) != len(y)):
+                    if "x" in str(filter_zeros[1]):
+                        x = x[x != 0]
+                    if "y" in str(filter_zeros[1]):
+                        y = y[y != 0]
                 else:
-                    mask0 = ((x != 0) & (y != 0))
-                x = x[mask0]
-                y = y[mask0]
+                    if filter_zeros[1] == "x":
+                        mask0 = (x != 0)
+                    elif filter_zeros[1] == "y":
+                        mask0 = (y != 0)
+                    else:
+                        mask0 = ((x != 0) & (y != 0))
+                    x = x[mask0]
+                    y = y[mask0]
             
             if len(x) == 0 or len(y) == 0:
                 print(f"Skip Simu {i} : All values = 0 or NaN")
@@ -604,8 +613,26 @@ def _plot_stat(
             if mean:
                 xmean = np.mean(x)
                 ymean = np.mean(y)
-                if xerror is not None and xerror in dic:
-                    xsem = np.array(dic[xerror])
+
+                # --- X ERROR ---
+                if isinstance(xerror, (int, float, np.number)):
+                    xsem = float(xerror)
+                elif xerror is not None and xerror in dic:
+                    xerr_raw = dic[xerror]
+                    if isinstance(xerr_raw, (list, tuple, np.ndarray)):
+                        arr = np.array(xerr_raw, dtype=float)
+                        arr = arr[~np.isnan(arr) & ~np.isinf(arr)]
+                        if len(arr) == 0:
+                            xsem = 0.0
+                        elif len(arr) == 1:
+                            xsem = float(arr[0])
+                        else:
+                            xsem = float(np.mean(arr))
+                    else:
+                        try:
+                            xsem = float(xerr_raw)
+                        except Exception:
+                            xsem = 0.0
                 else:
                     if len(x) > 1:
                         xstd = np.std(x, ddof=1)
@@ -613,8 +640,26 @@ def _plot_stat(
                     else:
                         xstd = 0.0
                         xsem = 0.0
-                if yerror is not None and yerror in dic:
-                    ysem = np.array(dic[yerror])
+
+                # --- Y ERROR ---
+                if isinstance(yerror, (int, float, np.number)):
+                    ysem = float(yerror)
+                elif yerror is not None and yerror in dic:
+                    yerr_raw = dic[yerror]
+                    if isinstance(yerr_raw, (list, tuple, np.ndarray)):
+                        arr = np.array(yerr_raw, dtype=float)
+                        arr = arr[~np.isnan(arr) & ~np.isinf(arr)]
+                        if len(arr) == 0:
+                            ysem = 0.0
+                        elif len(arr) == 1:
+                            ysem = float(arr[0])
+                        else:
+                            ysem = float(np.mean(arr))
+                    else:
+                        try:
+                            ysem = float(yerr_raw)
+                        except Exception:
+                            ysem = 0.0
                 else:
                     if len(y) > 1:
                         ystd = np.std(y, ddof=1)
