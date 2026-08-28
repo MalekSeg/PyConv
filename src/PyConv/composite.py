@@ -8,12 +8,10 @@ from PyConv import util
 
 
 # =============================================================================
-# High-Performance Composite Engines (Numba Parallel)
-# no fastmath=True because NaN values can be contained in some arrays which
-# doesn't work well with fastmath assuming non NaN values.
+# High-Performance Composite Engines (Numba)
 # =============================================================================
 
-@nb.njit(parallel=True)
+@nb.njit
 def _numba_composite_nb(field_3d, centers_2d, sw, periodic):
     """
     Fast Numba composite of a 3D field (nz, ny, nx) around 2D centers (ny, nx).
@@ -42,7 +40,7 @@ def _numba_composite_nb(field_3d, centers_2d, sw, periodic):
     return count, comp
 
 
-@nb.njit(parallel=True)
+@nb.njit
 def _numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
     """
     Fast Numba composite of a 4D field (nt, nz, ny, nx) around 3D centers (nt, ny, nx).
@@ -72,7 +70,7 @@ def _numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
     return total_count, comp
 
 
-@nb.njit(parallel=True)
+@nb.njit
 def _numba_composite_mask_nb(mask_2d, centers_2d, sw, periodic):
     """
     Fast Numba composite of a 2D mask/field (ny, nx) around 2D centers (ny, nx).
@@ -105,7 +103,7 @@ def _numba_composite_mask_nb(mask_2d, centers_2d, sw, periodic):
     return comp, n_centers, nvalid, ntrue
 
 
-@nb.njit(parallel=True)
+@nb.njit
 def _numba_composite_mask_times_nb(mask_3d, centers_3d, sw, periodic):
     """
     Fast Numba composite of a 3D mask/field (nt, ny, nx) around 3D centers (nt, ny, nx).
@@ -139,7 +137,7 @@ def _numba_composite_mask_times_nb(mask_3d, centers_3d, sw, periodic):
     return comp_sum, ntot, nvalid_tot, ntrue_tot
 
 
-@nb.njit(parallel=True)
+@nb.njit
 def _numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
     """
     Fast Numba Hovmöller composite of a 3D field (nt, ny, nx) around 3D centers (nt, ny, nx).

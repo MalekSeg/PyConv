@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 # High-Performance Convolution & Autocorrelation Engines (Numba & FFT)
 # =============================================================================
 
-@nb.njit(fastmath=True)
+@nb.njit
 def _numba_multi_angle_conv_nb(autocorr_2d, gaussians_3d):
     """
     Fast convolution of a 2D autocorrelation (ny, nx) with a 3D stack of rotated Gaussians (n_angles, ny, nx).
@@ -35,10 +35,10 @@ def _numba_multi_angle_conv_nb(autocorr_2d, gaussians_3d):
     return conv_values
 
 
-@nb.njit(parallel=True, fastmath=True)
+@nb.njit
 def _numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
     """
-    Fast parallel convolution of a 3D autocorrelation (nt, ny, nx) with a 3D stack of rotated Gaussians (n_angles, ny, nx).
+    Fast convolution of a 3D autocorrelation (nt, ny, nx) with a 3D stack of rotated Gaussians (n_angles, ny, nx).
     Returns 2D array of shape (nt, n_angles).
     """
     nt, ny, nx = autocorr_3d.shape
@@ -46,7 +46,7 @@ def _numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
     n_pixels = float(ny * nx)
     conv_out = np.empty((nt, n_angles), dtype=np.float64)
 
-    for it in nb.prange(nt):
+    for it in range(nt):
         for ia in range(n_angles):
             s = 0.0
             for y in range(ny):
@@ -82,7 +82,7 @@ def _compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
 
 def _compute_fast_autocorr_3d(image_3d: np.ndarray) -> np.ndarray:
     """
-    Computes batched 3D normalized autocorrelation across all timesteps via vectorized multi-threaded FFT.
+    Computes batched 3D normalized autocorrelation across all timesteps via vectorized FFT.
     """
     nt, ny, nx = image_3d.shape
     pad_shape = (2 * ny - 1, 2 * nx - 1)
@@ -90,9 +90,9 @@ def _compute_fast_autocorr_3d(image_3d: np.ndarray) -> np.ndarray:
     if np.isnan(image_3d).any():
         image_3d = np.nan_to_num(image_3d, nan=0.0)
     c_data = image_3d - means
-    F = sfft.rfft2(c_data, s=pad_shape, axes=(-2, -1), workers=-1)
+    F = sfft.rfft2(c_data, s=pad_shape, axes=(-2, -1))
     power = F * np.conj(F)
-    full_corr = sfft.irfft2(power, s=pad_shape, axes=(-2, -1), workers=-1)
+    full_corr = sfft.irfft2(power, s=pad_shape, axes=(-2, -1))
     full_corr = sfft.fftshift(full_corr, axes=(-2, -1))
     sy = (ny - 1) // 2 if ny % 2 != 0 else ny // 2
     sx = (nx - 1) // 2 if nx % 2 != 0 else nx // 2
