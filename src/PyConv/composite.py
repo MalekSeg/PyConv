@@ -4,6 +4,10 @@ import xarray as xr
 from tqdm import tqdm
 import timeit
 import traceback
+from scipy.interpolate import RegularGridInterpolator
+from scipy.signal import find_peaks, peak_widths
+import matplotlib.pyplot as plt
+import matplotlib.patches as patches
 from PyConv import util
 
 
@@ -1017,3 +1021,360 @@ def _hovmoller_composite(
     except Exception:
         print(f"hovmoller_composite failed\n{traceback.format_exc()}")
         return None, None
+
+
+def _radon_slant_stack_slope(
+    field: np.ndarray | xr.DataArray,
+    coord_y: np.ndarray = None,
+    coord_x: np.ndarray = None,
+    dim_y: str = None,
+    dim_x: str = None,
+    s_min: float = -100.0,
+    s_max: float = 100.0,
+    ns: int = 241,
+    y_core_mask: float = 0.0,
+    x_core_mask: float = 0.0,
+    snr_threshold: float = 2.5,
+    bimodal_ratio_threshold: float = 0.65,
+    plot_kw: dict = None,
+) -> tuple[float, float, bool, float, float, float, float, bool, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Extracts the dominant linear orientation/slope dx/dy from any 2D field using Radon Slant-Stacking.
+
+    Integrates a 2D field F(y, x) along linear trial rays x(y) = s * y passing through the origin (0, 0)
+    over a trial slope sweep s in [s_min, s_max]. Evaluates the 1D velocity/slope spectrum S(s),
+    sub-grid peak position, Signal-to-Noise Ratio (SNR), analytical measurement uncertainty (sigma_s),
+    and Competing Peak Ratio (CPR).
+
+    Parameters
+    ----------
+    field : np.ndarray or xr.DataArray, shape (Ny, Nx)
+        2D input array or xarray DataArray.
+    coord_y : np.ndarray, optional
+        1D coordinate array along vertical axis y (length Ny). 
+        Required if field is a NumPy array.
+    coord_x : np.ndarray, optional
+        1D coordinate array along horizontal axis x (length Nx). 
+        Required if field is a NumPy array.
+    dim_y : str, optional
+        Name of y dimension if field is an xr.DataArray.
+    dim_x : str, optional
+        Name of x dimension if field is an xr.DataArray.
+    s_min : float, default -100.0
+        Minimum trial slope dx/dy to evaluate.
+    s_max : float, default 100.0
+        Maximum trial slope dx/dy to evaluate.
+    ns : int, default 241
+        Number of trial slope samples in [s_min, s_max].
+    y_core_mask : float, default 0.0
+        Half-height around y=0 of the 2D central exclusion box.
+    x_core_mask : float, default 0.0
+        Half-width around x=0 of the 2D central exclusion box.
+        Only points simultaneously inside |y| <= y_core 
+        and |x| <= x_core are excluded.
+    snr_threshold : float, default 2.5
+        Minimum peak Signal-to-Noise Ratio (peak above baseline / std) 
+        to consider the feature significant.
+    bimodal_ratio_threshold : float, default 0.65
+        Maximum Competing Peak Ratio (A2 / A1) allowed before flagging as conflicting propagations.
+    plot_kw : dict, optional
+        Dictionary of diagnostic plotting options:
+        - "plot" : bool, default False
+            If True, renders diagnostic 2-panel figure 
+            (Spectrum S(s) + 2D Trajectory Map).
+        - "xlabel" : str, default "x"
+            Label for horizontal axis.
+        - "ylabel" : str, default "y"
+            Label for vertical axis.
+        - "slopelabel" : str, default "Slope dx/dy"
+            Label for slope/velocity axis in spectrum plot.
+        - "unit" : str, default ""
+            Unit suffix string for slope values (e.g. "m/s", "km/h").
+
+    Returns
+    -------
+    best_slope : float
+        Optimal slope dx/dy.
+    slope_err : float
+        1-sigma analytical measurement uncertainty on the slope.
+    is_coherent : bool
+        True if the field contains a coherent unidirectional linear streak.
+    snr : float
+        Signal-to-Noise Ratio of the dominant peak on S(s).
+    cpr : float
+        Competing Peak Ratio (A2 / A1) above background.
+    fwhm : float
+        Full Width at Half Maximum of the spectral peak (in slope units).
+    persistence : float
+        Fraction of ray samples (0 to 1) with positive anomaly along 
+        the candidate trajectory.
+    is_conflicting : bool
+        True if competing peaks with CPR >= bimodal_ratio_threshold were detected.
+    s_sweep : np.ndarray
+        Array of evaluated trial slopes.
+    slant_spectrum : np.ndarray
+        1D slant-stack mean anomaly spectrum S(s).
+    persistence_spectrum : np.ndarray
+        1D persistence spectrum P(s) across all trial slopes.
+    """
+    plot_cfg = {
+        "plot": False,
+        "xlabel": "x",
+        "ylabel": "y",
+        "slopelabel": "Slope dx/dy",
+        "unit": "",
+    }
+    if plot_kw is not None:
+        plot_cfg.update(plot_kw)
+
+    # -------------------------------------------------------------------------
+    # 1. Coordinate Validation & Anomaly Extraction
+    # -------------------------------------------------------------------------
+    # Ensure dimension names exist and extract 1D coordinates
+    if isinstance(field, xr.DataArray):
+        if dim_y is None or dim_x is None:
+            raise ValueError(
+                "dim_y and dim_x must be explicitly provided when "
+                "field is an xarray DataArray."
+                f"Available dimensions: {list(field.dims)}"
+            )
+        if dim_y not in field.dims:
+            raise KeyError(
+                f"dim_y='{dim_y}' not found in DataArray dimensions: "
+                f"{list(field.dims)}"
+            )
+        if dim_x not in field.dims:
+            raise KeyError(
+                f"dim_x='{dim_x}' not found in DataArray dimensions: "
+                f"{list(field.dims)}"
+            )
+        y_vals = field[dim_y].values.astype(float)
+        x_vals = field[dim_x].values.astype(float)
+        # Center around zero-mean anomaly: H' = H - mean(H)
+        data_anomaly = field.values.copy() - np.nanmean(field.values)
+    else:
+        if coord_y is None or coord_x is None:
+            raise ValueError("coord_y and coord_x must be provided when field is a NumPy array.")
+        if len(coord_y) != field.shape[0] or len(coord_x) != field.shape[1]:
+            raise ValueError(
+                f"Shape mismatch: field shape is {field.shape}, "
+                f"but len(coord_y)={len(coord_y)} and len(coord_x)={len(coord_x)}"
+            )
+        y_vals = np.asarray(coord_y, dtype=float)
+        x_vals = np.asarray(coord_x, dtype=float)
+        data_anomaly = np.asarray(field, dtype=float).copy() - np.nanmean(field)
+
+    s_sweep = np.linspace(s_min, s_max, ns)
+    ds = float(s_sweep[1] - s_sweep[0])
+
+    # 2D continuous regular grid interpolator for sub-grid ray sampling
+    interp_2d = RegularGridInterpolator(
+        (y_vals, x_vals), data_anomaly, bounds_error=False, fill_value=0.0
+    )
+
+    # -------------------------------------------------------------------------
+    # 2. Slant-Stack Line Integration along straight trial rays x(y) = s * y
+    # -------------------------------------------------------------------------
+    # For each trial slope s, integrate the anomaly along x(y) = s * y passing
+    # through origin (0,0), while excluding points inside the 2D central core box.
+    slant_spectrum = np.zeros(len(s_sweep))
+    persistence_spectrum = np.zeros(len(s_sweep))
+    for i_s, s_val in enumerate(s_sweep):
+        x_ray = s_val * y_vals
+        # Exclude points inside the 2D core box (|y| <= y_core and |x| <= x_core)
+        is_outside_core = ~((np.abs(y_vals) <= y_core_mask) & (np.abs(x_ray) <= x_core_mask))
+        
+        y_active = y_vals[is_outside_core]
+        x_active = x_ray[is_outside_core]
+        
+        if len(y_active) > 0:
+            pts = np.column_stack([y_active, x_active])
+            samples = interp_2d(pts)
+            # S(s): mean ray anomaly along the trial trajectory
+            slant_spectrum[i_s] = float(np.mean(samples))
+            # P(s): proportion of ray samples maintaining positive anomaly
+            persistence_spectrum[i_s] = float(np.sum(samples > 0) / len(samples))
+        else:
+            slant_spectrum[i_s] = 0.0
+            persistence_spectrum[i_s] = 0.0
+
+    # -------------------------------------------------------------------------
+    # 3. Peak Detection & Signal-to-Noise Ratio (SNR)
+    # -------------------------------------------------------------------------
+    # Find all distinct local maxima on S(s)
+    spectrum_clean = slant_spectrum - np.nanmin(slant_spectrum)
+    peaks_idx, props = find_peaks(spectrum_clean, prominence=0.10 * np.max(spectrum_clean))
+
+    best_idx = int(np.argmax(slant_spectrum))
+    peak_val = np.max(slant_spectrum)
+    bg_val = np.nanmedian(slant_spectrum)
+    # SNR measures how many standard deviations the peak rises above spectral noise floor
+    # (+1e-12 prevents division-by-zero on flat/zero fields)
+    snr = float((peak_val - bg_val) / (np.nanstd(slant_spectrum) + 1e-12))
+
+    # -------------------------------------------------------------------------
+    # 4. Sub-Grid Quadratic Peak Refinement (Parabolic Interpolation)
+    # -------------------------------------------------------------------------
+    # The true physical peak apex lies between discrete grid bins. We fit a 3-point
+    # parabola through the discrete maximum (y_0) and its left/right neighbors (y_-1, y_+1)
+    # to locate the exact continuous apex vertex with sub-bin precision:
+    # Δs = (δs / 2) * (y_-1 - y_+1) / (y_-1 - 2*y_0 + y_+1)
+    if 0 < best_idx < len(slant_spectrum) - 1:
+        y_m1 = slant_spectrum[best_idx - 1]  # Left neighbor at s0 - ds
+        y_0  = slant_spectrum[best_idx]      # Discrete maximum at s0
+        y_p1 = slant_spectrum[best_idx + 1]  # Right neighbor at s0 + ds
+        denom = y_m1 - 2.0 * y_0 + y_p1     # Second difference (curvature)
+        if abs(denom) > 1e-12:
+            delta_s = 0.5 * ds * (y_m1 - y_p1) / denom
+            best_slope_raw = float(s_sweep[best_idx] + np.clip(delta_s, -ds, ds))
+        else:
+            best_slope_raw = float(s_sweep[best_idx])
+    else:
+        best_slope_raw = float(s_sweep[best_idx])
+
+    # -------------------------------------------------------------------------
+    # 5. Measurement Uncertainty Estimation (sigma_s)
+    # -------------------------------------------------------------------------
+    # Total 1-sigma uncertainty combines 3 independent physical & numerical sources:
+    # a) Spectral peak width: sigma_peak = FWHM / (2.355 * SNR)
+    try:
+        widths_res = peak_widths(spectrum_clean, [best_idx], rel_height=0.5)
+        fwhm_s = float(widths_res[0][0] * ds)
+    except Exception:
+        fwhm_s = 2.0 * ds
+    sigma_peak = fwhm_s / (2.355 * max(snr, 1.0))
+
+    # b) Geometric resolution limit: dx / total_y (hard resolution floor of the domain)
+    total_y_span = float(np.abs(y_vals[-1] - y_vals[0]))
+    dx_res = float(np.abs(x_vals[1] - x_vals[0]))
+    sigma_geom = dx_res / (total_y_span + 1e-12)
+
+    # c) Sub-grid discrete sampling limit: ds / (2 * SNR)
+    sigma_sampling = ds / (2.0 * max(snr, 1.0))
+
+    # Quadrature combination: sigma_total = sqrt(sigma_peak^2 + sigma_geom^2 + sigma_sampling^2)
+    sigma_s = float(np.sqrt(sigma_peak**2 + sigma_geom**2 + sigma_sampling**2))
+
+    # -------------------------------------------------------------------------
+    # 6. Peak Dominance & Competing Peak Ratio (CPR) Check
+    # -------------------------------------------------------------------------
+    # Check if a competing second peak exists anywhere in the spectrum.
+    # CPR = (S_max2 - median(S)) / (S_max - median(S))
+    # If CPR >= threshold (e.g. 0.65), system has conflicting multi-peak propagations.
+    is_conflicting = False
+    competing_ratio = 0.0
+    if len(peaks_idx) >= 2:
+        # Net peak amplitudes above background
+        peak_amps = slant_spectrum[peaks_idx] - bg_val
+        amps_sorted = np.sort(peak_amps)[::-1]
+        top1_amp = amps_sorted[0]
+        top2_amp = amps_sorted[1]
+        if top1_amp > 1e-12:
+            competing_ratio = float(top2_amp / top1_amp)
+            if competing_ratio >= bimodal_ratio_threshold:
+                is_conflicting = True
+
+    # -------------------------------------------------------------------------
+    # 7. Spatial / Temporal Persistence along Candidate Ray (Informational)
+    # -------------------------------------------------------------------------
+    # Calculate fraction of active time points along the optimal candidate ray
+    # maintaining positive convective anomaly
+    best_x_ray = best_slope_raw * y_vals
+    is_outside_core_best = ~((np.abs(y_vals) <= y_core_mask) & (np.abs(best_x_ray) <= x_core_mask))
+    y_active_best = y_vals[is_outside_core_best]
+    x_active_best = best_x_ray[is_outside_core_best]
+
+    if len(y_active_best) > 0:
+        ray_samples = interp_2d(np.column_stack([y_active_best, x_active_best]))
+        persistence = float(np.sum(ray_samples > 0) / len(y_active_best))
+    else:
+        persistence = 0.0
+
+    # -------------------------------------------------------------------------
+    # 8. Classification Decision (SNR >= snr_thresh and CPR < cpr_thresh)
+    # -------------------------------------------------------------------------
+    # Coherent propagation requires significant SNR and no competing second peak (CPR < 0.65)
+    is_coherent = (
+        (snr >= snr_threshold) and 
+        (not is_conflicting)
+    )
+    # Always return the measured peak slope and uncertainty; is_coherent serves as the validity flag
+    best_slope = float(best_slope_raw)
+    slope_err = float(sigma_s)
+
+    # -------------------------------------------------------------------------
+    # 9. Diagnostic Testing Plot
+    # -------------------------------------------------------------------------
+    if plot_cfg["plot"]:
+        unit_str = plot_cfg["unit"]
+        u_str = f" {unit_str}".rstrip() if unit_str else ""
+        print("=== 2D RADON SLANT-STACKING SLOPE EXTRACTION ===")
+        print(f"Optimal Slope s*      : {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
+        print(f"Peak SNR              : {snr:.2f} (Threshold: {snr_threshold})")
+        print(f"Spectral FWHM         : {fwhm_s:.2f}{u_str}")
+        print(f"Competing Peak Ratio  : {competing_ratio:.2f} (Threshold: {bimodal_ratio_threshold:.2f}, Conflicting: {is_conflicting})")
+        print(f"Classification        : {'COHERENT PROPAGATION' if is_coherent else 'CONFLICTING / ISOTROPIC (is_coherent=False)'}")
+
+        fig, (ax_spec, ax_map) = plt.subplots(1, 2, figsize=(14, 7), layout="compressed")
+        vmax_val = np.nanpercentile(np.abs(data_anomaly), 98)
+
+        # Panel 1: 1D Spectrum S(s)
+        ax_spec.plot(s_sweep, slant_spectrum, "b-", lw=2, label="Anomaly $S(s)$")
+        ax_spec.axvline(0, color="k", ls="--", alpha=0.5)
+        ax_spec.axvline(
+            best_slope, color="red", ls=":", lw=2, 
+            label=f"Max: {best_slope:+.2f}{u_str}"
+        )
+        if slope_err > 0:
+            ax_spec.axvspan(
+                best_slope - slope_err, best_slope + slope_err, 
+                color="red", alpha=0.15, label=f"1$\\sigma$ (±{slope_err:.2f}{u_str})"
+            )
+        ax_spec.set_xlabel(
+            f"{plot_cfg['slopelabel']} [{plot_cfg['unit']}]" if plot_cfg['unit'] else plot_cfg['slopelabel'],
+            fontsize=14
+        )
+        ax_spec.set_ylabel(
+            f"Mean $S({plot_cfg['slopelabel']})$", color="blue", fontsize=14
+        )
+        ax_spec.tick_params(axis="y", labelcolor="blue")
+        ax_spec.set_title(f"Slant-Stack Spectrum (SNR : {snr:.2f}, CPR : {competing_ratio:.2f})", fontsize=15)
+        ax_spec.grid(True, alpha=0.3)
+        ax_spec.legend(loc="upper right", fontsize=11, framealpha=0.9)
+
+        # Panel 2: 2D Field with Overlaid Trajectory
+        sc = ax_map.pcolormesh(x_vals, y_vals, data_anomaly, cmap="RdBu_r", vmin=-vmax_val, vmax=vmax_val)
+        if (y_core_mask > 0) and (x_core_mask > 0):
+            core_box = patches.Rectangle(
+                (-x_core_mask, -y_core_mask), 2 * x_core_mask, 2 * y_core_mask,
+                linewidth=1.5, edgecolor="black", facecolor="gray", alpha=0.35, hatch="//", zorder=4,
+                label=f"2D Core Mask (±{x_core_mask:.1f}, ±{y_core_mask:.1f})"
+            )
+            ax_map.add_patch(core_box)
+
+        if is_coherent:
+            ax_map.plot(best_slope * y_vals, y_vals, "g-", lw=3, zorder=5, label=f"Trajectory: {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
+        else:
+            ax_map.plot(best_slope * y_vals, y_vals, "r--", lw=2, zorder=5, label=f"Candidate: {best_slope:+.2f} ± {slope_err:.2f}{u_str} (Conflicting)")
+            fail_reasons = []
+            if snr < snr_threshold:
+                fail_reasons.append(f"SNR : {snr:.2f} < {snr_threshold:.1f}")
+            if is_conflicting:
+                fail_reasons.append(f"CPR : {competing_ratio:.2f} \u2265 {bimodal_ratio_threshold:.2f}")
+            reason_str = " & ".join(fail_reasons) if fail_reasons else "Weak feature"
+            ax_map.text(0.5, 0.1, f"ISOTROPIC / CONFLICTING\n({reason_str})", transform=ax_map.transAxes,
+                        ha="center", va="center", fontsize=15, color="black", zorder=6,
+                        bbox=dict(boxstyle="round,pad=0.5", facecolor="yellow", alpha=0.85))
+
+        ax_map.axvline(0, c="k", ls="--", alpha=0.4); ax_map.axhline(0, c="k", ls="--", alpha=0.4)
+        ax_map.set_xlim(x_vals.min(), x_vals.max())
+        ax_map.set_ylim(y_vals.min(), y_vals.max())
+        ax_map.set_xlabel(plot_cfg["xlabel"], fontsize=14)
+        ax_map.set_ylabel(plot_cfg["ylabel"], fontsize=14)
+        ax_map.set_title(f"Detected Trajectory (Slope = {best_slope:+.2f} ± {slope_err:.2f}{u_str})", fontsize=16)
+        ax_map.legend(fontsize=12, loc="upper right")
+        fig.colorbar(sc, ax=ax_map)
+        plt.show()
+
+    return best_slope, slope_err, is_coherent, snr, competing_ratio, fwhm_s, persistence, is_conflicting, s_sweep, slant_spectrum, persistence_spectrum
+
