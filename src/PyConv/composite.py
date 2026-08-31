@@ -1037,7 +1037,7 @@ def _radon_slant_stack_slope(
     snr_threshold: float = 2.5,
     bimodal_ratio_threshold: float = 0.65,
     plot_kw: dict = None,
-) -> tuple[float, float, bool, float, float, float, float, bool, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[float, float, bool, float, float, float, float, np.ndarray, np.ndarray, np.ndarray]:
     """
     Extracts the dominant linear orientation/slope dx/dy from any 2D field using Radon Slant-Stacking.
 
@@ -1108,8 +1108,6 @@ def _radon_slant_stack_slope(
     persistence : float
         Fraction of ray samples (0 to 1) with positive anomaly along 
         the candidate trajectory.
-    is_conflicting : bool
-        True if competing peaks with CPR >= bimodal_ratio_threshold were detected.
     s_sweep : np.ndarray
         Array of evaluated trial slopes.
     slant_spectrum : np.ndarray
@@ -1376,5 +1374,5 @@ def _radon_slant_stack_slope(
         fig.colorbar(sc, ax=ax_map)
         plt.show()
 
-    return best_slope, slope_err, is_coherent, snr, competing_ratio, fwhm_s, persistence, is_conflicting, s_sweep, slant_spectrum, persistence_spectrum
+    return best_slope, slope_err, is_coherent, snr, competing_ratio, fwhm_s, persistence, s_sweep, slant_spectrum, persistence_spectrum
 
