@@ -1035,7 +1035,7 @@ def _radon_slant_stack_slope(
     y_core_mask: float = 0.0,
     x_core_mask: float = 0.0,
     snr_threshold: float = 2.5,
-    bimodal_ratio_threshold: float = 0.65,
+    bimodal_ratio_threshold: float = 0.35,
     plot_kw: dict = None,
 ) -> tuple[float, float, bool, float, float, float, float, np.ndarray, np.ndarray, np.ndarray]:
     """
