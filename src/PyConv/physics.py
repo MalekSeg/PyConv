@@ -311,214 +311,339 @@ def _precipitation(QR: xr.DataArray,
 # =============================================================================
 # High-Performance Thermodynamic Solvers (Numba Accelerated)
 # =============================================================================
-try:
-    import numba as nb
-    HAS_NUMBA = True
-except ImportError:
-    HAS_NUMBA = False
+import numba as nb
+# Physical Constants
+_RD = 287.058
+_CPD = 1005.7
+_EPSILON = 0.622
 
+@nb.njit(fastmath=True)
+def _sat_vapor_pressure(T):
+    """Saturation vapor pressure [Pa] via Bolton (1980)."""
+    return 611.2 * np.exp(17.67 * (T - 273.15) / (T - 29.65))
 
-if HAS_NUMBA:
-    # Physical Constants
-    _RD = 287.058
-    _CPD = 1005.7
-    _EPSILON = 0.622
+@nb.njit(fastmath=True)
+def _sat_mixing_ratio(P, T):
+    """Saturation mixing ratio [kg/kg]."""
+    es = _sat_vapor_pressure(T)
+    if es >= P:
+        es = P * 0.99
+    return _EPSILON * es / (P - es)
 
-    @nb.njit(fastmath=True)
-    def _sat_vapor_pressure_nb(T):
-        """Saturation vapor pressure [Pa] via Bolton (1980)."""
-        return 611.2 * np.exp(17.67 * (T - 273.15) / (T - 29.65))
+@nb.njit(fastmath=True)
+def _calc_lcl(P0, T0, Td0):
+    """Lifting Condensation Level (P_lcl [Pa], T_lcl [K]) via Bolton (1980)."""
+    if Td0 >= T0:
+        return P0, T0
+    T_lcl = 1.0 / (1.0 / (Td0 - 56.0) + np.log(T0 / Td0) / 800.0) + 56.0
+    P_lcl = P0 * (T_lcl / T0) ** (_CPD / _RD)
+    return P_lcl, T_lcl
 
-    @nb.njit(fastmath=True)
-    def _sat_mixing_ratio_nb(P, T):
-        """Saturation mixing ratio [kg/kg]."""
-        es = _sat_vapor_pressure_nb(T)
-        if es >= P:
-            es = P * 0.99
-        return _EPSILON * es / (P - es)
+@nb.njit(fastmath=True)
+def _dlnT_dlnP(P, T):
+    """Moist adiabatic lapse rate dlnT / dlnP."""
+    Lv = 2.501e6 - 2370.0 * (T - 273.15)
+    ws = _sat_mixing_ratio(P, T)
+    num = 1.0 + (Lv * ws) / (_RD * T)
+    denom = 1.0 + (Lv * Lv * ws * _EPSILON) / (_CPD * _RD * T * T)
+    return (_RD / _CPD) * (num / denom)
 
-    @nb.njit(fastmath=True)
-    def _calc_lcl_nb(P0, T0, Td0):
-        """Lifting Condensation Level (P_lcl [Pa], T_lcl [K]) via Bolton (1980)."""
-        if Td0 >= T0:
-            return P0, T0
-        T_lcl = 1.0 / (1.0 / (Td0 - 56.0) + np.log(T0 / Td0) / 800.0) + 56.0
-        P_lcl = P0 * (T_lcl / T0) ** (_CPD / _RD)
-        return P_lcl, T_lcl
+@nb.njit(fastmath=True)
+def _single_column_cape_cin(p_col, t_col, td_col):
+    """Computes surface-based CAPE & CIN for a single vertical column."""
+    nz = len(p_col)
+    if nz < 3:
+        return 0.0, 0.0
 
-    @nb.njit(fastmath=True)
-    def _dlnT_dlnP_nb(P, T):
-        """Moist adiabatic lapse rate dlnT / dlnP."""
-        Lv = 2.501e6 - 2370.0 * (T - 273.15)
-        ws = _sat_mixing_ratio_nb(P, T)
-        num = 1.0 + (Lv * ws) / (_RD * T)
-        denom = 1.0 + (Lv * Lv * ws * _EPSILON) / (_CPD * _RD * T * T)
-        return (_RD / _CPD) * (num / denom)
+    p0 = p_col[0]
+    t0 = t_col[0]
+    td0 = td_col[0]
 
-    @nb.njit(fastmath=True)
-    def _single_column_cape_cin_nb(p_col, t_col, td_col):
-        """Computes surface-based CAPE & CIN for a single vertical column."""
-        nz = len(p_col)
-        if nz < 3:
-            return 0.0, 0.0
+    p_lcl, t_lcl = _calc_lcl(p0, t0, td0)
+    w0 = _sat_mixing_ratio(p0, td0)
+    theta0 = t0 * (100000.0 / p0) ** (_RD / _CPD)
 
-        p0 = p_col[0]
-        t0 = t_col[0]
-        td0 = td_col[0]
+    t_parcel = np.empty(nz)
+    w_parcel = np.empty(nz)
 
-        p_lcl, t_lcl = _calc_lcl_nb(p0, t0, td0)
-        w0 = _sat_mixing_ratio_nb(p0, td0)
-        theta0 = t0 * (100000.0 / p0) ** (_RD / _CPD)
+    p_curr = p0
+    t_curr = t0
+    is_saturated = False
 
-        t_parcel = np.empty(nz)
-        w_parcel = np.empty(nz)
+    for k in range(nz):
+        p_k = p_col[k]
+        if p_k >= p_lcl:
+            t_parcel[k] = theta0 * (p_k / 100000.0) ** (_RD / _CPD)
+            w_parcel[k] = w0
+            p_curr = p_k
+            t_curr = t_parcel[k]
+        else:
+            if not is_saturated:
+                p_curr = p_lcl
+                t_curr = t_lcl
+                is_saturated = True
 
-        p_curr = p0
-        t_curr = t0
-        is_saturated = False
+            n_sub = 5
+            dlnp = np.log(p_k / p_curr) / n_sub
+            for _ in range(n_sub):
+                k1 = _dlnT_dlnP(p_curr, t_curr) * t_curr
+                p_half = p_curr * np.exp(0.5 * dlnp)
+                t_half1 = t_curr + 0.5 * dlnp * k1
+                k2 = _dlnT_dlnP(p_half, t_half1) * t_half1
+                t_half2 = t_curr + 0.5 * dlnp * k2
+                k3 = _dlnT_dlnP(p_half, t_half2) * t_half2
+                p_next = p_curr * np.exp(dlnp)
+                t_end = t_curr + dlnp * k3
+                k4 = _dlnT_dlnP(p_next, t_end) * t_end
+                t_curr += (dlnp / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+                p_curr = p_next
 
-        for k in range(nz):
-            p_k = p_col[k]
-            if p_k >= p_lcl:
-                t_parcel[k] = theta0 * (p_k / 100000.0) ** (_RD / _CPD)
-                w_parcel[k] = w0
-                p_curr = p_k
-                t_curr = t_parcel[k]
-            else:
-                if not is_saturated:
-                    p_curr = p_lcl
-                    t_curr = t_lcl
-                    is_saturated = True
+            t_parcel[k] = t_curr
+            w_parcel[k] = _sat_mixing_ratio(p_k, t_curr)
 
-                n_sub = 5
-                dlnp = np.log(p_k / p_curr) / n_sub
-                for _ in range(n_sub):
-                    k1 = _dlnT_dlnP_nb(p_curr, t_curr) * t_curr
-                    p_half = p_curr * np.exp(0.5 * dlnp)
-                    t_half1 = t_curr + 0.5 * dlnp * k1
-                    k2 = _dlnT_dlnP_nb(p_half, t_half1) * t_half1
-                    t_half2 = t_curr + 0.5 * dlnp * k2
-                    k3 = _dlnT_dlnP_nb(p_half, t_half2) * t_half2
-                    p_next = p_curr * np.exp(dlnp)
-                    t_end = t_curr + dlnp * k3
-                    k4 = _dlnT_dlnP_nb(p_next, t_end) * t_end
-                    t_curr += (dlnp / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-                    p_curr = p_next
+    # Virtual temperature differences: y = Tv_parcel - Tv_env
+    y = np.empty(nz)
+    for k in range(nz):
+        tv_p = t_parcel[k] * (1.0 + 0.608 * w_parcel[k])
+        w_e = _sat_mixing_ratio(p_col[k], td_col[k])
+        tv_e = t_col[k] * (1.0 + 0.608 * w_e)
+        y[k] = tv_p - tv_e
 
-                t_parcel[k] = t_curr
-                w_parcel[k] = _sat_mixing_ratio_nb(p_k, t_curr)
+    # Include zero crossings for exact trapezoidal integration
+    x_new = np.empty(2 * nz)
+    y_new = np.empty(2 * nz)
 
-        # Virtual temperature differences: y = Tv_parcel - Tv_env
-        y = np.empty(nz)
-        for k in range(nz):
-            tv_p = t_parcel[k] * (1.0 + 0.608 * w_parcel[k])
-            w_e = _sat_mixing_ratio_nb(p_col[k], td_col[k])
-            tv_e = t_col[k] * (1.0 + 0.608 * w_e)
-            y[k] = tv_p - tv_e
+    x_new[0] = p_col[0]
+    y_new[0] = y[0]
+    idx_new = 1
 
-        # Include zero crossings for exact trapezoidal integration
-        x_new = np.empty(2 * nz)
-        y_new = np.empty(2 * nz)
+    for k in range(nz - 1):
+        p1, p2 = p_col[k], p_col[k + 1]
+        y1, y2 = y[k], y[k + 1]
 
-        x_new[0] = p_col[0]
-        y_new[0] = y[0]
-        idx_new = 1
-
-        for k in range(nz - 1):
-            p1, p2 = p_col[k], p_col[k + 1]
-            y1, y2 = y[k], y[k + 1]
-
-            if (y1 > 0.0 and y2 < 0.0) or (y1 < 0.0 and y2 > 0.0):
-                frac = -y1 / (y2 - y1)
-                ln_p = np.log(p1) + frac * (np.log(p2) - np.log(p1))
-                x_new[idx_new] = np.exp(ln_p)
-                y_new[idx_new] = 0.0
-                idx_new += 1
-
-            x_new[idx_new] = p2
-            y_new[idx_new] = y2
+        if (y1 > 0.0 and y2 < 0.0) or (y1 < 0.0 and y2 > 0.0):
+            frac = -y1 / (y2 - y1)
+            ln_p = np.log(p1) + frac * (np.log(p2) - np.log(p1))
+            x_new[idx_new] = np.exp(ln_p)
+            y_new[idx_new] = 0.0
             idx_new += 1
 
-        n_pts = idx_new
+        x_new[idx_new] = p2
+        y_new[idx_new] = y2
+        idx_new += 1
 
-        # Find LFC pressure: first level/crossing where y >= 0
-        p_lfc = -1.0
-        if y_new[0] >= 0.0:
-            p_lfc = x_new[0]
-        else:
-            for i in range(n_pts):
-                if y_new[i] >= 0.0:
-                    p_lfc = x_new[i]
-                    break
+    n_pts = idx_new
 
-        if p_lfc < 0.0:
-            return 0.0, 0.0
+    # Find LFC pressure: highest level where parcel becomes buoyant
+    p_lfc = x_new[0]
+    has_positive = False
+    
+    for i in range(1, n_pts):
+        if y_new[i] > 0.0:
+            has_positive = True
+        
+        if y_new[i] < 0.0:
+            if not has_positive:
+                p_lfc = -1.0
+                for j in range(i, n_pts - 1):
+                    if y_new[j] < 0.0 and y_new[j+1] >= 0.0:
+                        p_lfc = x_new[j+1]
+                        break
+            break
 
-        # Find EL pressure: highest level where parcel remains buoyant
-        p_el = x_new[n_pts - 1]
-        for i in range(n_pts - 1, -1, -1):
-            if x_new[i] <= p_lfc and y_new[i] >= 0.0:
-                p_el = x_new[i]
-                break
+    if p_lfc < 0.0:
+        return 0.0, 0.0
 
-        # Log-pressure trapezoidal integration
-        cape = 0.0
+    # Find EL pressure: highest level where parcel remains buoyant
+    p_el = x_new[n_pts - 1]
+    for i in range(n_pts - 1, -1, -1):
+        if x_new[i] <= p_lfc and y_new[i] >= 0.0:
+            p_el = x_new[i]
+            break
+
+    # Log-pressure trapezoidal integration
+    cape = 0.0
+    cin = 0.0
+
+    for i in range(n_pts - 1):
+        p_bot, p_top = x_new[i], x_new[i + 1]
+        y_bot, y_top = y_new[i], y_new[i + 1]
+
+        dlnp = np.log(p_bot / p_top)
+        layer_val = _RD * 0.5 * (y_bot + y_top) * dlnp
+
+        # CIN: between surface and LFC
+        if p_bot >= p_lfc and p_top >= p_lfc:
+            if layer_val < 0.0:
+                cin += layer_val
+
+        # CAPE: between LFC and EL
+        if p_bot <= p_lfc and p_top >= p_el:
+            if layer_val > 0.0:
+                cape += layer_val
+
+    if cin > 0.0:
         cin = 0.0
 
-        for i in range(n_pts - 1):
-            p_bot, p_top = x_new[i], x_new[i + 1]
-            y_bot, y_top = y_new[i], y_new[i + 1]
+    return cape, cin
 
-            dlnp = np.log(p_bot / p_top)
-            layer_val = _RD * 0.5 * (y_bot + y_top) * dlnp
+@nb.njit(parallel=True, fastmath=True)
+def _parallel_cape_cin(P_flat, T_flat, Td_flat):
+    """Parallel loop over all sounding columns using all available CPU cores."""
+    n_cols = P_flat.shape[0]
+    cape_out = np.empty(n_cols)
+    cin_out = np.empty(n_cols)
 
-            # CIN: between surface and LFC
-            if p_bot >= p_lfc and p_top >= p_lfc:
-                if layer_val < 0.0:
-                    cin += layer_val
+    for i in nb.prange(n_cols):
+        p_c = P_flat[i]
+        t_c = T_flat[i]
+        td_c = Td_flat[i]
 
-            # CAPE: between LFC and EL
-            if p_bot <= p_lfc and p_top >= p_el:
-                if layer_val > 0.0:
-                    cape += layer_val
+        valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
+        if not np.any(valid):
+            cape_out[i] = np.nan
+            cin_out[i] = np.nan
+            continue
 
-        if cin > 0.0:
-            cin = 0.0
+        p_v = p_c[valid]
+        t_v = t_c[valid]
+        td_v = td_c[valid]
 
-        return cape, cin
+        if p_v[0] < p_v[-1]:
+            p_v = p_v[::-1]
+            t_v = t_v[::-1]
+            td_v = td_v[::-1]
 
-    @nb.njit(parallel=True, fastmath=True)
-    def _numba_parallel_cape_cin(P_flat, T_flat, Td_flat):
-        """Parallel loop over all sounding columns using all available CPU cores."""
-        n_cols = P_flat.shape[0]
-        cape_out = np.empty(n_cols)
-        cin_out = np.empty(n_cols)
+        c, cin = _single_column_cape_cin(p_v, t_v, td_v)
+        cape_out[i] = c
+        cin_out[i] = cin
 
-        for i in nb.prange(n_cols):
-            p_c = P_flat[i]
-            t_c = T_flat[i]
-            td_c = Td_flat[i]
+    return cape_out, cin_out
 
-            valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
-            if not np.any(valid):
-                cape_out[i] = np.nan
-                cin_out[i] = np.nan
-                continue
 
-            p_v = p_c[valid]
-            t_v = t_c[valid]
-            td_v = td_c[valid]
+@nb.njit(fastmath=True)
+def _single_column_parcel_profile(p_col, t_col, td_col):
+    nz = len(p_col)
+    if nz == 0:
+        return np.empty(0)
+    p0 = p_col[0]
+    t0 = t_col[0]
+    td0 = td_col[0]
+    p_lcl, t_lcl = _calc_lcl(p0, t0, td0)
+    w0 = _sat_mixing_ratio(p0, td0)
+    theta0 = t0 * (100000.0 / p0) ** (_RD / _CPD)
+    t_parcel = np.empty(nz)
+    p_curr = p0
+    t_curr = t0
+    is_saturated = False
+    for k in range(nz):
+        p_k = p_col[k]
+        if p_k >= p_lcl:
+            t_parcel[k] = theta0 * (p_k / 100000.0) ** (_RD / _CPD)
+            p_curr = p_k
+            t_curr = t_parcel[k]
+        else:
+            if not is_saturated:
+                p_curr = p_lcl
+                t_curr = t_lcl
+                is_saturated = True
+            n_sub = 5
+            dlnp = np.log(p_k / p_curr) / n_sub
+            for _ in range(n_sub):
+                k1 = _dlnT_dlnP(p_curr, t_curr) * t_curr
+                p_half = p_curr * np.exp(0.5 * dlnp)
+                t_half1 = t_curr + 0.5 * dlnp * k1
+                k2 = _dlnT_dlnP(p_half, t_half1) * t_half1
+                t_half2 = t_curr + 0.5 * dlnp * k2
+                k3 = _dlnT_dlnP(p_half, t_half2) * t_half2
+                p_next = p_curr * np.exp(dlnp)
+                t_end = t_curr + dlnp * k3
+                k4 = _dlnT_dlnP(p_next, t_end) * t_end
+                t_curr += (dlnp / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+                p_curr = p_next
+            t_parcel[k] = t_curr
+    return t_parcel
 
-            if p_v[0] < p_v[-1]:
-                p_v = p_v[::-1]
-                t_v = t_v[::-1]
-                td_v = td_v[::-1]
+@nb.njit(parallel=True, fastmath=True)
+def _parallel_parcel_profile(P_flat, T_flat, Td_flat):
+    n_cols = P_flat.shape[0]
+    nz = P_flat.shape[1]
+    t_parcel_out = np.empty((n_cols, nz))
+    for i in nb.prange(n_cols):
+        p_c = P_flat[i]
+        t_c = T_flat[i]
+        td_c = Td_flat[i]
+        valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
+        if not np.any(valid):
+            t_parcel_out[i, :] = np.nan
+            continue
+        p_v = p_c[valid]
+        t_v = t_c[valid]
+        td_v = td_c[valid]
+        reversed_prof = False
+        if p_v[0] < p_v[-1]:
+            p_v = p_v[::-1]
+            t_v = t_v[::-1]
+            td_v = td_v[::-1]
+            reversed_prof = True
+        t_p = _single_column_parcel_profile(p_v, t_v, td_v)
+        if reversed_prof:
+            t_p = t_p[::-1]
+        idx = 0
+        for k in range(nz):
+            if valid[k]:
+                t_parcel_out[i, k] = t_p[idx]
+                idx += 1
+            else:
+                t_parcel_out[i, k] = np.nan
+    return t_parcel_out
 
-            c, cin = _single_column_cape_cin_nb(p_v, t_v, td_v)
-            cape_out[i] = c
-            cin_out[i] = cin
 
-        return cape_out, cin_out
+def _parcel_profile(dim_z: str, P: xr.DataArray, T: xr.DataArray, Td: xr.DataArray, verbose: bool = True):
+    """
+    Computes the temperature of an idealized parcel lifted from the surface.
+    Returns the parcel temperature [K] for the entire 2D/3D/4D domain.
+    """
+    try:
+        if verbose:
+            import time
+            start_time = time.time()
+            print("Parcel Profile...", end="\r")
+        dims = list(T.dims)
+        if dim_z not in dims:
+            raise ValueError(f"'{dim_z}' dimension not found in T")
+        P_b = P.broadcast_like(T)
+        Td_b = Td.broadcast_like(T)
+        other_dims = [d for d in dims if d != dim_z]
+        transposed_dims = other_dims + [dim_z]
+        T_trans = T.transpose(*transposed_dims).values
+        P_trans = P_b.transpose(*transposed_dims).values
+        Td_trans = Td_b.transpose(*transposed_dims).values
+        if np.nanmax(P_trans) < 2000.0:
+            P_trans = P_trans * 100.0
+        target_shape = T_trans.shape[:-1]
+        nz = T_trans.shape[-1]
+        n_cols = int(np.prod(target_shape)) if len(target_shape) > 0 else 1
+        T_flat = np.ascontiguousarray(T_trans.reshape(n_cols, nz), dtype=np.float64)
+        P_flat = np.ascontiguousarray(P_trans.reshape(n_cols, nz), dtype=np.float64)
+        Td_flat = np.ascontiguousarray(Td_trans.reshape(n_cols, nz), dtype=np.float64)
+        t_parcel_flat = _parallel_parcel_profile(P_flat, T_flat, Td_flat)
+        if len(target_shape) == 0:
+            T_PARCEL = xr.DataArray(t_parcel_flat[0, :], coords={dim_z: T.coords[dim_z]}, dims=[dim_z])
+        else:
+            coords = {d: T.coords[d] for d in transposed_dims if d in T.coords}
+            T_PARCEL = xr.DataArray(t_parcel_flat.reshape(target_shape + (nz,)), coords=coords, dims=transposed_dims)
+            T_PARCEL = T_PARCEL.transpose(*dims) # restore original dim order
+        T_PARCEL.attrs = {"long_name": "Parcel Temperature", "units": "K"}
+        T_PARCEL = T_PARCEL.rename("T_PARCEL")
+        if verbose:
+            end_time = time.time()
+            print(f"Parcel Profile... Done\t({end_time - start_time:.2f}s)")
+        return T_PARCEL.round(3)
+    except Exception:
+        import traceback
+        print(f"_parcel_profile failed\n{traceback.format_exc()}")
+        return
 
 
 def _dewpoint_temperature(P: xr.DataArray,
@@ -588,6 +713,43 @@ def _dewpoint_temperature(P: xr.DataArray,
         return Td.round(3)
     except Exception:
         print(f"_dewpoint_temperature failed\n{traceback.format_exc()}")
+        return
+
+
+def _lcl(P: xr.DataArray,
+         T: xr.DataArray,
+         Td: xr.DataArray,
+         verbose: bool = True):
+    """
+    Computes Lifting Condensation Level (LCL) Pressure [Pa] and Temperature [K]
+    based on starting Pressure [Pa], Temperature [K], and Dewpoint Temperature [K].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("LCL...", end="\r")
+        
+        # Vectorized Bolton (1980)
+        T_lcl = 1.0 / (1.0 / (Td - 56.0) + np.log(T / Td) / 800.0) + 56.0
+        P_lcl = P * (T_lcl / T) ** (1005.7 / 287.058)
+        
+        # Where Td >= T, LCL is just the starting level
+        T_lcl = xr.where(Td >= T, T, T_lcl)
+        P_lcl = xr.where(Td >= T, P, P_lcl)
+        
+        P_lcl.attrs = {"long_name": "Lifting Condensation Level Pressure", "units": "Pa"}
+        T_lcl.attrs = {"long_name": "Lifting Condensation Level Temperature", "units": "K"}
+        
+        P_lcl = P_lcl.rename("P_LCL")
+        T_lcl = T_lcl.rename("T_LCL")
+        
+        if verbose:
+            end_time = time.time()
+            print(f"LCL... Done\t({end_time - start_time:.2f}s)")
+            
+        return P_lcl.round(3), T_lcl.round(3)
+    except Exception:
+        print(f"_lcl failed\n{traceback.format_exc()}")
         return
 
 
@@ -665,31 +827,7 @@ def _cape_cin(dim_z: str,
         # ---------------------------------------------------------------------
         # 3. High-Speed Parallel Computation (Numba or MetPy Fallback)
         # ---------------------------------------------------------------------
-        if HAS_NUMBA:
-            cape_flat, cin_flat = _numba_parallel_cape_cin(P_flat, T_flat, Td_flat)
-        else:
-            cape_flat = np.full(n_cols, np.nan)
-            cin_flat = np.full(n_cols, np.nan)
-            for i in range(n_cols):
-                p_c = P_flat[i]
-                t_c = T_flat[i]
-                td_c = Td_flat[i]
-                valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
-                if not np.any(valid):
-                    continue
-                p_v = p_c[valid]
-                t_v = t_c[valid]
-                td_v = td_c[valid]
-                if p_v[0] < p_v[-1]:
-                    p_v, t_v, td_v = p_v[::-1], t_v[::-1], td_v[::-1]
-                try:
-                    c_val, i_val = mpcalc.surface_based_cape_cin(
-                        p_v * units.Pa, t_v * units.kelvin, td_v * units.kelvin
-                    )
-                    cape_flat[i] = float(c_val.magnitude)
-                    cin_flat[i] = float(i_val.magnitude)
-                except Exception:
-                    pass
+        cape_flat, cin_flat = _parallel_cape_cin(P_flat, T_flat, Td_flat)
                 
         # ---------------------------------------------------------------------
         # 4. Reconstruct output into xarray.DataArray
