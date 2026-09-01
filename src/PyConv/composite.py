@@ -1035,9 +1035,10 @@ def _radon_slant_stack_slope(
     y_core_mask: float = 0.0,
     x_core_mask: float = 0.0,
     snr_threshold: float = 2.5,
-    cpr_threshold: float = 0.35,
+    cpr_threshold: float = 0.65,
+    bimodal_ratio_threshold: float = None,
     plot_kw: dict = None,
-) -> tuple[float, float, bool, float, float, float, float, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[float, float, bool, dict]:
     """
     Extracts the dominant linear orientation/slope dx/dy from any 2D field using Radon Slant-Stacking.
 
@@ -1077,6 +1078,8 @@ def _radon_slant_stack_slope(
         to consider the feature significant.
     cpr_threshold : float, default 0.65
         Maximum Competing Peak Ratio (A2 / A1) allowed before flagging as conflicting propagations.
+    bimodal_ratio_threshold : float, optional
+        Alias for cpr_threshold.
     plot_kw : dict, optional
         Dictionary of diagnostic plotting options:
         - "plot" : bool, default False
@@ -1099,21 +1102,21 @@ def _radon_slant_stack_slope(
         1-sigma analytical measurement uncertainty on the slope.
     is_coherent : bool
         True if the field contains a coherent unidirectional linear streak.
-    snr : float
-        Signal-to-Noise Ratio of the dominant peak on S(s).
-    cpr : float
-        Competing Peak Ratio (A2 / A1) above background.
-    fwhm : float
-        Full Width at Half Maximum of the spectral peak (in slope units).
-    persistence : float
-        Fraction of ray samples (0 to 1) with positive anomaly along 
-        the candidate trajectory.
-    s_sweep : np.ndarray
-        Array of evaluated trial slopes.
-    slant_spectrum : np.ndarray
-        1D slant-stack mean anomaly spectrum S(s).
-    persistence_spectrum : np.ndarray
-        1D persistence spectrum P(s) across all trial slopes.
+    diagnostic : dict
+        Dictionary containing all auxiliary physical & spectral metrics:
+        - "signal_to_noise_ratio" : float, Signal-to-Noise Ratio (SNR).
+        - "competing_peak_ratio" : float, Competing Peak Ratio (CPR = A2 / A1).
+        - "full_width_half_max" : float, Full Width at Half Maximum (FWHM).
+        - "persistence" : float, Ray anomaly persistence (0 to 1).
+        - "is_conflicting" : bool, True if CPR >= cpr_threshold.
+        - "trial_slopes" : np.ndarray, Array of evaluated trial slopes (dx/dy).
+        - "signal_spectrum" : np.ndarray, 1D slant-stack anomaly signal spectrum S(s).
+        - "persistence_spectrum" : np.ndarray, 1D persistence spectrum P(s).
+        - "background_noise" : float, Baseline background noise level.
+        - "peak_amplitude" : float, Discrete maximum spectral amplitude.
+        - "sigma_peak" : float, Peak width uncertainty component.
+        - "sigma_geom" : float, Geometric resolution floor limit dx / Dy.
+        - "sigma_sampling" : float, Discrete slope sweep sampling limit ds / (2*SNR).
     """
     plot_cfg = {
         "plot": False,
@@ -1124,6 +1127,9 @@ def _radon_slant_stack_slope(
     }
     if plot_kw is not None:
         plot_cfg.update(plot_kw)
+
+    if bimodal_ratio_threshold is not None:
+        cpr_threshold = bimodal_ratio_threshold
 
     # -------------------------------------------------------------------------
     # 1. Coordinate Validation & Anomaly Extraction
@@ -1371,8 +1377,28 @@ def _radon_slant_stack_slope(
         ax_map.set_ylabel(plot_cfg["ylabel"], fontsize=14)
         ax_map.set_title(f"Detected Trajectory (Slope = {best_slope:+.2f} ± {slope_err:.2f}{u_str})", fontsize=16)
         ax_map.legend(fontsize=12, loc="upper right")
-        fig.colorbar(sc, ax=ax_map)
-        plt.show()
+    diagnostic = {
+        # Peak & Signal Quality Metrics
+        "signal_to_noise_ratio": snr,             # Peak prominence above baseline divided by spectral std
+        "competing_peak_ratio": competing_ratio,  # Prominence ratio of second peak to primary peak (A2 / A1)
+        "full_width_half_max": fwhm_s,            # Full Width at Half Maximum of the spectral peak
+        "persistence": persistence,               # Proportion of ray maintaining positive anomaly
+        "is_conflicting": is_conflicting,         # True if competing peaks exceed threshold (CPR >= cpr_threshold)
 
-    return best_slope, slope_err, is_coherent, snr, competing_ratio, fwhm_s, persistence, s_sweep, slant_spectrum, persistence_spectrum
+        # 1D Spectral Signal Arrays
+        "trial_slopes": s_sweep,                  # Array of evaluated trial slopes (dx/dy)
+        "signal_spectrum": slant_spectrum,        # 1D slant-stack mean anomaly signal S(s)
+        "persistence_spectrum": persistence_spectrum, # 1D persistence spectrum P(s) across all trial slopes
+
+        # Baseline & Peak Levels
+        "background_noise": bg_val,               # Median baseline noise floor of the signal spectrum
+        "peak_amplitude": peak_val,               # Discrete maximum amplitude of the signal spectrum
+
+        # Uncertainty Components (sigma_s)
+        "sigma_peak": sigma_peak,                 # Uncertainty component from peak width: FWHM / (2.355 * SNR)
+        "sigma_geom": sigma_geom,                 # Geometric resolution limit floor: dx / Dy
+        "sigma_sampling": sigma_sampling,         # Discrete sampling resolution limit: ds / (2 * SNR)
+    }
+
+    return best_slope, slope_err, is_coherent, diagnostic
 
