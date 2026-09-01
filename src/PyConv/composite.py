@@ -1035,7 +1035,7 @@ def _radon_slant_stack_slope(
     y_core_mask: float = 0.0,
     x_core_mask: float = 0.0,
     snr_threshold: float = 2.5,
-    bimodal_ratio_threshold: float = 0.35,
+    cpr_threshold: float = 0.35,
     plot_kw: dict = None,
 ) -> tuple[float, float, bool, float, float, float, float, np.ndarray, np.ndarray, np.ndarray]:
     """
@@ -1075,7 +1075,7 @@ def _radon_slant_stack_slope(
     snr_threshold : float, default 2.5
         Minimum peak Signal-to-Noise Ratio (peak above baseline / std) 
         to consider the feature significant.
-    bimodal_ratio_threshold : float, default 0.65
+    cpr_threshold : float, default 0.65
         Maximum Competing Peak Ratio (A2 / A1) allowed before flagging as conflicting propagations.
     plot_kw : dict, optional
         Dictionary of diagnostic plotting options:
@@ -1269,7 +1269,7 @@ def _radon_slant_stack_slope(
         top2_amp = amps_sorted[1]
         if top1_amp > 1e-12:
             competing_ratio = float(top2_amp / top1_amp)
-            if competing_ratio >= bimodal_ratio_threshold:
+            if competing_ratio >= cpr_threshold:
                 is_conflicting = True
 
     # -------------------------------------------------------------------------
@@ -1310,7 +1310,7 @@ def _radon_slant_stack_slope(
         print(f"Optimal Slope s*      : {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
         print(f"Peak SNR              : {snr:.2f} (Threshold: {snr_threshold})")
         print(f"Spectral FWHM         : {fwhm_s:.2f}{u_str}")
-        print(f"Competing Peak Ratio  : {competing_ratio:.2f} (Threshold: {bimodal_ratio_threshold:.2f}, Conflicting: {is_conflicting})")
+        print(f"Competing Peak Ratio  : {competing_ratio:.2f} (Threshold: {cpr_threshold:.2f}, Conflicting: {is_conflicting})")
         print(f"Classification        : {'COHERENT PROPAGATION' if is_coherent else 'CONFLICTING / ISOTROPIC (is_coherent=False)'}")
 
         fig, (ax_spec, ax_map) = plt.subplots(1, 2, figsize=(14, 7), layout="compressed")
@@ -1353,12 +1353,12 @@ def _radon_slant_stack_slope(
         if is_coherent:
             ax_map.plot(best_slope * y_vals, y_vals, "g-", lw=3, zorder=5, label=f"Trajectory: {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
         else:
-            ax_map.plot(best_slope * y_vals, y_vals, "r--", lw=2, zorder=5, label=f"Candidate: {best_slope:+.2f} ± {slope_err:.2f}{u_str} (Conflicting)")
+            ax_map.plot(best_slope * y_vals, y_vals, "g--", lw=2, zorder=5, label=f"Candidate: {best_slope:+.2f} ± {slope_err:.2f}{u_str} (Conflicting)")
             fail_reasons = []
             if snr < snr_threshold:
                 fail_reasons.append(f"SNR : {snr:.2f} < {snr_threshold:.1f}")
             if is_conflicting:
-                fail_reasons.append(f"CPR : {competing_ratio:.2f} \u2265 {bimodal_ratio_threshold:.2f}")
+                fail_reasons.append(f"CPR : {competing_ratio:.2f} \u2265 {cpr_threshold:.2f}")
             reason_str = " & ".join(fail_reasons) if fail_reasons else "Weak feature"
             ax_map.text(0.5, 0.1, f"ISOTROPIC / CONFLICTING\n({reason_str})", transform=ax_map.transAxes,
                         ha="center", va="center", fontsize=15, color="black", zorder=6,
