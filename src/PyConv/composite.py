@@ -1346,7 +1346,7 @@ def _radon_slant_stack_slope(
             core_box = patches.Rectangle(
                 (-x_core_mask, -y_core_mask), 2 * x_core_mask, 2 * y_core_mask,
                 linewidth=1.5, edgecolor="black", facecolor="gray", alpha=0.35, hatch="//", zorder=4,
-                label=f"2D Core Mask (±{x_core_mask:.1f}, ±{y_core_mask:.1f})"
+                label=f"Masked out (±{x_core_mask:.1f}, ±{y_core_mask:.1f})"
             )
             ax_map.add_patch(core_box)
 
