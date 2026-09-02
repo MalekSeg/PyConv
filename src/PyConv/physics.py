@@ -3,8 +3,6 @@ import numpy as np
 import time
 import traceback
 from math import gamma
-import metpy.calc as mpcalc
-from metpy.units import units
 from PyConv import util
 
 
@@ -313,21 +311,29 @@ def _precipitation(QR: xr.DataArray,
 # =============================================================================
 import numba as nb
 # Physical Constants
-_RD = 287.058
-_CPD = 1005.7
-_EPSILON = 0.622
+_RD = 287.058      # Specific gas constant for dry air [J/kg.K]
+_CPD = 1005.7      # Specific heat of dry air at constant pressure [J/kg.K]
+_EPSILON = 0.622   # Ratio of gas constants of dry air to water vapor (_RD / _RV) [dimensionless]
 
 @nb.njit(fastmath=True)
 def _sat_vapor_pressure(T):
     """Saturation vapor pressure [Pa] via Bolton (1980)."""
-    return 611.2 * np.exp(17.67 * (T - 273.15) / (T - 29.65))
+    # Bolton (1980) empirical constants
+    es0 = 611.2       # Reference saturation vapor pressure at 0 °C [Pa]
+    T0 = 273.15       # Reference temperature (0 °C) in Kelvin [K]
+    A = 17.67         # Empirical constant for vapor pressure over liquid water
+    B = 29.65         # Empirical temperature offset [K]
+    
+    return es0 * np.exp(A * (T - T0) / (T - B))
 
 @nb.njit(fastmath=True)
 def _sat_mixing_ratio(P, T):
     """Saturation mixing ratio [kg/kg]."""
     es = _sat_vapor_pressure(T)
+    # Prevent unphysical values where vapor pressure exceeds atmospheric pressure
+    p_limit = 0.99
     if es >= P:
-        es = P * 0.99
+        es = P * p_limit
     return _EPSILON * es / (P - es)
 
 @nb.njit(fastmath=True)
@@ -335,18 +341,46 @@ def _calc_lcl(P0, T0, Td0):
     """Lifting Condensation Level (P_lcl [Pa], T_lcl [K]) via Bolton (1980)."""
     if Td0 >= T0:
         return P0, T0
-    T_lcl = 1.0 / (1.0 / (Td0 - 56.0) + np.log(T0 / Td0) / 800.0) + 56.0
+        
+    # Bolton (1980) empirical constants for LCL temperature approximation
+    T_offset = 56.0   # Temperature offset [K]
+    log_coeff = 800.0 # Empirical coefficient for the log ratio
+    
+    T_lcl = 1.0 / (1.0 / (Td0 - T_offset) + np.log(T0 / Td0) / log_coeff) + T_offset
     P_lcl = P0 * (T_lcl / T0) ** (_CPD / _RD)
     return P_lcl, T_lcl
 
 @nb.njit(fastmath=True)
 def _dlnT_dlnP(P, T):
     """Moist adiabatic lapse rate dlnT / dlnP."""
-    Lv = 2.501e6 - 2370.0 * (T - 273.15)
+    # Latent heat of vaporization empirical constants
+    Lv0 = 2.501e6     # Latent heat of vaporization at 0 degC [J/kg]
+    dLv_dT = 2370.0   # Temperature dependence of latent heat [J/kg/K]
+    T0 = 273.15       # Zero degrees Celsius in Kelvin [K]
+    
+    Lv = Lv0 - dLv_dT * (T - T0)
     ws = _sat_mixing_ratio(P, T)
+    
+    # Numerator and denominator for the pseudo-adiabatic lapse rate
     num = 1.0 + (Lv * ws) / (_RD * T)
     denom = 1.0 + (Lv * Lv * ws * _EPSILON) / (_CPD * _RD * T * T)
+    
     return (_RD / _CPD) * (num / denom)
+
+@nb.njit(fastmath=True)
+def _moist_lapse_rate_dz(P, T):
+    """
+    Moist adiabatic lapse rate Gamma_s = -dT/dz [K/m].
+    This is equivalent to the traditional school formula:
+    Gamma_s = Gamma_d * (1 + (Lv*rs)/(Rd*T)) / (1 + (Lv^2*rs*eps)/(Cp*Rd*T^2))
+    """
+    g = 9.80665
+    gamma_d = g / _CPD
+    
+    # We can reuse the dlnT_dlnP logic, because Gamma_s = Gamma_d * (num / denom)
+    # where dlnT_dlnP = (Rd/Cp) * (num / denom)
+    # Therefore, Gamma_s = (g / Rd) * dlnT_dlnP
+    return (g / _RD) * _dlnT_dlnP(P, T)
 
 @nb.njit(fastmath=True)
 def _single_column_cape_cin(p_col, t_col, td_col):
@@ -361,7 +395,8 @@ def _single_column_cape_cin(p_col, t_col, td_col):
 
     p_lcl, t_lcl = _calc_lcl(p0, t0, td0)
     w0 = _sat_mixing_ratio(p0, td0)
-    theta0 = t0 * (100000.0 / p0) ** (_RD / _CPD)
+    P_ref = 100000.0  # Reference pressure for potential temperature [Pa]
+    theta0 = t0 * (P_ref / p0) ** (_RD / _CPD)
 
     t_parcel = np.empty(nz)
     w_parcel = np.empty(nz)
@@ -373,7 +408,7 @@ def _single_column_cape_cin(p_col, t_col, td_col):
     for k in range(nz):
         p_k = p_col[k]
         if p_k >= p_lcl:
-            t_parcel[k] = theta0 * (p_k / 100000.0) ** (_RD / _CPD)
+            t_parcel[k] = theta0 * (p_k / P_ref) ** (_RD / _CPD)
             w_parcel[k] = w0
             p_curr = p_k
             t_curr = t_parcel[k]
@@ -404,9 +439,11 @@ def _single_column_cape_cin(p_col, t_col, td_col):
     # Virtual temperature differences: y = Tv_parcel - Tv_env
     y = np.empty(nz)
     for k in range(nz):
-        tv_p = t_parcel[k] * (1.0 + 0.608 * w_parcel[k])
+        # Tv = T * (1 + 0.608 * w), where 0.608 = (1 - epsilon) / epsilon
+        tv_coeff = 0.608
+        tv_p = t_parcel[k] * (1.0 + tv_coeff * w_parcel[k])
         w_e = _sat_mixing_ratio(p_col[k], td_col[k])
-        tv_e = t_col[k] * (1.0 + 0.608 * w_e)
+        tv_e = t_col[k] * (1.0 + tv_coeff * w_e)
         y[k] = tv_p - tv_e
 
     # Include zero crossings for exact trapezoidal integration
@@ -520,7 +557,8 @@ def _single_column_parcel_profile(p_col, t_col, td_col):
     td0 = td_col[0]
     p_lcl, t_lcl = _calc_lcl(p0, t0, td0)
     w0 = _sat_mixing_ratio(p0, td0)
-    theta0 = t0 * (100000.0 / p0) ** (_RD / _CPD)
+    P_ref = 100000.0  # Reference pressure for potential temperature [Pa]
+    theta0 = t0 * (P_ref / p0) ** (_RD / _CPD)
     t_parcel = np.empty(nz)
     p_curr = p0
     t_curr = t0
@@ -528,7 +566,7 @@ def _single_column_parcel_profile(p_col, t_col, td_col):
     for k in range(nz):
         p_k = p_col[k]
         if p_k >= p_lcl:
-            t_parcel[k] = theta0 * (p_k / 100000.0) ** (_RD / _CPD)
+            t_parcel[k] = theta0 * (p_k / P_ref) ** (_RD / _CPD)
             p_curr = p_k
             t_curr = t_parcel[k]
         else:
