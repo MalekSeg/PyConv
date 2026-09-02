@@ -1023,7 +1023,7 @@ def _hovmoller_composite(
         return None, None
 
 
-def _radon_slant_stack_slope(
+def _ray_integration_slope(
     field: np.ndarray | xr.DataArray,
     coord_y: np.ndarray = None,
     coord_x: np.ndarray = None,
@@ -1040,7 +1040,7 @@ def _radon_slant_stack_slope(
     plot_kw: dict = None,
 ) -> tuple[float, float, bool, dict]:
     """
-    Extracts the dominant linear orientation/slope dx/dy from any 2D field using Radon Slant-Stacking.
+    Extracts the dominant linear orientation/slope dx/dy from any 2D field using Ray Integration.
 
     Integrates a 2D field F(y, x) along linear trial rays x(y) = s * y passing through the origin (0, 0)
     over a trial slope sweep s in [s_min, s_max]. Evaluates the 1D velocity/slope spectrum S(s),
@@ -1178,11 +1178,11 @@ def _radon_slant_stack_slope(
     )
 
     # -------------------------------------------------------------------------
-    # 2. Slant-Stack Line Integration along straight trial rays x(y) = s * y
+    # 2. Linear Ray Integration along straight trial rays x(y) = s * y
     # -------------------------------------------------------------------------
     # For each trial slope s, integrate the anomaly along x(y) = s * y passing
     # through origin (0,0), while excluding points inside the 2D central core box.
-    slant_spectrum = np.zeros(len(s_sweep))
+    ray_spectrum = np.zeros(len(s_sweep))
     persistence_spectrum = np.zeros(len(s_sweep))
     for i_s, s_val in enumerate(s_sweep):
         x_ray = s_val * y_vals
@@ -1196,26 +1196,26 @@ def _radon_slant_stack_slope(
             pts = np.column_stack([y_active, x_active])
             samples = interp_2d(pts)
             # S(s): mean ray anomaly along the trial trajectory
-            slant_spectrum[i_s] = float(np.mean(samples))
+            ray_spectrum[i_s] = float(np.mean(samples))
             # P(s): proportion of ray samples maintaining positive anomaly
             persistence_spectrum[i_s] = float(np.sum(samples > 0) / len(samples))
         else:
-            slant_spectrum[i_s] = 0.0
+            ray_spectrum[i_s] = 0.0
             persistence_spectrum[i_s] = 0.0
 
     # -------------------------------------------------------------------------
     # 3. Peak Detection & Signal-to-Noise Ratio (SNR)
     # -------------------------------------------------------------------------
     # Find all distinct local maxima on S(s)
-    spectrum_clean = slant_spectrum - np.nanmin(slant_spectrum)
+    spectrum_clean = ray_spectrum - np.nanmin(ray_spectrum)
     peaks_idx, props = find_peaks(spectrum_clean, prominence=0.10 * np.max(spectrum_clean))
 
-    best_idx = int(np.argmax(slant_spectrum))
-    peak_val = np.max(slant_spectrum)
-    bg_val = np.nanmedian(slant_spectrum)
+    best_idx = int(np.argmax(ray_spectrum))
+    peak_val = np.max(ray_spectrum)
+    bg_val = np.nanmedian(ray_spectrum)
     # SNR measures how many standard deviations the peak rises above spectral noise floor
     # (+1e-12 prevents division-by-zero on flat/zero fields)
-    snr = float((peak_val - bg_val) / (np.nanstd(slant_spectrum) + 1e-12))
+    snr = float((peak_val - bg_val) / (np.nanstd(ray_spectrum) + 1e-12))
 
     # -------------------------------------------------------------------------
     # 4. Sub-Grid Quadratic Peak Refinement (Parabolic Interpolation)
@@ -1224,10 +1224,10 @@ def _radon_slant_stack_slope(
     # parabola through the discrete maximum (y_0) and its left/right neighbors (y_-1, y_+1)
     # to locate the exact continuous apex vertex with sub-bin precision:
     # Δs = (δs / 2) * (y_-1 - y_+1) / (y_-1 - 2*y_0 + y_+1)
-    if 0 < best_idx < len(slant_spectrum) - 1:
-        y_m1 = slant_spectrum[best_idx - 1]  # Left neighbor at s0 - ds
-        y_0  = slant_spectrum[best_idx]      # Discrete maximum at s0
-        y_p1 = slant_spectrum[best_idx + 1]  # Right neighbor at s0 + ds
+    if 0 < best_idx < len(ray_spectrum) - 1:
+        y_m1 = ray_spectrum[best_idx - 1]  # Left neighbor at s0 - ds
+        y_0  = ray_spectrum[best_idx]      # Discrete maximum at s0
+        y_p1 = ray_spectrum[best_idx + 1]  # Right neighbor at s0 + ds
         denom = y_m1 - 2.0 * y_0 + y_p1     # Second difference (curvature)
         if abs(denom) > 1e-12:
             delta_s = 0.5 * ds * (y_m1 - y_p1) / denom
@@ -1270,7 +1270,7 @@ def _radon_slant_stack_slope(
     cpr = 0.0
     if len(peaks_idx) >= 2:
         # Net peak amplitudes above background
-        peak_amps = slant_spectrum[peaks_idx] - bg_val
+        peak_amps = ray_spectrum[peaks_idx] - bg_val
         amps_sorted = np.sort(peak_amps)[::-1]
         top1_amp = amps_sorted[0]
         top2_amp = amps_sorted[1]
@@ -1313,7 +1313,7 @@ def _radon_slant_stack_slope(
     if plot_cfg["plot"]:
         unit_str = plot_cfg["unit"]
         u_str = f" {unit_str}".rstrip() if unit_str else ""
-        print("=== 2D RADON SLANT-STACKING SLOPE EXTRACTION ===")
+        print("=== 2D RAY INTEGRATION PROPAGATION EXTRACTION ===")
         print(f"Optimal Slope s*      : {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
         print(f"Peak SNR              : {snr:.2f} (Threshold: {snr_threshold})")
         print(f"Spectral FWHM         : {fwhm_s:.2f}{u_str}")
@@ -1324,7 +1324,7 @@ def _radon_slant_stack_slope(
         vmax_val = np.nanpercentile(np.abs(data_anomaly), 98)
 
         # Panel 1: 1D Spectrum S(s)
-        ax_spec.plot(s_sweep, slant_spectrum, "b-", lw=2, label="Anomaly $S(s)$")
+        ax_spec.plot(s_sweep, ray_spectrum, "b-", lw=2, label="Anomaly $S(s)$")
         ax_spec.axvline(0, color="k", ls="--", alpha=0.5)
         ax_spec.axvline(
             best_slope, color="red", ls=":", lw=2, 
@@ -1343,7 +1343,7 @@ def _radon_slant_stack_slope(
             f"Mean $S({plot_cfg['slopelabel']})$", color="blue", fontsize=14
         )
         ax_spec.tick_params(axis="y", labelcolor="blue")
-        ax_spec.set_title(f"Slant-Stack Spectrum (SNR : {snr:.2f}, CPR : {cpr:.2f})", fontsize=15)
+        ax_spec.set_title(f"Ray Integration Spectrum (SNR : {snr:.2f}, CPR : {cpr:.2f})", fontsize=15)
         ax_spec.grid(True, alpha=0.3)
         ax_spec.legend(loc="upper right", fontsize=11, framealpha=0.9)
 
@@ -1388,7 +1388,7 @@ def _radon_slant_stack_slope(
 
         # 1D Spectral Signal Arrays
         "trial_slopes": s_sweep,                  # Array of evaluated trial slopes (dx/dy)
-        "slopes_spectrum": slant_spectrum,        # 1D slant-stack mean anomaly signal S(s)
+        "slopes_spectrum": ray_spectrum,          # 1D ray integration mean anomaly signal S(s)
         "persistence_spectrum": persistence_spectrum, # 1D persistence spectrum P(s) across all trial slopes
 
         # Baseline & Peak Levels
@@ -1402,4 +1402,8 @@ def _radon_slant_stack_slope(
     }
 
     return best_slope, slope_err, is_coherent, diagnostic
+
+
+# Backwards compatibility alias
+_radon_slant_stack_slope = _ray_integration_slope
 
