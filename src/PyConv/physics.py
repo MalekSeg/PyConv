@@ -434,31 +434,23 @@ def _single_column_cape_cin(p_col, t_col, td_col):
 
     n_pts = idx_new
 
-    # Find LFC pressure: highest level where parcel becomes buoyant
-    p_lfc = x_new[0]
-    has_positive = False
-    
-    for i in range(1, n_pts):
-        if y_new[i] > 0.0:
-            has_positive = True
-        
-        if y_new[i] < 0.0:
-            if not has_positive:
-                p_lfc = -1.0
-                for j in range(i, n_pts - 1):
-                    if y_new[j] < 0.0 and y_new[j+1] >= 0.0:
-                        p_lfc = x_new[j+1]
-                        break
-            break
-
-    if p_lfc < 0.0:
-        return 0.0, 0.0
-
-    # Find EL pressure: highest level where parcel remains buoyant
-    p_el = x_new[n_pts - 1]
+    # 1. Find EL pressure: highest level where parcel remains buoyant
+    p_el = -1.0
+    el_idx = -1
     for i in range(n_pts - 1, -1, -1):
-        if x_new[i] <= p_lfc and y_new[i] >= 0.0:
+        if y_new[i] >= 0.0:
             p_el = x_new[i]
+            el_idx = i
+            break
+            
+    if el_idx == -1:
+        return 0.0, 0.0
+        
+    # 2. Find LFC pressure: working backwards from EL, find the last negative buoyancy
+    p_lfc = x_new[0]
+    for i in range(el_idx, -1, -1):
+        if y_new[i] < 0.0:
+            p_lfc = x_new[i + 1]
             break
 
     # Log-pressure trapezoidal integration
@@ -471,16 +463,13 @@ def _single_column_cape_cin(p_col, t_col, td_col):
 
         dlnp = np.log(p_bot / p_top)
         layer_val = _RD * 0.5 * (y_bot + y_top) * dlnp
-
-        # CIN: between surface and LFC
-        if p_bot >= p_lfc and p_top >= p_lfc:
-            if layer_val < 0.0:
-                cin += layer_val
-
-        # CAPE: between LFC and EL
-        if p_bot <= p_lfc and p_top >= p_el:
+        
+        # Only integrate below the Equilibrium Level (EL)
+        if p_top >= p_el:
             if layer_val > 0.0:
                 cape += layer_val
+            elif layer_val < 0.0:
+                cin += layer_val
 
     if cin > 0.0:
         cin = 0.0
