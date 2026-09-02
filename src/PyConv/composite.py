@@ -1152,10 +1152,11 @@ def _radon_slant_stack_slope(
                 f"dim_x='{dim_x}' not found in DataArray dimensions: "
                 f"{list(field.dims)}"
             )
-        y_vals = field[dim_y].values.astype(float)
-        x_vals = field[dim_x].values.astype(float)
+        field_transposed = field.transpose(dim_y, dim_x)
+        y_vals = field_transposed[dim_y].values.astype(float)
+        x_vals = field_transposed[dim_x].values.astype(float)
         # Center around zero-mean anomaly: H' = H - mean(H)
-        data_anomaly = field.values.copy() - np.nanmean(field.values)
+        data_anomaly = field_transposed.values.copy() - np.nanmean(field_transposed.values)
     else:
         if coord_y is None or coord_x is None:
             raise ValueError("coord_y and coord_x must be provided when field is a NumPy array.")
