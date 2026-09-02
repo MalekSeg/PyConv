@@ -1105,12 +1105,12 @@ def _radon_slant_stack_slope(
     diagnostic : dict
         Dictionary containing all auxiliary physical & spectral metrics:
         - "signal_to_noise_ratio" : float, Signal-to-Noise Ratio (SNR).
-        - "competing_peak_ratio" : float, Competing Peak Ratio (CPR = A2 / A1).
+        - "cpr" : float, Competing Peak Ratio (CPR = A2 / A1).
         - "full_width_half_max" : float, Full Width at Half Maximum (FWHM).
         - "persistence" : float, Ray anomaly persistence (0 to 1).
         - "is_conflicting" : bool, True if CPR >= cpr_threshold.
         - "trial_slopes" : np.ndarray, Array of evaluated trial slopes (dx/dy).
-        - "signal_spectrum" : np.ndarray, 1D slant-stack anomaly signal spectrum S(s).
+        - "slopes_spectrum" : np.ndarray, 1D slant-stack anomaly signal spectrum S(s).
         - "persistence_spectrum" : np.ndarray, 1D persistence spectrum P(s).
         - "background_noise" : float, Baseline background noise level.
         - "peak_amplitude" : float, Discrete maximum spectral amplitude.
@@ -1266,7 +1266,7 @@ def _radon_slant_stack_slope(
     # CPR = (S_max2 - median(S)) / (S_max - median(S))
     # If CPR >= threshold (e.g. 0.65), system has conflicting multi-peak propagations.
     is_conflicting = False
-    competing_ratio = 0.0
+    cpr = 0.0
     if len(peaks_idx) >= 2:
         # Net peak amplitudes above background
         peak_amps = slant_spectrum[peaks_idx] - bg_val
@@ -1274,8 +1274,8 @@ def _radon_slant_stack_slope(
         top1_amp = amps_sorted[0]
         top2_amp = amps_sorted[1]
         if top1_amp > 1e-12:
-            competing_ratio = float(top2_amp / top1_amp)
-            if competing_ratio >= cpr_threshold:
+            cpr = float(top2_amp / top1_amp)
+            if cpr >= cpr_threshold:
                 is_conflicting = True
 
     # -------------------------------------------------------------------------
@@ -1316,7 +1316,7 @@ def _radon_slant_stack_slope(
         print(f"Optimal Slope s*      : {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
         print(f"Peak SNR              : {snr:.2f} (Threshold: {snr_threshold})")
         print(f"Spectral FWHM         : {fwhm_s:.2f}{u_str}")
-        print(f"Competing Peak Ratio  : {competing_ratio:.2f} (Threshold: {cpr_threshold:.2f}, Conflicting: {is_conflicting})")
+        print(f"Competing Peak Ratio  : {cpr:.2f} (Threshold: {cpr_threshold:.2f}, Conflicting: {is_conflicting})")
         print(f"Classification        : {'COHERENT PROPAGATION' if is_coherent else 'CONFLICTING / ISOTROPIC (is_coherent=False)'}")
 
         fig, (ax_spec, ax_map) = plt.subplots(1, 2, figsize=(14, 7), layout="compressed")
@@ -1342,7 +1342,7 @@ def _radon_slant_stack_slope(
             f"Mean $S({plot_cfg['slopelabel']})$", color="blue", fontsize=14
         )
         ax_spec.tick_params(axis="y", labelcolor="blue")
-        ax_spec.set_title(f"Slant-Stack Spectrum (SNR : {snr:.2f}, CPR : {competing_ratio:.2f})", fontsize=15)
+        ax_spec.set_title(f"Slant-Stack Spectrum (SNR : {snr:.2f}, CPR : {cpr:.2f})", fontsize=15)
         ax_spec.grid(True, alpha=0.3)
         ax_spec.legend(loc="upper right", fontsize=11, framealpha=0.9)
 
@@ -1364,7 +1364,7 @@ def _radon_slant_stack_slope(
             if snr < snr_threshold:
                 fail_reasons.append(f"SNR : {snr:.2f} < {snr_threshold:.1f}")
             if is_conflicting:
-                fail_reasons.append(f"CPR : {competing_ratio:.2f} \u2265 {cpr_threshold:.2f}")
+                fail_reasons.append(f"CPR : {cpr:.2f} \u2265 {cpr_threshold:.2f}")
             reason_str = " & ".join(fail_reasons) if fail_reasons else "Weak feature"
             ax_map.text(0.5, 0.1, f"ISOTROPIC / CONFLICTING\n({reason_str})", transform=ax_map.transAxes,
                         ha="center", va="center", fontsize=15, color="black", zorder=6,
@@ -1380,14 +1380,14 @@ def _radon_slant_stack_slope(
     diagnostic = {
         # Peak & Signal Quality Metrics
         "signal_to_noise_ratio": snr,             # Peak prominence above baseline divided by spectral std
-        "competing_peak_ratio": competing_ratio,  # Prominence ratio of second peak to primary peak (A2 / A1)
+        "cpr": cpr,                               # Prominence ratio of second peak to primary peak (A2 / A1)
         "full_width_half_max": fwhm_s,            # Full Width at Half Maximum of the spectral peak
         "persistence": persistence,               # Proportion of ray maintaining positive anomaly
         "is_conflicting": is_conflicting,         # True if competing peaks exceed threshold (CPR >= cpr_threshold)
 
         # 1D Spectral Signal Arrays
         "trial_slopes": s_sweep,                  # Array of evaluated trial slopes (dx/dy)
-        "signal_spectrum": slant_spectrum,        # 1D slant-stack mean anomaly signal S(s)
+        "slopes_spectrum": slant_spectrum,        # 1D slant-stack mean anomaly signal S(s)
         "persistence_spectrum": persistence_spectrum, # 1D persistence spectrum P(s) across all trial slopes
 
         # Baseline & Peak Levels
