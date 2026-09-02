@@ -1324,7 +1324,7 @@ def _ray_integration_slope(
         vmax_val = np.nanpercentile(np.abs(data_anomaly), 98)
 
         # Panel 1: 1D Spectrum S(s)
-        ax_spec.plot(s_sweep, ray_spectrum, "b-", lw=2, label="Anomaly $S(s)$")
+        ax_spec.plot(s_sweep, ray_spectrum, "b-", lw=2, label=f"$S({plot_cfg['slopelabel']})$")
         ax_spec.axvline(0, color="k", ls="--", alpha=0.5)
         ax_spec.axvline(
             best_slope, color="red", ls=":", lw=2, 
@@ -1340,7 +1340,7 @@ def _ray_integration_slope(
             fontsize=14
         )
         ax_spec.set_ylabel(
-            f"Mean $S({plot_cfg['slopelabel']})$", color="blue", fontsize=14
+            f"Ray Mean $S({plot_cfg['slopelabel']})$", color="blue", fontsize=14
         )
         ax_spec.tick_params(axis="y", labelcolor="blue")
         ax_spec.set_title(f"Ray Integration Spectrum (SNR : {snr:.2f}, CPR : {cpr:.2f})", fontsize=15)
