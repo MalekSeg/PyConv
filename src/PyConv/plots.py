@@ -690,7 +690,7 @@ def _pdf_cdf(
             "fontsize": 20, "framealpha": 1, **(legend_kw or {})
         }
         vline_kw = {
-            "color": "r", "label": "", **(vline_kw or {})
+            "label": "", **(vline_kw or {})
         }
         # =========================
         #      Scale & Log flags
