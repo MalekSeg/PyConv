@@ -136,6 +136,10 @@ def _plot_stat(
     legend2_config: dict | None = None,
     legend2_kw: dict | None = None,
     handles2_kw: dict | None = None,
+    curve: bool = True,
+    curve_kw: dict | None = None,
+    smooth: bool = False,
+    change_marker: bool = False,
     xlim: float | None = None,
     ylim: float | None = None,
     filter_zeros: tuple = (False, "xy"),
@@ -195,8 +199,8 @@ def _plot_stat(
     yscale : float, optional, default 1.0
         Multiplicative scaling factor applied to y values.
     legend1_config : dict, optional
-        Marker configuration dictionary mapping key substrings to marker styles:
-        {key_substring: {'label': str, 'marker': str, 'val': float | int}}
+        Group configuration dictionary mapping key substrings to curve/marker styles:
+        {key_substring: {'label': str, 'val': float | int, 'linestyle': str, 'color': str}}
     legend1_kw : dict, optional
         Keyword arguments passed to ax.legend for legend1 (e.g. title, loc, fontsize).
     handles1_kw : dict, optional
@@ -208,6 +212,14 @@ def _plot_stat(
         Keyword arguments passed to ax.legend for legend2 (e.g. title, loc, fontsize).
     handles2_kw : dict, optional
         Keyword arguments for legend2 Line2D handles.
+    curve : bool, optional, default True
+        If True, links markers belonging to each legend1_config group with a curve/line.
+    curve_kw : dict, optional
+        Keyword arguments passed to ax.plot for the curves (e.g. linewidth, alpha, color, zorder).
+    smooth : bool, optional, default False
+        If True, uses monotonic cubic spline interpolation (PchipInterpolator) to draw smooth curves.
+    change_marker : bool, optional, default False
+        If True, changes the marker shape for each legend1_config group instead of keeping a uniform marker.
     xlim : tuple(float, float), optional
         Limits of the x-axis.
     ylim : tuple(float, float), optional
@@ -297,9 +309,16 @@ def _plot_stat(
     }
     handles1_kw = {
         "color": "black", "marker": "o", 
-        "linestyle": 'None', "markersize": 8,
+        "linestyle": '-' if curve else 'None', "markersize": 8,
         **(handles1_kw or {})
     }
+    curve_kw = {
+        "linewidth": 2,
+        "alpha": 0.8,
+        "zorder": 1.5,
+        **(curve_kw or {})
+    }
+    default_linestyles = ["-", "--", "-.", ":", (0, (3, 1, 1, 1)), (0, (5, 5))]
     handles2_kw = {
         "color": plot_kw.get("color", "r"), "marker": "s", 
         "linestyle": 'None', "markersize": 8,
@@ -430,6 +449,7 @@ def _plot_stat(
         
         legend1_handles = {}
         legend2_handles = {}
+        legend1_groups = {}
         i = -1
         for key, dic in csvdata.items():
             i += 1
@@ -438,7 +458,7 @@ def _plot_stat(
             handles2_kw_sim = dict(handles2_kw)
 
             # =========================
-            #      LEGEND1 (marker)
+            #      LEGEND1 (curve / marker)
             # =========================
             legend1_print = ""
             legend1_label = None
@@ -446,11 +466,42 @@ def _plot_stat(
                 for k1, v1 in legend1_config.items():
                     if k1 in key:
                         legend1_label = v1.get("label")
-                        if mean:
-                            plot_kw_sim["fmt"] = v1.get("marker", "o")
+                        if change_marker:
+                            if mean:
+                                plot_kw_sim["fmt"] = v1.get("marker", "o")
+                            else:
+                                plot_kw_sim["marker"] = v1.get("marker", "o")
+                            handles1_kw_sim["marker"] = v1.get("marker", "o")
                         else:
-                            plot_kw_sim["marker"] = v1.get("marker", "o")
-                        handles1_kw_sim["marker"] = v1.get("marker", "o")
+                            common_marker = plot_kw.get("marker", "o") if not mean else plot_kw.get("fmt", "o")
+                            if mean:
+                                plot_kw_sim["fmt"] = common_marker
+                            else:
+                                plot_kw_sim["marker"] = common_marker
+                            handles1_kw_sim["marker"] = common_marker
+
+                        # Determine group curve linestyle
+                        g_keys = list(legend1_config.keys())
+                        g_idx = g_keys.index(k1) if k1 in g_keys else len(legend1_groups)
+                        g_ls = v1.get("linestyle", default_linestyles[g_idx % len(default_linestyles)])
+                        if "linestyle" in curve_kw:
+                            g_ls = curve_kw["linestyle"]
+
+                        # Determine group curve color
+                        if "color" in curve_kw:
+                            g_color = curve_kw["color"]
+                        elif "color" in v1:
+                            g_color = v1["color"]
+                        elif handles1_kw.get("color") and handles1_kw.get("color") != "black":
+                            g_color = handles1_kw.get("color")
+                        else:
+                            g_color = handles1_kw.get("color", "black")
+
+                        if curve:
+                            handles1_kw_sim["linestyle"] = g_ls
+                            handles1_kw_sim["linewidth"] = curve_kw.get("linewidth", 2)
+                            handles1_kw_sim["color"] = g_color
+
                         legend1_print = f"\t{v1.get('val')}"
                         break
                 # Skip only if legend1_config exists but no match found
@@ -676,9 +727,22 @@ def _plot_stat(
                 Y = yscale*ymean
                 Xerr = xscale*xsem
                 Yerr = yscale*ysem
-                ax.errorbar(X, Y, xerr=Xerr, yerr=Yerr, **plot_kw_sim)
+                ax.errorbar(X, Y, xerr=Xerr, yerr=Yerr, zorder=curve_kw.get("zorder", 1.5) + 1.5, **plot_kw_sim)
                 if annotate:
                     ax.annotate(str(i), xy=(X, Y), **annotate_kw)
+
+                if curve and (legend1_label is not None):
+                    if legend1_label not in legend1_groups:
+                        legend1_groups[legend1_label] = {
+                            "x": [],
+                            "y": [],
+                            "colors": [],
+                            "linestyle": g_ls,
+                            "v1": v1,
+                        }
+                    legend1_groups[legend1_label]["x"].append(float(X))
+                    legend1_groups[legend1_label]["y"].append(float(Y))
+                    legend1_groups[legend1_label]["colors"].append(plot_kw_sim.get("color"))
             else:
                 X = xscale*x
                 Y = yscale*y
@@ -688,9 +752,9 @@ def _plot_stat(
                         c_for_scatter = c_for_scatter[mask0]
                     c_for_scatter = c_for_scatter * cscale
                     scatter_kw = {k: v for k, v in plot_kw_sim.items() if k != "color"}
-                    ax.scatter(x=X, y=Y, c=c_for_scatter, cmap=cmap_obj, norm=cmap_norm, **scatter_kw)
+                    ax.scatter(x=X, y=Y, c=c_for_scatter, cmap=cmap_obj, norm=cmap_norm, zorder=curve_kw.get("zorder", 1.5) + 1.5, **scatter_kw)
                 else:
-                    ax.scatter(x=X, y=Y, **plot_kw_sim)
+                    ax.scatter(x=X, y=Y, zorder=curve_kw.get("zorder", 1.5) + 1.5, **plot_kw_sim)
 
             # =========================
             #      HANDLES LEGEND
@@ -708,6 +772,62 @@ def _plot_stat(
                 legend2_handles[legend2_label] = Line2D(
                     [], [], label=f"{legend2_label}", **handles2_kw_sim
                 )
+
+        # =========================
+        #        DRAW CURVES
+        # =========================
+        if curve and len(legend1_groups) > 0:
+            for grp_label, grp_data in legend1_groups.items():
+                xs = np.array(grp_data["x"], dtype=float)
+                ys = np.array(grp_data["y"], dtype=float)
+                valid_m = np.isfinite(xs) & np.isfinite(ys)
+                xs, ys = xs[valid_m], ys[valid_m]
+                if len(xs) >= 2:
+                    sort_idx = np.argsort(xs)
+                    xs_s = xs[sort_idx]
+                    ys_s = ys[sort_idx]
+
+                    v1 = grp_data["v1"]
+                    g_ls = grp_data["linestyle"]
+
+                    # Determine curve color
+                    colors_set = set(grp_data["colors"])
+                    if "color" in curve_kw:
+                        line_c = curve_kw["color"]
+                    elif v1 and "color" in v1:
+                        line_c = v1["color"]
+                    elif len(colors_set) == 1 and list(colors_set)[0] is not None:
+                        line_c = list(colors_set)[0]
+                    elif handles1_kw.get("color") and handles1_kw.get("color") != "black":
+                        line_c = handles1_kw.get("color")
+                    else:
+                        line_c = handles1_kw.get("color", "black")
+
+                    c_kw = {
+                        "color": line_c,
+                        "linestyle": g_ls,
+                        "linewidth": curve_kw.get("linewidth", 2),
+                        "alpha": curve_kw.get("alpha", 0.8),
+                        "zorder": curve_kw.get("zorder", 1.5),
+                        **{k: v for k, v in curve_kw.items() if k not in ("color", "linewidth", "alpha", "zorder", "linestyle")}
+                    }
+
+                    if smooth:
+                        try:
+                            from scipy.interpolate import PchipInterpolator
+                            unique_x, inv_idx = np.unique(xs_s, return_inverse=True)
+                            if len(unique_x) >= 3:
+                                avg_y = np.array([ys_s[inv_idx == u].mean() for u in range(len(unique_x))])
+                                interp = PchipInterpolator(unique_x, avg_y)
+                                x_dense = np.linspace(unique_x.min(), unique_x.max(), 200)
+                                y_dense = interp(x_dense)
+                                ax.plot(x_dense, y_dense, **c_kw)
+                            else:
+                                ax.plot(xs_s, ys_s, **c_kw)
+                        except Exception:
+                            ax.plot(xs_s, ys_s, **c_kw)
+                    else:
+                        ax.plot(xs_s, ys_s, **c_kw)
 
         # =========================
         #         AX kw
@@ -764,8 +884,18 @@ def _plot_stat(
         #         LEGEND kw
         # =========================
         if len(legend1_handles) > 0:
+            if legend1_config:
+                order1 = {
+                    cfg["label"]: i for i, cfg in enumerate(legend1_config.values()) if "label" in cfg
+                }
+                sorted_handles1 = sorted(
+                    legend1_handles.items(), key=lambda x: order1.get(x[0], 1e9)
+                )
+                handles_to_show = [h[1] for h in sorted_handles1]
+            else:
+                handles_to_show = list(legend1_handles.values())
             legend1 = ax.legend(
-                handles=list(legend1_handles.values()),
+                handles=handles_to_show,
                 **legend1_kw
             )
             ax.add_artist(legend1)
