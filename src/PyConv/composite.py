@@ -1360,7 +1360,7 @@ def _ray_integration_slope(
         if is_coherent:
             ax_map.plot(best_slope * y_vals, y_vals, "g-", lw=3, zorder=5, label=f"Trajectory: {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
         else:
-            ax_map.plot(best_slope * y_vals, y_vals, "g--", lw=2, zorder=5, label=f"Candidate: {best_slope:+.2f} ± {slope_err:.2f}{u_str} (Conflicting)")
+            ax_map.plot(best_slope * y_vals, y_vals, "g--", lw=2, zorder=5, label=f"Candidate: {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
             fail_reasons = []
             if snr < snr_threshold:
                 fail_reasons.append(f"SNR : {snr:.2f} < {snr_threshold:.1f}")
