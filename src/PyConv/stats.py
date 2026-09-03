@@ -528,9 +528,9 @@ def _plot_stat(
             x_raw = dic[x_var]
             y_raw = dic[y_var]
             
-            if isinstance(x_raw, str):
+            if np.ndim(x_raw) == 0 or isinstance(x_raw, str):
                 x_raw = [x_raw]
-            if isinstance(y_raw, str):
+            if np.ndim(y_raw) == 0 or isinstance(y_raw, str):
                 y_raw = [y_raw]
             
             def _is_nan_like(v):
