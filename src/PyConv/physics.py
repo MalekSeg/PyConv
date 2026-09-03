@@ -1,8 +1,9 @@
-import xarray as xr
-import numpy as np
 import time
 import traceback
 from math import gamma
+import numpy as np
+import xarray as xr
+import numba as nb
 from PyConv import util
 
 
@@ -38,7 +39,7 @@ def _density(T: xr.DataArray,
             start_time = time.time()
             print("Density...", end="\r")
         
-        rho = (1 / T) * P / Rd
+        rho = P / (Rd * T)
         rho.attrs = {
             "long_name": "Dry air volumic mass",
             "units": "kg/m3",
@@ -88,10 +89,8 @@ def _precipitable_water(dim_z: str,
         # Get dz, rho & mixed ratio of interest
         z = QV[dim_z]
         dz = util._dz(z)
-        QV_rho = QV * rho
-        QV_rho_dz = QV_rho * dz
         # sum through colomn "z" = integral through "z"
-        PW = QV_rho_dz.sum(dim=dim_z)
+        PW = (QV * rho * dz).sum(dim=dim_z)
         
         PW.attrs = {
             "long_name" : "Precipitable Water",
@@ -170,10 +169,8 @@ def _liquid_water_path(dim_z: str,
         # Get dz, rho & mixed ratio of interest
         z = QC[dim_z]
         dz = util._dz(z)
-        QC_rho = QC * rho
-        QC_rho_dz = QC_rho * dz
         # sum through colomn "z" = integral through "z"
-        LWP = QC_rho_dz.sum(dim=dim_z)
+        LWP = (QC * rho * dz).sum(dim=dim_z)
         
         LWP.attrs = {
             "long_name" : "Liquid Water Path",
@@ -224,10 +221,8 @@ def _ice_water_path(dim_z: str,
         # Get dz, rho & mixed ratio of interest
         z = QI[dim_z]
         dz = util._dz(z)
-        QI_rho = QI * rho
-        QI_rho_dz = QI_rho * dz
         # sum through colomn "z" = integral through "z"
-        IWP = QI_rho_dz.sum(dim=dim_z)
+        IWP = (QI * rho * dz).sum(dim=dim_z)
         
         IWP.attrs = {
             "long_name" : "Ice Water Path",
@@ -279,15 +274,14 @@ def _precipitation(QR: xr.DataArray,
         N0r = 8000000
         rhor = 1000
         rho0 = 1.29
-        rho1 = rho
         coeff = (ar*gamma(4+br)/6) / ((3.14159*rhor*N0r)**(br/4))
         
         # (Optimisation) This constant is computed before:
         constant = (1000*24*3600/rhor)*coeff*np.sqrt(rho0)
         
-        rho_times_QR = (rho1 * QR)**(1+br/4)
+        rho_times_QR = (rho * QR)**(1+br/4)
         
-        Precipitation = constant * (rho_times_QR * 1 / np.sqrt(rho1))
+        Precipitation = constant * (rho_times_QR / np.sqrt(rho))
         
         Precipitation.attrs = {
             'long_name' : 'Precipitation',
@@ -309,7 +303,6 @@ def _precipitation(QR: xr.DataArray,
 # =============================================================================
 # High-Performance Thermodynamic Solvers (Numba Accelerated)
 # =============================================================================
-import numba as nb
 # Physical Constants
 _RD = 287.058      # Specific gas constant for dry air [J/kg.K]
 _CPD = 1005.7      # Specific heat of dry air at constant pressure [J/kg.K]
@@ -368,26 +361,11 @@ def _dlnT_dlnP(P, T):
     return (_RD / _CPD) * (num / denom)
 
 @nb.njit(fastmath=True)
-def _moist_lapse_rate_dz(P, T):
-    """
-    Moist adiabatic lapse rate Gamma_s = -dT/dz [K/m].
-    This is equivalent to the traditional school formula:
-    Gamma_s = Gamma_d * (1 + (Lv*rs)/(Rd*T)) / (1 + (Lv^2*rs*eps)/(Cp*Rd*T^2))
-    """
-    g = 9.80665
-    gamma_d = g / _CPD
-    
-    # We can reuse the dlnT_dlnP logic, because Gamma_s = Gamma_d * (num / denom)
-    # where dlnT_dlnP = (Rd/Cp) * (num / denom)
-    # Therefore, Gamma_s = (g / Rd) * dlnT_dlnP
-    return (g / _RD) * _dlnT_dlnP(P, T)
-
-@nb.njit(fastmath=True)
-def _single_column_cape_cin(p_col, t_col, td_col):
-    """Computes surface-based CAPE & CIN for a single vertical column."""
+def _single_column_parcel_profile(p_col, t_col, td_col):
+    """Computes parcel temperature [K] and mixing ratio [kg/kg] along pseudo-adiabat."""
     nz = len(p_col)
-    if nz < 3:
-        return 0.0, 0.0
+    if nz == 0:
+        return np.empty(0), np.empty(0)
 
     p0 = p_col[0]
     t0 = t_col[0]
@@ -435,6 +413,52 @@ def _single_column_cape_cin(p_col, t_col, td_col):
 
             t_parcel[k] = t_curr
             w_parcel[k] = _sat_mixing_ratio(p_k, t_curr)
+
+    return t_parcel, w_parcel
+
+@nb.njit(parallel=True, fastmath=True)
+def _parallel_parcel_profile(P_flat, T_flat, Td_flat):
+    n_cols = P_flat.shape[0]
+    nz = P_flat.shape[1]
+    t_parcel_out = np.empty((n_cols, nz))
+    for i in nb.prange(n_cols):
+        p_c = P_flat[i]
+        t_c = T_flat[i]
+        td_c = Td_flat[i]
+        valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
+        if not np.any(valid):
+            t_parcel_out[i, :] = np.nan
+            continue
+        p_v = p_c[valid]
+        t_v = t_c[valid]
+        td_v = td_c[valid]
+        reversed_prof = False
+        if p_v[0] < p_v[-1]:
+            p_v = p_v[::-1]
+            t_v = t_v[::-1]
+            td_v = td_v[::-1]
+            reversed_prof = True
+        t_p, _ = _single_column_parcel_profile(p_v, t_v, td_v)
+        if reversed_prof:
+            t_p = t_p[::-1]
+        idx = 0
+        for k in range(nz):
+            if valid[k]:
+                t_parcel_out[i, k] = t_p[idx]
+                idx += 1
+            else:
+                t_parcel_out[i, k] = np.nan
+    return t_parcel_out
+
+@nb.njit(fastmath=True)
+def _single_column_cape_cin(p_col, t_col, td_col):
+    """Computes surface-based CAPE & CIN for a single vertical column."""
+    nz = len(p_col)
+    if nz < 3:
+        return 0.0, 0.0
+
+    # Parcel ascent profiles
+    t_parcel, w_parcel = _single_column_parcel_profile(p_col, t_col, td_col)
 
     # Virtual temperature differences: y = Tv_parcel - Tv_env
     y = np.empty(nz)
@@ -547,93 +571,17 @@ def _parallel_cape_cin(P_flat, T_flat, Td_flat):
     return cape_out, cin_out
 
 
-@nb.njit(fastmath=True)
-def _single_column_parcel_profile(p_col, t_col, td_col):
-    nz = len(p_col)
-    if nz == 0:
-        return np.empty(0)
-    p0 = p_col[0]
-    t0 = t_col[0]
-    td0 = td_col[0]
-    p_lcl, t_lcl = _calc_lcl(p0, t0, td0)
-    w0 = _sat_mixing_ratio(p0, td0)
-    P_ref = 100000.0  # Reference pressure for potential temperature [Pa]
-    theta0 = t0 * (P_ref / p0) ** (_RD / _CPD)
-    t_parcel = np.empty(nz)
-    p_curr = p0
-    t_curr = t0
-    is_saturated = False
-    for k in range(nz):
-        p_k = p_col[k]
-        if p_k >= p_lcl:
-            t_parcel[k] = theta0 * (p_k / P_ref) ** (_RD / _CPD)
-            p_curr = p_k
-            t_curr = t_parcel[k]
-        else:
-            if not is_saturated:
-                p_curr = p_lcl
-                t_curr = t_lcl
-                is_saturated = True
-            n_sub = 5
-            dlnp = np.log(p_k / p_curr) / n_sub
-            for _ in range(n_sub):
-                k1 = _dlnT_dlnP(p_curr, t_curr) * t_curr
-                p_half = p_curr * np.exp(0.5 * dlnp)
-                t_half1 = t_curr + 0.5 * dlnp * k1
-                k2 = _dlnT_dlnP(p_half, t_half1) * t_half1
-                t_half2 = t_curr + 0.5 * dlnp * k2
-                k3 = _dlnT_dlnP(p_half, t_half2) * t_half2
-                p_next = p_curr * np.exp(dlnp)
-                t_end = t_curr + dlnp * k3
-                k4 = _dlnT_dlnP(p_next, t_end) * t_end
-                t_curr += (dlnp / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
-                p_curr = p_next
-            t_parcel[k] = t_curr
-    return t_parcel
-
-@nb.njit(parallel=True, fastmath=True)
-def _parallel_parcel_profile(P_flat, T_flat, Td_flat):
-    n_cols = P_flat.shape[0]
-    nz = P_flat.shape[1]
-    t_parcel_out = np.empty((n_cols, nz))
-    for i in nb.prange(n_cols):
-        p_c = P_flat[i]
-        t_c = T_flat[i]
-        td_c = Td_flat[i]
-        valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
-        if not np.any(valid):
-            t_parcel_out[i, :] = np.nan
-            continue
-        p_v = p_c[valid]
-        t_v = t_c[valid]
-        td_v = td_c[valid]
-        reversed_prof = False
-        if p_v[0] < p_v[-1]:
-            p_v = p_v[::-1]
-            t_v = t_v[::-1]
-            td_v = td_v[::-1]
-            reversed_prof = True
-        t_p = _single_column_parcel_profile(p_v, t_v, td_v)
-        if reversed_prof:
-            t_p = t_p[::-1]
-        idx = 0
-        for k in range(nz):
-            if valid[k]:
-                t_parcel_out[i, k] = t_p[idx]
-                idx += 1
-            else:
-                t_parcel_out[i, k] = np.nan
-    return t_parcel_out
-
-
-def _parcel_profile(dim_z: str, P: xr.DataArray, T: xr.DataArray, Td: xr.DataArray, verbose: bool = True):
+def _parcel_profile(dim_z: str,
+                    P: xr.DataArray,
+                    T: xr.DataArray,
+                    Td: xr.DataArray,
+                    verbose: bool = True):
     """
     Computes the temperature of an idealized parcel lifted from the surface.
     Returns the parcel temperature [K] for the entire 2D/3D/4D domain.
     """
     try:
         if verbose:
-            import time
             start_time = time.time()
             print("Parcel Profile...", end="\r")
         dims = list(T.dims)
@@ -646,8 +594,6 @@ def _parcel_profile(dim_z: str, P: xr.DataArray, T: xr.DataArray, Td: xr.DataArr
         T_trans = T.transpose(*transposed_dims).values
         P_trans = P_b.transpose(*transposed_dims).values
         Td_trans = Td_b.transpose(*transposed_dims).values
-        if np.nanmax(P_trans) < 2000.0:
-            P_trans = P_trans * 100.0
         target_shape = T_trans.shape[:-1]
         nz = T_trans.shape[-1]
         n_cols = int(np.prod(target_shape)) if len(target_shape) > 0 else 1
@@ -668,7 +614,6 @@ def _parcel_profile(dim_z: str, P: xr.DataArray, T: xr.DataArray, Td: xr.DataArr
             print(f"Parcel Profile... Done\t({end_time - start_time:.2f}s)")
         return T_PARCEL.round(3)
     except Exception:
-        import traceback
         print(f"_parcel_profile failed\n{traceback.format_exc()}")
         return
 
@@ -678,14 +623,14 @@ def _dewpoint_temperature(P: xr.DataArray,
                           verbose: bool = True):
     """
     Computes Dewpoint Temperature [K] based on Pressure [Pa] and 
-    Water Vapor mixing ratio [kg/kg] using high-performance vectorized formulation.
+    Water Vapor mixing ratio [kg/kg] (Bolton 1980 / Tetens formula).
     
     Parameters
     ----------
     P : xr.DataArray
-        Pressure [Pa] (or [hPa/mb], automatically converted).
+        Pressure [Pa].
     QV : xr.DataArray
-        Water Vapor mixing ratio [kg/kg] (or [g/kg], automatically converted).
+        Water Vapor mixing ratio [kg/kg].
     verbose : bool, optional
         If True print details.
     
@@ -699,34 +644,14 @@ def _dewpoint_temperature(P: xr.DataArray,
             start_time = time.time()
             print("Dewpoint Temperature...", end="\r")
         
-        # 1. Match dimensions (broadcast 1D pressure profile if QV is 2D/3D/4D)
-        P_broadcast = P.broadcast_like(QV)
-        p_vals = np.asarray(P_broadcast.values, dtype=float).copy()
-        qv_vals = np.asarray(QV.values, dtype=float).copy()
+        # Vapor pressure e [Pa] from mixing ratio QV [kg/kg]
+        e = (P * QV) / (0.622 + QV)
         
-        # Unit safeguards
-        if np.nanmax(p_vals) < 2000.0:
-            p_vals *= 100.0  # hPa/mb to Pa
-        if np.nanmax(qv_vals) > 0.5:
-            qv_vals /= 1000.0  # g/kg to kg/kg
-        
-        # 2. Specific humidity: q = QV / (1 + QV)
-        q = qv_vals / (1.0 + qv_vals)
-        
-        # 3. Vectorized vapor pressure e [Pa] and Bolton / Tetens inverse
-        eps = 0.622
-        e = (p_vals * q) / (eps + q * (1.0 - eps))
-        e = np.clip(e, 1e-4, p_vals * 0.99)
-        
+        # Bolton (1980) / Tetens inverse
         ln_e = np.log(e / 611.2)
-        td_vals = 243.5 * ln_e / (17.67 - ln_e) + 273.15
+        Td = 243.5 * ln_e / (17.67 - ln_e) + 273.15
+        Td = Td.transpose(*QV.dims)
         
-        # 4. Wrap output back into xarray.DataArray preserving coordinates and dimensions
-        Td = xr.DataArray(
-            td_vals,
-            coords=QV.coords,
-            dims=QV.dims
-        )
         Td.attrs = {
             "long_name": "Dewpoint Temperature",
             "units": "K",
@@ -798,7 +723,7 @@ def _cape_cin(dim_z: str,
     dim_z : str
         Name of the vertical (z/level) dimension.
     P : xr.DataArray
-        Pressure [Pa] (or [hPa/mb], automatically converted).
+        Pressure [Pa].
     T : xr.DataArray
         Temperature [K].
     Td : xr.DataArray
@@ -838,10 +763,6 @@ def _cape_cin(dim_z: str,
         P_trans = P_b.transpose(*transposed_dims).values
         Td_trans = Td_b.transpose(*transposed_dims).values
         
-        # Automatic unit check: ensure pressure is in Pa
-        if np.nanmax(P_trans) < 2000.0:
-            P_trans = P_trans * 100.0
-            
         target_shape = T_trans.shape[:-1]
         nz = T_trans.shape[-1]
         n_cols = int(np.prod(target_shape)) if len(target_shape) > 0 else 1
@@ -852,7 +773,7 @@ def _cape_cin(dim_z: str,
         Td_flat = np.ascontiguousarray(Td_trans.reshape(n_cols, nz), dtype=np.float64)
         
         # ---------------------------------------------------------------------
-        # 3. High-Speed Parallel Computation (Numba or MetPy Fallback)
+        # 3. High-Speed Parallel Computation (Numba)
         # ---------------------------------------------------------------------
         cape_flat, cin_flat = _parallel_cape_cin(P_flat, T_flat, Td_flat)
                 
