@@ -799,9 +799,7 @@ def _composite_mask_times(
 
 def _wlift(
         dim_x: str,
-        dim_y: str,
         dim_z: str,
-        dim_time: str,
         x: xr.DataArray,
         z: xr.DataArray,
         U_profile: xr.DataArray,
