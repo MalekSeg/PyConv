@@ -215,6 +215,28 @@ def _roll_and_slice(
         Extracted sample, or None if the center is too close to the boundary
         (only possible when periodic=False).
     """
+    # --- Parameter validation ---
+    if not isinstance(arr, xr.DataArray):
+        raise TypeError(f"Parameter 'arr' must be an xr.DataArray, got {type(arr).__name__}")
+    if not isinstance(dim1, str):
+        raise TypeError(f"Parameter 'dim1' must be a str, got {type(dim1).__name__}")
+    if dim1 not in arr.dims:
+        raise ValueError(f"Dimension '{dim1}' not found in arr.dims: {list(arr.dims)}")
+    if not isinstance(ix, (int, np.integer)):
+        raise TypeError(f"Parameter 'ix' must be an int, got {type(ix).__name__}")
+    if not isinstance(cx, (int, np.integer)):
+        raise TypeError(f"Parameter 'cx' must be an int, got {type(cx).__name__}")
+    if not isinstance(sw, (int, np.integer)):
+        raise TypeError(f"Parameter 'sw' must be an int, got {type(sw).__name__}")
+    if sw < 0:
+        raise ValueError(f"Parameter 'sw' must be >= 0, got {sw}")
+    if not isinstance(nx, (int, np.integer)):
+        raise TypeError(f"Parameter 'nx' must be an int, got {type(nx).__name__}")
+    if nx <= 0:
+        raise ValueError(f"Parameter 'nx' must be > 0, got {nx}")
+    if not (0 <= ix < nx):
+        raise ValueError(f"Parameter 'ix' ({ix}) must be within [0, nx-1] (nx={nx})")
+
     if periodic:
         shifted = arr.roll({dim1: cx - ix}, roll_coords=False)
         return shifted.isel({dim1: slice(cx - sw, cx + sw + 1)})
@@ -276,6 +298,48 @@ def _composite(
     comp : xr.DataArray, shape (dim_transect2, dim_transect1)
         Mean composite, or None if count == 0.
     """
+    # --- Parameter validation ---
+    if not isinstance(field, xr.DataArray):
+        raise TypeError(f"Parameter 'field' must be an xr.DataArray, got {type(field).__name__}")
+    if not isinstance(centers, xr.DataArray):
+        raise TypeError(f"Parameter 'centers' must be an xr.DataArray, got {type(centers).__name__}")
+
+    for dim_name, arg_name in [
+        (dim_transect1, "dim_transect1"),
+        (dim_transect2, "dim_transect2"),
+        (dim_fixed, "dim_fixed"),
+    ]:
+        if not isinstance(dim_name, str):
+            raise TypeError(f"Parameter '{arg_name}' must be a str, got {type(dim_name).__name__}")
+        if dim_name not in field.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in field.dims: {list(field.dims)}")
+
+    for dim_name, arg_name in [
+        (dim_fixed, "dim_fixed"),
+        (dim_transect1, "dim_transect1"),
+    ]:
+        if dim_name not in centers.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in centers.dims: {list(centers.dims)}")
+
+    if field.sizes[dim_transect1] != centers.sizes[dim_transect1]:
+        raise ValueError(
+            f"Size mismatch along '{dim_transect1}': field has {field.sizes[dim_transect1]}, "
+            f"centers has {centers.sizes[dim_transect1]}"
+        )
+    if field.sizes[dim_fixed] != centers.sizes[dim_fixed]:
+        raise ValueError(
+            f"Size mismatch along '{dim_fixed}': field has {field.sizes[dim_fixed]}, "
+            f"centers has {centers.sizes[dim_fixed]}"
+        )
+
+    if dim_transect1 not in field.coords or len(field[dim_transect1]) < 2:
+        raise ValueError(
+            f"Coordinate '{dim_transect1}' must exist in field and have at least 2 points to compute dx."
+        )
+
+    if not isinstance(sw, (int, np.integer)) or sw <= 0:
+        raise ValueError(f"Parameter 'sw' must be a positive integer, got {sw}")
+
     try:
         if verbose:
             start_time = timeit.default_timer()
@@ -419,6 +483,46 @@ def _composite_times(
     comp : xr.DataArray, shape (dim_transect2, dim_transect1)
         Composited array.
     """
+    # --- Parameter validation ---
+    if not isinstance(field, xr.DataArray):
+        raise TypeError(f"Parameter 'field' must be an xr.DataArray, got {type(field).__name__}")
+    if not isinstance(centers, xr.DataArray):
+        raise TypeError(f"Parameter 'centers' must be an xr.DataArray, got {type(centers).__name__}")
+
+    for dim_name, arg_name in [
+        (dim_transect1, "dim_transect1"),
+        (dim_transect2, "dim_transect2"),
+        (dim_fixed, "dim_fixed"),
+        (dim_time, "dim_time"),
+    ]:
+        if not isinstance(dim_name, str):
+            raise TypeError(f"Parameter '{arg_name}' must be a str, got {type(dim_name).__name__}")
+        if dim_name not in field.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in field.dims: {list(field.dims)}")
+
+    for dim_name, arg_name in [
+        (dim_time, "dim_time"),
+        (dim_fixed, "dim_fixed"),
+        (dim_transect1, "dim_transect1"),
+    ]:
+        if dim_name not in centers.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in centers.dims: {list(centers.dims)}")
+
+    for d in [dim_time, dim_fixed, dim_transect1]:
+        if field.sizes[d] != centers.sizes[d]:
+            raise ValueError(
+                f"Size mismatch along dimension '{d}': field has {field.sizes[d]}, "
+                f"centers has {centers.sizes[d]}"
+            )
+
+    if dim_transect1 not in field.coords or len(field[dim_transect1]) < 2:
+        raise ValueError(
+            f"Coordinate '{dim_transect1}' must exist in field and have at least 2 points to compute dx."
+        )
+
+    if not isinstance(sw, (int, np.integer)) or sw <= 0:
+        raise ValueError(f"Parameter 'sw' must be a positive integer, got {sw}")
+
     try:
         if verbose:
             start_time = timeit.default_timer()
@@ -560,6 +664,39 @@ def _composite_mask(
     ntrue : np.ndarray, shape(dim1)
         Number of transects where mask is (non-NaN and True) at each position.
     """
+    # --- Parameter validation ---
+    if not isinstance(mask, xr.DataArray):
+        raise TypeError(f"Parameter 'mask' must be an xr.DataArray, got {type(mask).__name__}")
+    if not isinstance(centers, xr.DataArray):
+        raise TypeError(f"Parameter 'centers' must be an xr.DataArray, got {type(centers).__name__}")
+
+    for dim_name, arg_name in [(dim1, "dim1"), (dim2, "dim2")]:
+        if not isinstance(dim_name, str):
+            raise TypeError(f"Parameter '{arg_name}' must be a str, got {type(dim_name).__name__}")
+        if dim_name not in mask.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in mask.dims: {list(mask.dims)}")
+        if dim_name not in centers.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in centers.dims: {list(centers.dims)}")
+
+    for d in [dim1, dim2]:
+        if mask.sizes[d] != centers.sizes[d]:
+            raise ValueError(
+                f"Size mismatch along dimension '{d}': mask has {mask.sizes[d]}, "
+                f"centers has {centers.sizes[d]}"
+            )
+
+    if dim1 not in mask.coords or len(mask[dim1]) < 2:
+        raise ValueError(
+            f"Coordinate '{dim1}' must exist in mask and have at least 2 points to compute dx."
+        )
+
+    if not isinstance(sw, (int, np.integer)) or sw <= 0:
+        raise ValueError(f"Parameter 'sw' must be a positive integer, got {sw}")
+
+    if min_frac_valid is not None:
+        if not isinstance(min_frac_valid, (int, float, np.floating, np.integer)) or not (0.0 <= min_frac_valid <= 1.0):
+            raise ValueError(f"Parameter 'min_frac_valid' must be between 0.0 and 1.0, got {min_frac_valid}")
+
     try:
         if verbose:
             start_time = timeit.default_timer()
@@ -692,6 +829,39 @@ def _composite_mask_times(
     ntrue : xr.DataArray, shape(dim1)
         Number of transects where mask is (non-NaN and True) at each position.
     """
+    # --- Parameter validation ---
+    if not isinstance(mask, xr.DataArray):
+        raise TypeError(f"Parameter 'mask' must be an xr.DataArray, got {type(mask).__name__}")
+    if not isinstance(centers, xr.DataArray):
+        raise TypeError(f"Parameter 'centers' must be an xr.DataArray, got {type(centers).__name__}")
+
+    for dim_name, arg_name in [(dim1, "dim1"), (dim2, "dim2"), (dim_time, "dim_time")]:
+        if not isinstance(dim_name, str):
+            raise TypeError(f"Parameter '{arg_name}' must be a str, got {type(dim_name).__name__}")
+        if dim_name not in mask.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in mask.dims: {list(mask.dims)}")
+        if dim_name not in centers.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in centers.dims: {list(centers.dims)}")
+
+    for d in [dim1, dim2, dim_time]:
+        if mask.sizes[d] != centers.sizes[d]:
+            raise ValueError(
+                f"Size mismatch along dimension '{d}': mask has {mask.sizes[d]}, "
+                f"centers has {centers.sizes[d]}"
+            )
+
+    if dim1 not in mask.coords or len(mask[dim1]) < 2:
+        raise ValueError(
+            f"Coordinate '{dim1}' must exist in mask and have at least 2 points to compute dx."
+        )
+
+    if not isinstance(sw, (int, np.integer)) or sw <= 0:
+        raise ValueError(f"Parameter 'sw' must be a positive integer, got {sw}")
+
+    if min_frac_valid is not None:
+        if not isinstance(min_frac_valid, (int, float, np.floating, np.integer)) or not (0.0 <= min_frac_valid <= 1.0):
+            raise ValueError(f"Parameter 'min_frac_valid' must be between 0.0 and 1.0, got {min_frac_valid}")
+
     try:
         if verbose:
             start_time = timeit.default_timer()
@@ -811,32 +981,134 @@ def _wlift(
         zshear: float = 1000,
         shear_threshold: float = 1,
         nx: int = 2,
+        verbose: bool = True,
         ):
 
-    izshear = int(np.argmax((z >= zshear).values))
+    # --- Parameter validation ---
+    for da, da_name in [
+        (x, "x"), (z, "z"), (U_profile, "U_profile"),
+        (comp_u, "comp_u"), (comp_v, "comp_v"), (comp_w, "comp_w")
+    ]:
+        if not isinstance(da, xr.DataArray):
+            raise TypeError(f"Parameter '{da_name}' must be an xr.DataArray, got {type(da).__name__}")
+
+    if comp_hcp is not None and not isinstance(comp_hcp, xr.DataArray):
+        raise TypeError(f"Parameter 'comp_hcp' must be an xr.DataArray or None, got {type(comp_hcp).__name__}")
+
+    for dim_name, arg_name in [(dim_x, "dim_x"), (dim_z, "dim_z")]:
+        if not isinstance(dim_name, str):
+            raise TypeError(f"Parameter '{arg_name}' must be a str, got {type(dim_name).__name__}")
+
+    if dim_z not in U_profile.dims:
+        raise ValueError(f"Dimension '{dim_z}' (dim_z) not found in U_profile.dims: {list(U_profile.dims)}")
+
+    for da, da_name in [(comp_u, "comp_u"), (comp_v, "comp_v"), (comp_w, "comp_w")]:
+        for dim_name, arg_name in [(dim_z, "dim_z"), (dim_x, "dim_x")]:
+            if dim_name not in da.dims:
+                raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in {da_name}.dims: {list(da.dims)}")
+
+    if len(x) < 2:
+        raise ValueError(f"Coordinate 'x' must have at least 2 points, got length {len(x)}")
+    if len(z) < 2:
+        raise ValueError(f"Coordinate 'z' must have at least 2 points, got length {len(z)}")
+
+    if not isinstance(nx, (int, np.integer)) or nx < 1:
+        raise ValueError(f"Parameter 'nx' must be an integer >= 1, got {nx}")
+    if not isinstance(zshear, (int, float, np.floating, np.integer)) or zshear <= 0:
+        raise ValueError(f"Parameter 'zshear' must be a positive number, got {zshear}")
+    if not isinstance(shear_threshold, (int, float, np.floating, np.integer)) or shear_threshold < 0:
+        raise ValueError(f"Parameter 'shear_threshold' must be >= 0, got {shear_threshold}")
+
+    if bool((z >= zshear).any()):
+        izshear = max(1, int(np.argmax((z >= zshear).values)))
+    else:
+        if verbose:
+            print(f"Warning (_wlift): No z >= zshear ({zshear}m) found in z coordinate, setting izshear to len(z)")
+        izshear = len(z)
+
     profile = U_profile.isel({dim_z: slice(0, izshear)})
     shear   = profile.differentiate(dim_z).mean() * 1e3
 
-    ix = np.where(~np.isnan(comp_hcp.values))[0]
+    dx = util._dz(x, add_0=False)[0]
+    dz = util._dz(z)
+    x_width = nx * dx
+
+    if zwlift is None:
+        if comp_hcp is not None and not bool(np.all(np.isnan(comp_hcp.values))):
+            zwlift = float(np.nanmax(comp_hcp.values))
+        else:
+            if verbose:
+                print("Warning (_wlift): zwlift is None and comp_hcp is all NaN, cannot determine zwlift.")
+            zwlift = None
+
+    if zwlift is not None and not np.isnan(zwlift):
+        raw_i_zwlift = int(np.argmin(np.abs(z - zwlift).values)) + 1
+        if raw_i_zwlift >= len(dz):
+            if verbose:
+                print(f"Warning (_wlift): i_zwlift ({raw_i_zwlift}) >= len(dz) ({len(dz)}), clamped to {len(dz) - 1}")
+            i_zwlift = len(dz) - 1
+        else:
+            i_zwlift = raw_i_zwlift
+        zbot = 0 if i_zwlift == 0 else z[i_zwlift - 1]
+        z_height = dz[i_zwlift]
+    else:
+        i_zwlift = None
+        zbot = None
+        z_height = None
+
+    if comp_hcp is None:
+        ix = np.array([], dtype=int)
+    else:
+        ix = np.where(~np.isnan(comp_hcp.values))[0]
+
+    if len(ix) == 0:
+        if verbose:
+            print("Warning (_wlift): comp_hcp has no valid values (all NaN), cannot determine lifting position; returning NaNs.")
+        return (dx, dz, None, None, i_zwlift,
+            None, None, x_width, zbot, z_height,
+            np.nan, np.nan, np.nan, np.nan,
+            None, None, None, None,
+            np.nan)
+
     ix_wlift2 = None
     xleft2 = None
     if shear <= -shear_threshold:
-        ix_wlift1 = ix[0] - 1
+        if ix[0] - 1 < 0:
+            if verbose:
+                print(f"Warning (_wlift): ix[0] - 1 = {ix[0] - 1} < 0 (cold pool at left boundary), clamped ix_wlift1 to 0")
+            ix_wlift1 = 0
+        else:
+            ix_wlift1 = ix[0] - 1
     elif shear >= shear_threshold:
-        ix_wlift1 = ix[-nx]
+        if len(ix) < nx:
+            if verbose:
+                print(f"Warning (_wlift): len(ix)={len(ix)} < nx={nx}, clamped ix_wlift1 to ix[0]")
+            ix_wlift1 = ix[0]
+        else:
+            ix_wlift1 = ix[-nx]
     else:
-        ix_wlift1 = ix[0] - 1
-        ix_wlift2 = ix[-nx]
+        if ix[0] - 1 < 0:
+            if verbose:
+                print(f"Warning (_wlift): ix[0] - 1 = {ix[0] - 1} < 0 (cold pool at left boundary), clamped ix_wlift1 to 0")
+            ix_wlift1 = 0
+        else:
+            ix_wlift1 = ix[0] - 1
+
+        if len(ix) < nx:
+            if verbose:
+                print(f"Warning (_wlift): len(ix)={len(ix)} < nx={nx}, clamped ix_wlift2 to ix[0]")
+            ix_wlift2 = ix[0]
+        else:
+            ix_wlift2 = ix[-nx]
         xleft2    = x[ix_wlift2]
     xleft1 = x[ix_wlift1]
-    
-    if zwlift is None:
-        zwlift = comp_hcp.max().item()
-    i_zwlift = int(np.argmin(np.abs(z - zwlift).values)) + 1 
-    if i_zwlift == 0:
+
+    if i_zwlift is None:
+        if verbose:
+            print("Warning (_wlift): i_zwlift is None, falling back to index 0 for vertical level.")
+        i_zwlift = 0
         zbot = 0
-    else:
-        zbot = z[i_zwlift - 1]
+        z_height = dz[0]
 
     ulift1 = comp_u.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift1, ix_wlift1 + nx)}).mean().item()
     vlift1 = comp_v.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift1, ix_wlift1 + nx)}).mean().item()
@@ -854,11 +1126,6 @@ def _wlift(
         wlift2 = None
         Ulift2 = None
         Ulift = Ulift1
-
-    dx = util._dz(x, add_0=False)[0]
-    dz = util._dz(z)
-    x_width = nx * dx
-    z_height = dz[i_zwlift]
 
     return (dx, dz, ix_wlift1, ix_wlift2, i_zwlift,
         xleft1, xleft2, x_width, zbot, z_height,
@@ -924,6 +1191,45 @@ def _hovmoller_composite(
     count : int
         Number of center points composited.
     """
+    # --- Parameter validation ---
+    if not isinstance(field, xr.DataArray):
+        raise TypeError(f"Parameter 'field' must be an xr.DataArray, got {type(field).__name__}")
+    if not isinstance(centers, xr.DataArray):
+        raise TypeError(f"Parameter 'centers' must be an xr.DataArray, got {type(centers).__name__}")
+
+    for dim_name, arg_name in [
+        (dim_time, "dim_time"),
+        (dim_transect, "dim_transect"),
+        (dim_fixed, "dim_fixed"),
+    ]:
+        if not isinstance(dim_name, str):
+            raise TypeError(f"Parameter '{arg_name}' must be a str, got {type(dim_name).__name__}")
+        if dim_name not in field.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in field.dims: {list(field.dims)}")
+        if dim_name not in centers.dims:
+            raise ValueError(f"Dimension '{dim_name}' ({arg_name}) not found in centers.dims: {list(centers.dims)}")
+
+    for d in [dim_time, dim_fixed, dim_transect]:
+        if field.sizes[d] != centers.sizes[d]:
+            raise ValueError(
+                f"Size mismatch along dimension '{d}': field has {field.sizes[d]}, "
+                f"centers has {centers.sizes[d]}"
+            )
+
+    if dim_time not in field.coords or len(field[dim_time]) < 2:
+        raise ValueError(
+            f"Coordinate '{dim_time}' must exist in field and have at least 2 points to compute dt."
+        )
+    if dim_transect not in field.coords or len(field[dim_transect]) < 2:
+        raise ValueError(
+            f"Coordinate '{dim_transect}' must exist in field and have at least 2 points to compute dx."
+        )
+
+    if tw is not None and (not isinstance(tw, (int, np.integer)) or tw <= 0):
+        raise ValueError(f"Parameter 'tw' must be a positive integer or None, got {tw}")
+    if sw is not None and (not isinstance(sw, (int, np.integer)) or sw <= 0):
+        raise ValueError(f"Parameter 'sw' must be a positive integer or None, got {sw}")
+
     try:
         if verbose:
             start_time = timeit.default_timer()
@@ -1116,6 +1422,25 @@ def _ray_integration_slope(
         - "sigma_geom" : float, Geometric resolution floor limit dx / Dy.
         - "sigma_sampling" : float, Discrete slope sweep sampling limit ds / (2*SNR).
     """
+    # --- Parameter validation ---
+    if not isinstance(field, (xr.DataArray, np.ndarray)):
+        raise TypeError(f"Parameter 'field' must be an xr.DataArray or np.ndarray, got {type(field).__name__}")
+    if field.ndim != 2:
+        raise ValueError(f"Parameter 'field' must be 2-dimensional, got {field.ndim}D shape {field.shape}")
+
+    if not isinstance(s_min, (int, float, np.floating, np.integer)) or not isinstance(s_max, (int, float, np.floating, np.integer)):
+        raise TypeError(f"s_min and s_max must be numeric, got types {type(s_min).__name__} and {type(s_max).__name__}")
+    if s_min >= s_max:
+        raise ValueError(f"s_min ({s_min}) must be less than s_max ({s_max})")
+
+    if not isinstance(ns, (int, np.integer)) or ns < 3:
+        raise ValueError(f"Parameter 'ns' must be an integer >= 3, got {ns}")
+
+    if not isinstance(snr_threshold, (int, float, np.floating, np.integer)) or snr_threshold <= 0:
+        raise ValueError(f"Parameter 'snr_threshold' must be a positive number, got {snr_threshold}")
+    if not isinstance(cpr_threshold, (int, float, np.floating, np.integer)) or not (0 < cpr_threshold <= 1.0):
+        raise ValueError(f"Parameter 'cpr_threshold' must be in (0, 1], got {cpr_threshold}")
+
     plot_cfg = {
         "plot": False,
         "xlabel": "x",
@@ -1404,4 +1729,3 @@ def _ray_integration_slope(
 
 # Backwards compatibility alias
 _radon_slant_stack_slope = _ray_integration_slope
-

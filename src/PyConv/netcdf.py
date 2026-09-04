@@ -102,7 +102,7 @@ def _open(
     rule : str
         Filename filtering rule, by default None.
     
-    decode_times : bool, optionnal
+    decode_times : bool, default True
         If True, decode times encoded in the standard NetCDF datetime format 
         into datetime objects. Otherwise, leave them encoded as numbers. 
         This keyword may not be supported by all the backends
@@ -152,18 +152,21 @@ def _open(
         return
 
 
-def _open_and_merge(files = {
-                     'p': 'PP.nc',
-                     'PP': 'PP.nc',
-                     'QV': 'QV.nc',
-                     'QC': 'QC.nc',
-                     'QI': 'QI.nc',
-                     'QR': 'QR.nc',
-                     'TABS': 'TABS.nc',
-                     'U': 'U.nc',
-                     'V': 'V.nc',
-                     'W': 'W.nc',
-                    }):
+def _open_and_merge(
+        files = {
+            'p': 'PP.nc',
+            'PP': 'PP.nc',
+            'QV': 'QV.nc',
+            'QC': 'QC.nc',
+            'QI': 'QI.nc',
+            'QR': 'QR.nc',
+            'TABS': 'TABS.nc',
+            'U': 'U.nc',
+            'V': 'V.nc',
+            'W': 'W.nc',
+        },
+        decode_times = True
+    ):
     """
     Open different nc files in 'files' directories and merge into one xr.Dataset
     
@@ -177,6 +180,11 @@ def _open_and_merge(files = {
                 ...
         }
     
+    decode_times : bool, default True
+        If True, decode times encoded in the standard NetCDF datetime format 
+        into datetime objects. Otherwise, leave them encoded as numbers. 
+        This keyword may not be supported by all the backends
+
     Returns
     -------
     ds_full : xr.Dataset
@@ -188,7 +196,7 @@ def _open_and_merge(files = {
             varfile_path = Path(varfile)
             if varfile_path.is_file():
                 print(f"'{var}' : {varfile_path}")
-                var_ds = xr.open_dataset(varfile_path)
+                var_ds = xr.open_dataset(varfile_path, decode_times=decode_times)
                 ds_full[var] = var_ds[var]
             else:
                 print(f"'{var}' : file not found : {varfile_path}")
@@ -546,7 +554,8 @@ def _open_choice(
     ):
     if model == "SAM/RCE":
         ds, filename = _open(
-            file_index=file_index, path=path, rule=rule
+            file_index=file_index, path=path, rule=rule,
+            decode_times=decode_times
         )
         if doslice[0]:
             ds = ds.isel({dim_time: doslice[1]})
@@ -557,20 +566,10 @@ def _open_choice(
             varnames["P"]: {'factor': 100, 'to': 'Pa'},
             varnames["QV"]: {'factor': 1/1000, 'to': 'kg/kg'},
             varnames["QR"]: {'factor': 1/1000, 'to': 'kg/kg'},
-            # varnames["QC"]: {'factor': 1/1000, 'to': 'kg/kg'},
-            # varnames["QI"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            varnames["QC"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            varnames["QI"]: {'factor': 1/1000, 'to': 'kg/kg'},
             }
         )
-        #-------------------------
-        #       Shear offset
-        #-------------------------
-        P = ds[varnames["P"]] + ds["PP"]
-        T = ds[varnames["T"]]
-        U = ds[varnames["U"]]
-        V = ds[varnames["V"]]
-        W = ds[varnames["W"]]
-        QV = ds[varnames["QV"]]
-        QR = ds[varnames["QR"]]
     elif model == "ICON/NARVAL":
         base = f"{namepart1}{day}{namepart2}"
         zone = zone
@@ -584,9 +583,10 @@ def _open_choice(
                 varnames["W"] :  f"{path}{base}{varnames["W"]}{zone}.nc",
                 varnames["QV"] : f"{path}{base}{varnames["QV"]}{zone}.nc",
                 varnames["QR"] : f"{path}{base}{varnames["QR"]}{zone}.nc",
-                # varnames["QC"] : f"{path}{base}{varnames["QC"]}{zone}.nc",
-                # varnames["QI"] : f"{path}{base}{varnames["QI"]}{zone}.nc",
-            }
+                varnames["QC"] : f"{path}{base}{varnames["QC"]}{zone}.nc",
+                varnames["QI"] : f"{path}{base}{varnames["QI"]}{zone}.nc",
+            },
+            decode_times=decode_times
         )
         filename = f"{base}_{zone}_lon{LON.start:d}-{LON.stop:d}_lat{LAT.start:d}-{LAT.stop:d}"
         if doslice[0]:
@@ -619,17 +619,6 @@ def _open_choice(
             20.000])
         ds[dim_z].attrs = {'units': 'm'}
         ds = ds.reindex({dim_z: ds[dim_z][::-1]})
-        #-------------------------
-        #   LON/LAT to x/y
-        #-------------------------
-        ds = _lonlat_to_xy(ds=ds, lon=dim_x, lat=dim_y)
-        P = ds[varnames["P"]]
-        T = ds[varnames["T"]]
-        U = ds[varnames["U"]]
-        V = ds[varnames["V"]]
-        W = ds[varnames["W"]]
-        QV = ds[varnames["QV"]]
-        QR = ds[varnames["QR"]]
     elif model == "SAM/DYAMOND":
         ds = _open_and_merge(
             files={
@@ -641,9 +630,10 @@ def _open_choice(
                 varnames["W"] : f"{path}{day}{varnames["W"]}{zone}.nc",
                 varnames["QV"]: f"{path}{day}{varnames["QV"]}{zone}.nc",
                 varnames["QR"]: f"{path}{day}{varnames["QR"]}{zone}.nc",
-                # varnames["QC"]: f"{path}{day}{varnames["QC"]}{zone}.nc",
-                # varnames["QI"]: f"{path}{day}{varnames["QI"]}{zone}.nc",
-            }
+                varnames["QC"]: f"{path}{day}{varnames["QC"]}{zone}.nc",
+                varnames["QI"]: f"{path}{day}{varnames["QI"]}{zone}.nc",
+            },
+            decode_times=decode_times
         )
         filename = f"{day}_{zone}_lon{LON.start:d}-{LON.stop:d}_lat{LAT.start:d}-{LAT.stop:d}"
         if doslice[0]:
@@ -659,20 +649,9 @@ def _open_choice(
             varnames["P"]: {'factor': 100, 'to': 'Pa'},
             varnames["QV"]: {'factor': 1/1000, 'to': 'kg/kg'},
             varnames["QR"]: {'factor': 1/1000, 'to': 'kg/kg'},
-            # varnames["QC"]: {'factor': 1/1000, 'to': 'kg/kg'},
-            # varnames["QI"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            varnames["QC"]: {'factor': 1/1000, 'to': 'kg/kg'},
+            varnames["QI"]: {'factor': 1/1000, 'to': 'kg/kg'},
             }
         )
-        #-------------------------
-        #   LON/LAT to x/y
-        #-------------------------
-        ds = _lonlat_to_xy(ds=ds, lon=dim_x, lat=dim_y)
-        P = ds[varnames["P"]] + ds["PP"]
-        T = ds[varnames["T"]]
-        U = ds[varnames["U"]]
-        V = ds[varnames["V"]]
-        W = ds[varnames["W"]]
-        QV = ds[varnames["QV"]]
-        QR = ds[varnames["QR"]]
 
-    return ds, filename, P, T, U, V, W, QV, QR
+    return ds, filename
