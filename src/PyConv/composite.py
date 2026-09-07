@@ -1327,7 +1327,7 @@ def _hovmoller_composite(
         return None, None
 
 
-def _ray_integration_slope(
+def _find_angle_by_ray_integration(
     field: np.ndarray | xr.DataArray,
     coord_y: np.ndarray = None,
     coord_x: np.ndarray = None,
@@ -1726,6 +1726,3 @@ def _ray_integration_slope(
 
     return best_slope, slope_err, is_coherent, diagnostic
 
-
-# Backwards compatibility alias
-_radon_slant_stack_slope = _ray_integration_slope

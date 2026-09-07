@@ -756,23 +756,48 @@ def _dewpoint_temperature(P: xr.DataArray,
 def _lcl(P: xr.DataArray,
          T: xr.DataArray,
          Td: xr.DataArray,
+         z: xr.DataArray,
+         dim_z: str = "z",
          verbose: bool = True):
     """
-    Computes Lifting Condensation Level (LCL) Pressure [Pa] and Temperature [K]
-    based on starting Pressure [Pa], Temperature [K], and Dewpoint Temperature [K].
+    Computes Lifting Condensation Level (LCL) Pressure [Pa], Temperature [K], and Altitude [m].
+    
+    Parameters
+    ----------
+    P : xr.DataArray
+        Full 3D pressure profile [Pa].
+    T : xr.DataArray
+        Full 3D temperature profile [K].
+    Td : xr.DataArray
+        Full 3D dewpoint temperature profile [K].
+    z : xr.DataArray
+        Vertical altitude profile [m].
+    dim_z : str, default="z"
+        Name of the vertical dimension.
+        
+    Returns
+    -------
+    P_LCL : xr.DataArray
+    T_LCL : xr.DataArray
+    z_LCL : xr.DataArray
     """
     try:
         if verbose:
             start_time = time.time()
             print("LCL...", end="\r")
+            
+        # Extract surface parcel 
+        P0 = P.isel({dim_z: 0})
+        T0 = T.isel({dim_z: 0})
+        Td0 = Td.isel({dim_z: 0})
         
         # Vectorized Bolton (1980)
-        T_lcl = 1.0 / (1.0 / (Td - 56.0) + np.log(T / Td) / 800.0) + 56.0
-        P_lcl = P * (T_lcl / T) ** (1005.7 / 287.058)
+        T_lcl = 1.0 / (1.0 / (Td0 - 56.0) + np.log(T0 / Td0) / 800.0) + 56.0
+        P_lcl = P0 * (T_lcl / T0) ** (1005.7 / 287.058)
         
         # Where Td >= T, LCL is just the starting level
-        T_lcl = xr.where(Td >= T, T, T_lcl)
-        P_lcl = xr.where(Td >= T, P, P_lcl)
+        T_lcl = xr.where(Td0 >= T0, T0, T_lcl)
+        P_lcl = xr.where(Td0 >= T0, P0, P_lcl)
         
         P_lcl.attrs = {"long_name": "Lifting Condensation Level Pressure", "units": "Pa"}
         T_lcl.attrs = {"long_name": "Lifting Condensation Level Temperature", "units": "K"}
@@ -780,11 +805,35 @@ def _lcl(P: xr.DataArray,
         P_lcl = P_lcl.rename("P_LCL")
         T_lcl = T_lcl.rename("T_LCL")
         
+        # Mask (z,y,x): True where P <= P_lcl
+        mask = P <= P_lcl
+        
+        # Get the first index where condition is met
+        z_index = mask.argmax(dim=dim_z)
+        
+        # Ensure z_index is never 0 to avoid indexing errors
+        z_index = z_index.clip(min=1)
+        
+        # Extract z and P values at z_index and z_index-1
+        P_upper = P.isel({dim_z: z_index})
+        P_lower = P.isel({dim_z: z_index - 1})
+        z_upper = z.isel({dim_z: z_index})
+        z_lower = z.isel({dim_z: z_index - 1})
+        
+        # Linear interpolation of altitude where P == P_lcl
+        z_lcl = z_lower + (P_lcl - P_lower) * (z_upper - z_lower) / (P_upper - P_lower)
+        
+        # Where Td >= T, z_lcl is just the surface altitude (z=0)
+        z_lcl = xr.where(Td0 >= T0, z.isel({dim_z: 0}), z_lcl)
+        
+        z_lcl.attrs = {"long_name": "Lifting Condensation Level Altitude", "units": "m"}
+        z_lcl = z_lcl.rename("z_LCL")
+        
         if verbose:
             end_time = time.time()
             print(f"LCL... Done\t({end_time - start_time:.2f}s)")
             
-        return P_lcl.round(3), T_lcl.round(3)
+        return P_lcl.round(3), T_lcl.round(3), z_lcl.round(3)
     except Exception:
         print(f"_lcl failed\n{traceback.format_exc()}")
         return
