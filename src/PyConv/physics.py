@@ -298,7 +298,92 @@ def _precipitation(QR: xr.DataArray,
     except Exception:
         print(f"_precipitation failed\n{traceback.format_exc()}")
         return
-    
+
+
+def _condensation(dim_z: str,
+                  W: xr.DataArray,
+                  QV: xr.DataArray,
+                  rho: xr.DataArray,
+                  return_3D: bool = False,
+                  verbose: bool = True):
+    """
+    Computes condensation rate [kg/m2/s] based on vertical velocity "W" [m/s],
+    water vapor mixing ratio "QV" [kg/kg], and air density "rho" [kg/m3].
+    Formula: int(rho * W * (-dq_v))
+    Source: SAM / Abramian et al. (2022)
+
+    Parameters
+    ----------
+    dim_z : str
+        Name of the vertical (z) dimension.
+    W : xr.DataArray
+        Vertical velocity [m/s].
+    QV : xr.DataArray
+        Water Vapor mixing ratio [kg/kg].
+    rho : xr.DataArray
+        Air density [kg/m3].
+    return_3D : bool, optional
+        If True, return the 3D layer condensation rate without vertical integration.
+        If False, return the vertically integrated (column) condensation rate. Default is False.
+    verbose : bool, optional
+        If True print details.
+
+    Returns
+    -------
+    CR : xr.DataArray
+        Condensation rate [kg/m2/s].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("Condensation...", end="\r")
+
+        if dim_z not in QV.dims:
+            raise ValueError(f"'{dim_z}' dimension not found in QV (dimensions: {list(QV.dims)})")
+        if dim_z not in W.dims:
+            raise ValueError(f"'{dim_z}' dimension not found in W (dimensions: {list(W.dims)})")
+
+        # Vertical moisture gradient: -dq_v
+        dQV = -QV.diff(dim=dim_z)
+        
+        # Upper vertical levels for vertical velocity
+        w_upper = W.isel({dim_z: slice(1, None)})
+
+        # Mid-layer density average between adjacent vertical levels
+        if isinstance(rho, xr.DataArray) and dim_z in rho.dims:
+            rho_upper = rho.isel({dim_z: slice(1, None)})
+            rho_lower = rho.isel({dim_z: slice(None, -1)}).assign_coords({dim_z: rho_upper[dim_z]})
+            rho_mid = 0.5 * (rho_upper + rho_lower)
+        else:
+            rho_mid = rho
+
+        # Layer-resolved condensation rate: rho * w * (-dq)
+        CR_layers = w_upper * dQV * rho_mid
+
+        if return_3D:
+            CR = CR_layers
+            CR.attrs = {
+                "long_name": "3D Condensation Rate",
+                "units": "kg/m2/s",
+            }
+            CR = CR.rename("CR_3D")
+        else:
+            CR = CR_layers.sum(dim=dim_z)
+            CR.attrs = {
+                "long_name": "Condensation Rate",
+                "units": "kg/m2/s",
+            }
+            CR = CR.rename("CR")
+
+        if verbose:
+            end_time = time.time()
+            print(f"Condensation... Done\t({end_time - start_time:.2f}s)")
+
+        return CR.round(6)
+    except Exception:
+        print(f"_condensation failed\n{traceback.format_exc()}")
+        return
+
 
 # =============================================================================
 # High-Performance Thermodynamic Solvers (Numba Accelerated)
