@@ -914,10 +914,10 @@ def _plot_stat(
 
         if use_colorbar:
             return fig, ax, cbar_obj
-        return fig, ax
+        return fig, ax, None
     except Exception:
         print(f"_plot_stat failed\n{traceback.format_exc()}")
-        return None
+        return None, None, None
 
 
 def _stats_plot_dict(
