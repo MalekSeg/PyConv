@@ -1098,6 +1098,110 @@ def _stats_plot_dict(
         return None
 
 
+def _extract_category_data(
+        csvdata: dict,
+        var: str,
+        legend_config: dict | None = None,
+        categories: dict | None = None,
+        mean: bool = True,
+        filter_zeros: bool = True,
+        verbose: bool = True,
+        ldg_config: dict | None = None,
+        squall_manual_config: dict | None = None,
+        ) -> tuple[dict[str, np.ndarray], dict]:
+    """
+    Extract and group data from csvdata dictionary by simulation category.
+
+    Parameters
+    ----------
+    csvdata : dict
+        Structured dictionary containing simulation datasets:
+        {'sim1': {'var1': list, ...}, ...}
+    var : str
+        Variable name in csvdata to extract.
+    legend_config / ldg_config / squall_manual_config : dict, optional
+        Configuration dictionary mapping simulation keys to category labels.
+    categories : dict, optional
+        Dictionary specifying styling and labels for each category:
+        {category_label: {'name': str, 'color': str, 'linestyle': str}}
+        If None, categories are automatically inferred from legend_config.
+    mean : bool, optional, default True
+        If True, averages values per simulation before grouping.
+    filter_zeros : bool, optional, default True
+        If True, filters out zeros and NaNs.
+    verbose : bool, optional, default True
+        If True, prints simulation classification info.
+
+    Returns
+    -------
+    category_data : dict[str, np.ndarray]
+        Concatenated 1D arrays for each category.
+    categories : dict
+        Category configuration dictionary.
+    """
+    config = squall_manual_config or ldg_config or legend_config or {}
+
+    if categories is None:
+        unique_labels = []
+        for v in config.values():
+            lbl = v.get("label") if isinstance(v, dict) else v
+            if lbl is not None and lbl not in unique_labels:
+                unique_labels.append(lbl)
+        if not unique_labels:
+            unique_labels = ["all"]
+        cmap = plt.get_cmap("tab10" if len(unique_labels) <= 10 else "turbo")
+        categories = {}
+        for idx, lbl in enumerate(unique_labels):
+            color = cmap(idx % 10) if len(unique_labels) <= 10 else cmap(idx / max(1, len(unique_labels) - 1))
+            categories[lbl] = {
+                "name": str(lbl),
+                "color": color,
+                "linestyle": "-",
+            }
+
+    category_data = {label: [] for label in categories.keys()}
+
+    for i, (key, dic) in enumerate(csvdata.items(), start=0):
+        label = None
+        for k, v in config.items():
+            if k in key:
+                label = v.get("label") if isinstance(v, dict) else v
+                break
+
+        if var not in dic:
+            continue
+        x = np.array(dic[var], dtype=float)
+        if filter_zeros:
+            mask = ((x != 0) & ~np.isnan(x))
+        else:
+            mask = ~np.isnan(x)
+        x = x[mask]
+
+        if x.size == 0:
+            if verbose:
+                print(f"Simu {i:>2d}: {key:<50}\tfull NaN or zero values - skip")
+            continue
+
+        if mean:
+            x = np.array([np.mean(x)])
+
+        if label in category_data:
+            category_data[label].append(x)
+        else:
+            label = "not in category : SKIP"
+
+        if verbose:
+            print(f"Simu {i:>2d}: {key:<50}\t{label}")
+
+    for label in category_data:
+        if category_data[label]:
+            category_data[label] = np.concatenate(category_data[label])
+        else:
+            category_data[label] = np.array([], dtype=float)
+
+    return category_data, categories
+
+
 def _stats_pdf_ldg(
         csvdata: dict,
         var: str,
@@ -1110,23 +1214,23 @@ def _stats_pdf_ldg(
         xscale: str | None = None,
         yscale: str | None = None,
         log: bool | None = None,
-        pdf_cdf_kw: dict | None = {},
+        pdf_cdf_kw: dict | None = None,
         fig = None,
         ax = None,
         verbose: bool = True,
         ldg_config: dict | None = None,
         squall_manual_config: dict | None = None,
-        alpha: float = 0.6,
-        title: str = "",
-        xlabel: str = "",
-        density: bool = True,
-        cdf: bool = True,
-        element: str = "step",
+        alpha: float | None = None,
+        title: str | None = None,
+        xlabel: str | None = None,
+        density: bool | None = None,
+        cdf: bool | None = None,
+        element: str | None = None,
         **kwargs
         ):
     """
     Plots probability density functions (PDF) or CDF of a variable across simulations.
-    
+
     Parameters
     ----------
     csvdata : dict
@@ -1139,6 +1243,7 @@ def _stats_pdf_ldg(
     categories : dict, optional
         Dictionary specifying styling and labels for each category:
         {category_label: {'name': str, 'color': str, 'linestyle': str}}
+        If None, automatically inferred from legend_config.
     mean : bool, optional, default True
         If True, averages values per simulation before computing distribution.
     filter_zeros : bool, optional, default True
@@ -1154,7 +1259,17 @@ def _stats_pdf_ldg(
     log : bool, optional
         If True, enables logarithmic scale on y-axis (equivalent to yscale='log').
     pdf_cdf_kw : dict, optional
-        Keyword arguments forwarded to PyConv.plots._pdf_cdf (e.g. hist_kw, title_kw, etc.).
+        Keyword arguments for distribution styling:
+        - hist_kw: dict forwarded to ax.hist (fill, bins, density, cumulative, linewidth, etc.)
+        - title_kw: dict for ax.set_title (label, fontsize, etc.)
+        - xlabel_kw: dict for ax.set_xlabel (xlabel, fontsize, labelpad, etc.)
+        - ylabel_kw: dict for ax.set_ylabel (ylabel, fontsize, labelpad, etc.)
+        - xticks_kw: dict for ax.tick_params('x', ...)
+        - yticks_kw: dict for ax.tick_params('y', ...)
+        - grid_kw: dict for ax.grid (...)
+        - legend_kw: dict for ax.legend (...)
+        - vline: float, optional vertical reference line
+        - vline_kw: dict for ax.axvline (linestyle, linewidth, color, etc.)
     fig : Figure, optional
         Matplotlib Figure object.
     ax : Axes, optional
@@ -1162,14 +1277,14 @@ def _stats_pdf_ldg(
     verbose : bool, optional, default True
         If True, prints simulation classification info.
     alpha : float, optional, default 0.6
-        Histogram transparency.
+        Histogram transparency override.
     title : str, optional, default ""
-        Figure title.
+        Figure title override.
     xlabel : str, optional, default ""
-        X-axis label.
+        X-axis label override.
     density : bool, optional, default True
         If True, normalizes histogram to form a probability density.
-    cdf : bool, optional, default True
+    cdf : bool, optional, default False
         If True, computes cumulative distribution function.
     element : str, optional, default "step"
         Histogram type ('step', 'stepfilled', 'bar').
@@ -1177,102 +1292,136 @@ def _stats_pdf_ldg(
     Returns
     -------
     tuple
-        (fig, ax) Matplotlib Figure and Axes objects.
+        (fig, ax, cbar) Matplotlib Figure, Axes, and colorbar (None).
     """
-    from PyConv import plots
+    category_data, categories = _extract_category_data(
+        csvdata=csvdata,
+        var=var,
+        legend_config=legend_config,
+        categories=categories,
+        mean=mean,
+        filter_zeros=filter_zeros,
+        verbose=verbose,
+        ldg_config=ldg_config,
+        squall_manual_config=squall_manual_config,
+    )
 
-    config = squall_manual_config or ldg_config or legend_config or {}
-    pdf_cdf_kw = pdf_cdf_kw or {}
-    pdf_cdf_kw.setdefault("hist_kw", {})
+    kw = dict(pdf_cdf_kw or {})
 
-    if categories is None:
-        # Default standard categories if not provided
-        categories = {
-            "popcorn": {"name": "popcorn", "color": "violet", "linestyle": "-"},
-            "ldg remonte": {"name": "ldg remonte", "color": "teal", "linestyle": "-"},
-            "ldg descend": {"name": "ldg descend", "color": "green", "linestyle": "-"},
-            "desag": {"name": "desag", "color": "red", "linestyle": "-"},
-            "doute": {"name": "doute", "color": "yellow", "linestyle": "-"},
-        }
-    
-    category_data = {label: [] for label in categories.keys()}
-    
-    for i, (key, dic) in enumerate(csvdata.items(), start=0):
-        label = None
-        for k, v in config.items():
-            if k in key:
-                label = v.get("label")
-                break
-        
-        if var not in dic:
-            continue
-        x = np.array(dic[var], dtype=float)
-        if filter_zeros:
-            mask = ((x != 0) & ~np.isnan(x))
-        else:
-            mask = ~np.isnan(x)
-        x = x[mask]
+    # Hist styling with defaults
+    hist_kw = {
+        "fill": False,
+        "bins": "auto",
+        "density": True if density is None else density,
+        "cumulative": False if cdf is None else cdf,
+        "histtype": "step" if element is None else element,
+        "alpha": 0.6 if alpha is None else alpha,
+        "linewidth": 2,
+        **(kw.get("hist_kw") or {})
+    }
+    if alpha is not None:
+        hist_kw["alpha"] = alpha
+    if density is not None:
+        hist_kw["density"] = density
+    if cdf is not None:
+        hist_kw["cumulative"] = cdf
+    if element is not None:
+        hist_kw["histtype"] = element
 
-        if x.size == 0:
-            if verbose:
-                print(f"Simu {i:>2d}: {key:<50}\tfull NaN or zero values - skip")
-            continue
-        
-        if mean:
-            x = np.array([np.mean(x)])
-        
-        if label in category_data:
-            category_data[label].append(x)
-        else:
-            label = "not in category : SKIP"
-        
-        if verbose:
-            print(f"Simu {i:>2d}: {key:<50}\t{label}")
-    
+    # Title & label styling
+    title_kw = {"label": title or "", "fontsize": 30, **(kw.get("title_kw") or {})}
+    if title:
+        title_kw["label"] = title
+
+    xlabel_kw = {"xlabel": xlabel or var, "fontsize": 20, **(kw.get("xlabel_kw") or {})}
+    if xlabel:
+        xlabel_kw["xlabel"] = xlabel
+
+    ylabel_default = "Cumulative Distribution" if hist_kw.get("cumulative") else (
+        "Normalized Distribution" if hist_kw.get("density") else "Distribution"
+    )
+    ylabel_kw = {"ylabel": ylabel_default, "fontsize": 20, **(kw.get("ylabel_kw") or {})}
+
+    # Axes styling
+    xticks_kw = {"labelsize": 15, **(kw.get("xticks_kw") or {})}
+    yticks_kw = {"labelsize": 15, **(kw.get("yticks_kw") or {})}
+    grid_kw = {"visible": True, "alpha": 0.4, **(kw.get("grid_kw") or {})}
+    legend_kw = {"fontsize": 20, **(kw.get("legend_kw") or {})}
+
+    vline = kw.get("vline")
+    vline_kw = {"linestyle": "--", "linewidth": 2, "color": "black", **(kw.get("vline_kw") or {})}
+
+    xscale = xscale or kw.get("xscale")
+    yscale = yscale or kw.get("yscale")
+    if log or kw.get("log"):
+        yscale = yscale or "log"
+    if yscale == "log":
+        hist_kw["log"] = True
+
+    xlim = xlim or kw.get("xlim")
+    if xlim is None and ("xmin" in kwargs or "xmax" in kwargs):
+        xlim = (kwargs.get("xmin"), kwargs.get("xmax"))
+
+    ylim = ylim or kw.get("ylim")
+    if ylim is None and ("ymin" in kwargs or "ymax" in kwargs):
+        ylim = (kwargs.get("ymin"), kwargs.get("ymax"))
+
+    figsize = kw.get("figsize", (20, 15))
+    dpi = kw.get("dpi", 100)
+
+    if fig is None and ax is None:
+        fig, ax = plt.subplots(1, 1, figsize=figsize, dpi=dpi)
+
+    has_data = False
     for label, cat_cfg in categories.items():
-        data = np.concatenate(category_data[label]) if category_data[label] else np.array([])
-        cat_pdf_kw = dict(pdf_cdf_kw)
-        cat_pdf_kw["hist_kw"] = dict(pdf_cdf_kw.get("hist_kw", {}))
-        cat_pdf_kw["hist_kw"]["edgecolor"] = cat_cfg.get("color")
-        cat_pdf_kw["hist_kw"]["linestyle"] = cat_cfg.get("linestyle", "-")
-        if "color" in cat_cfg:
-            cat_pdf_kw["hist_kw"]["color"] = cat_cfg["color"]
-        if alpha is not None:
-            cat_pdf_kw["hist_kw"]["alpha"] = alpha
-        if density is not None:
-            cat_pdf_kw["hist_kw"]["density"] = density
-        if cdf is not None:
-            cat_pdf_kw["hist_kw"]["cumulative"] = cdf
-        if element is not None:
-            cat_pdf_kw["hist_kw"]["histtype"] = element
+        vals = category_data.get(label, np.array([]))
+        if vals.size < 1:
+            continue
+        has_data = True
 
-        if data.flatten().size >= 1:
-            if fig is None:
-                fig, ax = plots._pdf_cdf(
-                    data=data,
-                    label=cat_cfg.get("name", label),
-                    title_kw={"label": title} if title else None,
-                    xlabel_kw={"xlabel": xlabel} if xlabel else None,
-                    xscale=xscale,
-                    yscale=yscale,
-                    log=log,
-                    **cat_pdf_kw
+        cat_h_kw = dict(hist_kw)
+        cat_color = cat_cfg.get("color")
+        if cat_color is not None:
+            cat_h_kw["color"] = cat_color
+            cat_h_kw["edgecolor"] = cat_color
+        cat_h_kw["linestyle"] = cat_cfg.get("linestyle", "-")
+
+        if xscale == "log" and isinstance(cat_h_kw.get("bins"), int):
+            vals_pos = vals[vals > 0]
+            if vals_pos.size > 0:
+                cat_h_kw["bins"] = np.logspace(
+                    np.log10(vals_pos.min()),
+                    np.log10(vals_pos.max()),
+                    cat_h_kw["bins"]
                 )
-            else:
-                fig, ax = plots._pdf_cdf(
-                    data=data,
-                    fig=fig,
-                    ax=ax,
-                    label=cat_cfg.get("name", label),
-                    title_kw={"label": title} if title else None,
-                    xlabel_kw={"xlabel": xlabel} if xlabel else None,
-                    xscale=xscale,
-                    yscale=yscale,
-                    log=log,
-                    **cat_pdf_kw
-                )
-    
-    if ax is not None:
+
+        if vals.size > 2:
+            ax.hist(vals, label=cat_cfg.get("name", label), **cat_h_kw)
+        else:
+            ax.axvline(
+                vals[0],
+                color=cat_color,
+                label=cat_cfg.get("name", label),
+                linewidth=cat_h_kw.get("linewidth", 3)
+            )
+
+    if has_data:
+        if vline is not None:
+            ax.axvline(vline, **vline_kw)
+        if legend_kw is not False:
+            ax.legend(**legend_kw)
+        if title_kw.get("label"):
+            ax.set_title(**title_kw)
+        if xlabel_kw.get("xlabel"):
+            ax.set_xlabel(**xlabel_kw)
+        if ylabel_kw.get("ylabel"):
+            ax.set_ylabel(**ylabel_kw)
+        if xticks_kw:
+            ax.tick_params("x", **xticks_kw)
+        if yticks_kw:
+            ax.tick_params("y", **yticks_kw)
+        if grid_kw:
+            ax.grid(**grid_kw)
         if xscale is not None:
             ax.set_xscale(xscale)
         if yscale is not None:
@@ -1281,5 +1430,11 @@ def _stats_pdf_ldg(
             ax.set_xlim(xlim)
         if ylim is not None:
             ax.set_ylim(ylim)
-    
-    return fig, ax
+
+    return fig, ax, None
+
+
+_stats_pdf_categories = _stats_pdf_ldg
+_stats_pdf_cdf = _stats_pdf_ldg
+stats_pdf_cdf = _stats_pdf_ldg
+
