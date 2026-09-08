@@ -6183,16 +6183,12 @@ def _fields(
     U: xr.DataArray,
     V: xr.DataArray,
     W: xr.DataArray,
-    rho: xr.DataArray,
     theta_v: xr.DataArray,
-    hmix: xr.DataArray,
     hcp: xr.DataArray,
     GUST: xr.DataArray,
     DENS: xr.DataArray,
     g : float = 9.81,
     kstar: float = 1,
-    kenv: float = 1,
-    ksteer: float = 1,
     Pmin_steer: float = 60000,
     Pmax_steer: float = 90000,
     interpolate: bool = True,
@@ -6225,14 +6221,8 @@ def _fields(
     W : xr.DataArray, shape(z, y, x)
         Z wind component [m/s].
 
-    rho : xr.DataArray, shape (z, y, x)
-        Density [kg/m3].
-
     theta_v : xr.DataArray, shape(z, y, x)
         Virtual potential temperature [K].
-
-    hmix : xr.DataArray, shape (y, x)
-        Mixed layer height [m].
 
     hcp : xr.DataArray, shape(y, x)
         Altitude [m] where the virtual potential temperature 
@@ -6252,14 +6242,6 @@ def _fields(
     kstar : float, default = 0.6
         Cstar constant.
 
-    kenv : float, default = 0.7, between 0 and 1
-        Imported momentum from environment speed factor, 
-        from Parker 1996.
-    
-    ksteer : float, default = 0.65, between 0 and 1
-        Imported momentum from steering speed factor, 
-        from Pantillon et al. 2015.
-    
     Pmin_steer : float, default 60000
         Steering level upper pressure boundary [Pa].
         
@@ -6267,7 +6249,7 @@ def _fields(
         Steering level lower pressure boundary [Pa].
 
     interpolate : bool, default = True
-        Set to True to interpolate vertical values as hmix, theta_v_mix.
+        Set to True to interpolate vertical values as theta_v_mix.
     
     verbose : bool, default True
         If True print details.
@@ -6374,16 +6356,12 @@ def _fields_alltimes(
     U: xr.DataArray,
     V: xr.DataArray,
     W: xr.DataArray,
-    rho: xr.DataArray,
     theta_v: xr.DataArray,
-    hmix: xr.DataArray,
     hcp: xr.DataArray,
     GUST: xr.DataArray,
     DENS: xr.DataArray,
     g: float = 9.81,
     kstar: float = 1,
-    kenv: float = 1,
-    ksteer: float = 1,
     Pmin_steer : float = 60000,
     Pmax_steer: float = 90000,
     interpolate: bool = True,
@@ -6420,14 +6398,8 @@ def _fields_alltimes(
     W : xr.DataArray, shape(time, z, y, x)
         Z wind component [m/s].
 
-    rho : xr.DataArray, shape (time, z, y, x)
-        Density [kg/m3].
-
     theta_v : xr.DataArray, shape(time, z, y, x)
         Virtual potential temperature [K].
-
-    hmix : xr.DataArray, shape (time, y, x)
-        Mixed layer height [m].
 
     hcp : xr.DataArray, shape(time, y, x)
         Altitude [m] where the virtual potential temperature 
@@ -6441,29 +6413,12 @@ def _fields_alltimes(
     DENS : xr.DataArray, shape(time, y, x)
         Density currents mask, can be labeled or not.
 
-    theta_v : xr.DataArray, shape(time, z, y, x)
-        Virtual potential temperature [K].
-
-    hcp : xr.DataArray, shape(time, y, x)
-        Altitude [m] where the virtual potential temperature 
-        "theta_v" in cold pools is equal to the virtual potential 
-        temperature mass-weighted average in the environment 
-        mixed layer "theta_v_env_mix".
-
     g : float, default = 9.81
         Gravitationnal constant [m/s2].
 
     kstar : float, default = 0.6
         Cstar constant.
 
-    kenv : float, default = 0.7, between 0 and 1
-        Imported momentum from environment speed factor, 
-        from Parker 1996.
-    
-    ksteer : float, default = 0.65, between 0 and 1
-        Imported momentum from steering speed factor, 
-        from Pantillon et al. 2015.
-    
     Pmin_steer : float, default 60000
         Steering level upper pressure boundary [Pa].
         
@@ -6471,7 +6426,7 @@ def _fields_alltimes(
         Steering level lower pressure boundary [Pa].
 
     interpolate : bool, default = True
-        Set to True to interpolate vertical values as hmix, theta_v_mix.
+        Set to True to interpolate vertical values as theta_v_mix.
     
     verbose : bool, default True
         If True print details.
