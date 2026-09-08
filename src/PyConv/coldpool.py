@@ -4779,463 +4779,6 @@ def _Cstar_alltimes(
         return
 
 
-def _UVcp(
-        dim_x: str,
-        dim_y: str,
-        dim_z: str,
-        U: xr.DataArray,
-        V: xr.DataArray,
-        Cstar: float,
-        Usteer: float,
-        Vsteer: float,
-        ksteer: float = 0.65,
-        verbose: bool = True
-    ):
-    """
-    Computes the average cold pool speed
-    as the spreading speed Cstar + the downdraft
-    imported steering speed (Usteer, Vsteer) [m/s].
-    
-    Parameters
-    ----------
-    dim_x : str
-        Name of the X dimension.
-
-    dim_y : str
-        Name of the Y dimension.
-
-    dim_z : str
-        Name of the Z dimension.
-
-    U : xr.DataArray, shape(z, y, x)
-        X wind component [m/s].
-
-    V : xr.DataArray, shape(z, y, x)
-        Y wind component [m/s].
-
-    Cstar : float or xr.DataArray, shape()
-        Wake spreading speed [m/s].
-    
-    Usteer : float or xr.DataArray, shape()
-        X component of the cold pool steering speed [m/s].
-    
-    Vsteer : float or xr.DataArray, shape()
-        Y component of the cold pool steering speed [m/s].
-    
-    ksteer : float, default = 0.65, between 0 and 1
-        Imported momentum from steering speed factor, 
-        from Pantillon et al. 2015
-
-    verbose : bool, default True
-        If True print details.
-
-    Returns
-    -------
-    Ucp : xr.DataArray, shape()
-        X component of the average wake speed [m/s].
-    
-    Vcp : xr.DataArray, shape()
-        Y component of the average wake speed [m/s].
-    """
-    try:
-        if verbose:
-            start_time = timeit.time()
-            print(f"Ucp, Vcp...", end="\r")
-
-        # Low level shear
-        z = U[dim_z]
-        low_lvl = z <= 1000
-        U_masked = U.where(low_lvl).mean(dim=[dim_x, dim_y])
-        V_masked = V.where(low_lvl).mean(dim=[dim_x, dim_y])
-        Ushear = U_masked.differentiate(dim_z).mean(skipna=True)
-        Vshear = V_masked.differentiate(dim_z).mean(skipna=True)
-        signU = np.sign(Ushear)
-        signV = np.sign(Vshear)
-        
-        Ucp = ksteer * Usteer + signU * Cstar
-        Vcp = ksteer * Vsteer + signV * Cstar
-        
-        Ucp = Ucp.rename("Ucp")
-        Ucp.attrs = {"long_name" : "X component of wake speed",
-                       "units" : "m/s"}
-        Vcp = Vcp.rename("Vcp")
-        Vcp.attrs = {"long_name" : "Y component of wake speed",
-                       "units" : "m/s"}
-        
-        if verbose:
-            end_time = timeit.time()
-            print(f"Ucp, Vcp... Done "+
-                f"\t({end_time - start_time:.2f}s)")
-            
-        return Ucp.round(3), Vcp.round(3)
-    except Exception:
-        print(f"_UVcp failed\n{traceback.format_exc()}")
-        return None, None
-
-
-def _UVcp_alltimes(
-        dim_x: str,
-        dim_y: str,
-        dim_z: str,
-        dim_time: str,
-        U: xr.DataArray,
-        V: xr.DataArray,
-        Cstar: xr.DataArray,
-        Usteer: xr.DataArray,
-        Vsteer: xr.DataArray,
-        ksteer: float = 0.65,
-        verbose: bool = True,
-        progress_bar: bool = True
-    ):
-    """
-    Computes the average cold pool speed [m/s].
-    
-    Parameters
-    ----------
-    dim_x : str
-        Name of the X dimension.
-
-    dim_y : str
-        Name of the Y dimension.
-
-    dim_z : str
-        Name of the Z dimension.
-    
-    dim_time : str
-        Name of the time dimension.
-
-    U : xr.DataArray, shape(time, z, y, x)
-        X wind component [m/s].
-
-    V : xr.DataArray, shape(time, z, y, x)
-        Y wind component [m/s].
-
-    Cstar : xr.DataArray, shape(time)
-        Wake spreading speed [m/s].
-        
-    Usteer : xr.DataArray, shape(time)
-        X component of the cold pool steering speed [m/s].
-
-    Vsteer : xr.DataArray, shape(time)
-        Y component of the cold pool steering speed [m/s].
-
-    ksteer : float, default = 0.65, between 0 and 1
-        Imported momentum from steering speed factor, 
-        from Pantillon et al. 2015
-
-    verbose : bool, default True
-        If True print details.
-
-    Returns
-    -------
-    Ucp : xr.DataArray, shape(time)
-        X component of the average cold pool speed [m/s].
-    
-    Vcp : xr.DataArray, shape(time)
-        Y component of the average cold pool speed [m/s].
-    """
-    try:
-        time = U[dim_time]
-        if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(time), position=0, leave=True, 
-                            desc=f"Ucp, Vcp")
-            else:
-                start_time = timeit.time()
-                print(f"Ucp, Vcp...", end="\r")
-        
-        Ucp = xr.DataArray(
-            data = np.zeros(len(time), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "Ucp",
-            attrs = {
-                "long_name": "X component of the average wake speed",
-                "units" : "m/s"
-                }
-        )
-        Vcp = xr.DataArray(
-            data = np.zeros(len(time), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "Vcp",
-            attrs = {
-                "long_name": "Y component of the average wake speed",
-                "units" : "m/s"
-                }
-        )
-        for t in range(len(time)):
-            (Ucp[{dim_time: t}],
-             Vcp[{dim_time: t}]) = _UVcp(
-                 dim_x = dim_x,
-                 dim_y = dim_y,
-                 dim_z = dim_z,
-                 U = U[{dim_time: t}],
-                 V = V[{dim_time: t}],
-                 Cstar = Cstar[{dim_time: t}],
-                 Usteer = Usteer[{dim_time: t}],
-                 Vsteer = Vsteer[{dim_time: t}],
-                 ksteer = ksteer,
-                 verbose = False
-             )
-            if verbose and progress_bar:
-                pbar.update(1)
-
-        if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print(f"Ucp, Vcp... Done "+
-                    f"\t({end_time - start_time:.2f}s)")
-
-        return Ucp, Vcp
-    except Exception:
-        print(f"_UVcp_alltimes failed\n{traceback.format_exc()}")
-        return None, None
-
-
-def _UVpropa(
-        dim_x: str,
-        dim_y: str,
-        dim_z: str,
-        U: xr.DataArray,
-        V: xr.DataArray,
-        Ucp: float,
-        Vcp: float,
-        Uscl: float,
-        Vscl: float,
-        kenv: float = 0.6,
-        verbose: bool = True
-    ):
-    """
-    Computes the average cold pool propagating speed 
-    as the cold pool speed + the environmental wind [m/s].
-    
-    Parameters
-    ----------
-    dim_x : str
-        Name of the X dimension.
-
-    dim_y : str
-        Name of the Y dimension.
-
-    dim_z : str
-        Name of the Z dimension.
-
-    U : xr.DataArray, shape(z, y, x)
-        X wind component [m/s].
-
-    V : xr.DataArray, shape(z, y, x)
-        Y wind component [m/s].
-        
-    Ucp : float or xr.DataArray, shape()
-        X component of the cold pool speed [m/s].
-
-    Vcp : float or xr.DataArray, shape()
-        Y component of the cold pool speed [m/s].
-    
-    Uscl : float or xr.DataArray, shape()
-        X component of the subcloud layer wind [m/s].
-        The wind vertically averaged to the wakes height.
-
-    Vscl : float or xr.DataArray, shape()
-        Y component of the subcloud layer wind [m/s].
-        The wind vertically averaged to the wakes height.
-
-    kenv : float, default = 0.6, between 0 and 1
-        Imported momentum from environment speed factor, 
-        from Parker 1996.
-
-    verbose : bool, default True
-        If True print details.
-
-    Returns
-    -------
-    Upropa : xr.DataArray, shape()
-        X component of the average cold pool propagating speed [m/s].
-    
-    Vpropa : xr.DataArray, shape()
-        Y component of the average cold pool propagating speed [m/s].
-    """
-    try:
-        if verbose:
-            start_time = timeit.time()
-            print(f"Upropa, Vpropa...", end="\r")
-        
-        # Low level shear
-        z = U[dim_z]
-        low_lvl = z <= 1000
-        U_masked = U.where(low_lvl).mean(dim=[dim_x, dim_y])
-        V_masked = V.where(low_lvl).mean(dim=[dim_x, dim_y])
-        Ushear = U_masked.differentiate(dim_z).mean(skipna=True)
-        Vshear = V_masked.differentiate(dim_z).mean(skipna=True)
-        signshear = np.sign(Ushear)
-        signshear = np.sign(Vshear)
-
-        if np.abs(Ushear) <= 0.002:
-            Upropa = Ucp * 0
-        else:
-            if np.sign(Uscl) == np.sign(Ucp):
-                Upropa = Ucp
-            else:
-                Upropa = Ucp + kenv * Uscl
-        
-        if np.abs(Vshear) <= 0.002:
-            Vpropa = Vcp * 0
-        else:
-            if np.sign(Vscl) == np.sign(Vcp):
-                Vpropa = Vcp
-            else:
-                Vpropa = Vcp + kenv * Vscl
-        
-        Upropa = Upropa.rename("Upropa")
-        Upropa.attrs = {"long_name" : "X component of wake propagating speed",
-                       "units" : "m/s"}
-        Vpropa = Vpropa.rename("Vpropa")
-        Vpropa.attrs = {"long_name" : "Y component of wake propagating speed",
-                       "units" : "m/s"}
-        
-        if verbose:
-            end_time = timeit.time()
-            print(f"Upropa, Vpropa... Done "+
-                f"\t({end_time - start_time:.2f}s)")
-            
-        return Upropa.round(3), Vpropa.round(3)
-    except Exception:
-        print(f"_Uproga_Vpropa failed\n{traceback.format_exc()}")
-        return None, None
-
-
-def _UVpropa_alltimes(
-        dim_x: str,
-        dim_y: str,
-        dim_z: str,
-        dim_time: str,
-        U: xr.DataArray,
-        V: xr.DataArray,
-        Ucp: xr.DataArray,
-        Vcp: xr.DataArray,
-        Uscl: xr.DataArray,
-        Vscl: xr.DataArray,
-        kenv: float = 0.6,
-        verbose: bool = True,
-        progress_bar: bool = True
-    ):
-    """
-    Computes the average cold pool propagating speed [m/s].
-    
-    Parameters
-    ----------
-    dim_x : str
-        Name of the X dimension.
-
-    dim_y : str
-        Name of the Y dimension.
-
-    dim_z : str
-        Name of the Z dimension.
-    
-    dim_time : str
-        Name of the time dimension.
-
-    U : xr.DataArray, shape(time, z, y, x)
-        X wind component [m/s].
-
-    V : xr.DataArray, shape(time, z, y, x)
-        Y wind component [m/s].
-        
-    Ucp : xr.DataArray, shape(time)
-        X component of the cold pool speed [m/s].
-
-    Vcp : xr.DataArray, shape(time)
-        Y component of the cold pool speed [m/s].
-    
-    Uscl : xr.DataArray, shape(time)
-        X component of the subcloud layer wind [m/s].
-        The wind vertically averaged to the wakes height.
-
-    Vscl : xr.DataArray, shape(time)
-        Y component of the subcloud layer wind [m/s].
-        The wind vertically averaged to the wakes height.
-
-    kenv : float, default = 0.6, between 0 and 1
-        Imported momentum from environment speed factor, 
-        from Parker 1996.
-
-    verbose : bool, default True
-        If True print details.
-
-    Returns
-    -------
-    Upropa : xr.DataArray, shape(time)
-        X component of the average cold pool propagating speed [m/s].
-    
-    Vpropa : xr.DataArray, shape(time)
-        Y component of the average cold pool propagating speed [m/s].
-    """
-    try:
-        time = U[dim_time]
-        if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(time), position=0, leave=True, 
-                            desc=f"Upropa, Vpropa")
-            else:
-                start_time = timeit.time()
-                print(f"Upropa, Vpropa...", end="\r")
-        
-        Upropa = xr.DataArray(
-            data = np.zeros(len(time), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "Upropa",
-            attrs = {
-                "long_name": "X component of the average cold pool propagating speed",
-                "units" : "m/s"
-                }
-        )
-        Vpropa = xr.DataArray(
-            data = np.zeros(len(time), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "Vpropa",
-            attrs = {
-                "long_name": "Y component of the average cold pool propagating speed",
-                "units" : "m/s"
-                }
-        )
-        for t in range(len(time)):
-            (Upropa[{dim_time: t}],
-             Vpropa[{dim_time: t}]) = _UVpropa(
-                 dim_x = dim_x,
-                 dim_y = dim_y,
-                 dim_z = dim_z,
-                 U = U[{dim_time: t}],
-                 V = V[{dim_time: t}],
-                 Ucp = Ucp[{dim_time: t}],
-                 Vcp = Vcp[{dim_time: t}],
-                 Uscl = Uscl[{dim_time: t}],
-                 Vscl = Vscl[{dim_time: t}],
-                 kenv = kenv,
-                 verbose = False
-             )
-            if verbose and progress_bar:
-                pbar.update(1)
-
-        if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print(f"Upropa, Vpropa... Done "+
-                    f"\t({end_time - start_time:.2f}s)")
-
-        return Upropa, Vpropa
-    except Exception:
-        print(f"_UVpropa_alltimes failed\n{traceback.format_exc()}")
-        return None, None
-
-
 def _CDENS(
         U: xr.DataArray,
         V: xr.DataArray,
@@ -5442,176 +4985,20 @@ def compute_gust_width(
         name="gust_width",
         attrs={"units": "m"}
     )
-    return float(width_da.mean()), width_da
+    mean_width = float(width_da.mean()) if len(widths) > 0 else np.nan
+    return mean_width, width_da
 
 
-def _Wlift(
+def compute_gust_width_alltimes(
         dim_x: str,
         dim_y: str,
-        dim_z: str,
-        U: xr.DataArray,
-        V: xr.DataArray,
-        GUST: xr.DataArray,
-        hcp: xr.DataArray,
-        Cstar: xr.DataArray,
-        Uscl: xr.DataArray,
-        Vscl: xr.DataArray,
-        Usteer: xr.DataArray,
-        Vsteer: xr.DataArray,
-        kenv: float = 0.6,
-        ksteer: float = 0.65,
-        verbose: bool = True,
-        plot: bool = False
-    ):
-    """
-    Computes the lifting wind speed [m/s].
-    
-    Parameters
-    ----------
-    dim_x : str
-        Name of the X dimension.
-
-    dim_y : str
-        Name of the Y dimension.
-
-    dim_z : str
-        Name of the Z dimension.
-
-    U : xr.DataArray, shape(z, y, x)
-        X wind component [m/s].
-
-    V : xr.DataArray, shape(z, y, x)
-        Y wind component [m/s].
-
-    GUST : xr.DataArray, shape(y, x)
-        Gust front labeled mask.
-
-    hcp : xr.DataArray, shape()
-        DENS height [m].
-
-    Cstar : float or xr.DataArray, shape()
-        Wake spreading speed [m/s].
-    
-    Uscl : float or xr.DataArray, shape()
-        X component of the subcloud layer wind [m/s].
-        The wind vertically averaged to the wakes height.
-
-    Vscl : float or xr.DataArray, shape()
-        Y component of the subcloud layer wind [m/s].
-        The wind vertically averaged to the wakes height.
-    
-    Usteer : float or xr.DataArray, shape()
-        X component of the cold pool steering speed [m/s].
-
-    Vsteer : float or xr.DataArray, shape()
-        Y component of the cold pool steering speed [m/s].
-
-    kenv : float, default = 0.6, between 0 and 1
-        Imported momentum from environment speed factor, 
-        from Parker 1996.
-    
-    ksteer : float, default = 0.65, between 0 and 1
-        Imported momentum from steering speed factor, 
-        from Pantillon et al. 2015
-
-    verbose : bool, default True
-        If True print details.
-
-    Returns
-    -------
-    Wlift : xr.DataArray
-        Lifting wind speed [m/s].
-
-    dgust : xr.DataArray
-        Average gust width [m].
-    """
-    try:
-        if verbose:
-            start_time = timeit.time()
-            print(f"Wlift...", end="\r")
-        
-        if bool((GUST == 0).all()):
-            print("GUST mask is empty, no object to compute (Wlift, dgust), returns (None, None)")
-            return None, None
-
-        # Low level shear
-        z = U[dim_z]
-        mask = z <= 1000
-        U_masked = U.where(mask).mean(dim=[dim_x, dim_y])
-        V_masked = V.where(mask).mean(dim=[dim_x, dim_y])
-        Ushear = U_masked.differentiate(dim_z)
-        Vshear = V_masked.differentiate(dim_z)
-        signU = np.sign(Ushear.mean(skipna=True))
-        signV = np.sign(Vshear.mean(skipna=True))
-        
-        # GUST average width
-        dgust, _ = compute_gust_width(
-            dim_x = dim_x,
-            dim_y = dim_y,
-            GUST = GUST
-        )
-        Ul = signU * ksteer * Usteer + Cstar
-        Ur = signU * kenv * Uscl
-
-        Wlift = (hcp / dgust) * (Ul - Ur)
-        
-        Wlift = Wlift.rename("Wlift")
-        Wlift.attrs = {"long_name" : "Lifting wind speed",
-                       "units" : "m/s"}
-        
-        if plot:
-            x = GUST[dim_x] / 1e3
-            y = GUST[dim_y] / 1e3
-            fig, ax = plt.subplots(1,1, figsize=(5,4))
-            ax.pcolor(x, y, GUST)
-            ax.set_title(f"GUST, hcp avg : {hcp.mean():.2f} m, "+
-                         f"\nCstar : {Cstar.item():.2f} m/s, Usteer : {Usteer.item():.2f} m/s, Uscl : {Uscl.item():.2f} m/s"+
-                         f"\nUl : {Ul.item():.2f} m/s, Ur : {Ur.item():.2f} m/s"+
-                         f"\nwidth avg {dgust:.2f} m, Wlift: {Wlift:.2f} m/s")
-            fig.tight_layout()
-            plt.show()
-
-        dgust = xr.DataArray(
-            data    = dgust,
-            name = "dgust",
-            attrs = {
-                "long_name": "Average gust width",
-                "units" : "m"
-                }
-            )
-        
-        if verbose:
-            end_time = timeit.time()
-            print(f"Wlift... Done "+
-                f"\t({end_time - start_time:.2f}s)")
-        
-        return Wlift.round(3), dgust
-    except Exception:
-        print(f"_Wlift failed\n{traceback.format_exc()}")
-        return None
-
-
-def _Wlift_alltimes(
-        dim_x: str,
-        dim_y: str,
-        dim_z: str,
         dim_time: str,
-        U: xr.DataArray,
-        V: xr.DataArray,
         GUST: xr.DataArray,
-        hcp: xr.DataArray,
-        Cstar: xr.DataArray,
-        Uscl: xr.DataArray,
-        Vscl: xr.DataArray,
-        Usteer: xr.DataArray,
-        Vsteer: xr.DataArray,
-        kenv: float = 0.6,
-        ksteer: float = 0.65,
         verbose: bool = True,
         progress_bar: bool = True,
     ):
     """
-    Computes the lifting wind speed [m/s].
+    Computes average gust front width across time [m].
     
     Parameters
     ----------
@@ -5621,51 +5008,11 @@ def _Wlift_alltimes(
     dim_y : str
         Name of the Y dimension.
 
-    dim_z : str
-        Name of the Z dimension.
-    
     dim_time : str
         Name of the time dimension.
 
-    dim_z : str
-        Name of the Z dimension.
-
-    U : xr.DataArray, shape(time, z, y, x)
-        X wind component [m/s].
-
-    V : xr.DataArray, shape(time, z, y, x)
-        Y wind component [m/s].
-
     GUST : xr.DataArray, shape(time, y, x)
-        Gust front labeled mask.
-
-    hcp : xr.DataArray, shape(time)
-        DENS height [m].
-
-    Cstar : float or xr.DataArray, shape(time)
-        Wake spreading speed [m/s].
-        
-    Uscl : float or xr.DataArray, shape(time)
-        X component of the subcloud layer wind [m/s].
-        The wind vertically averaged to the wakes height.
-
-    Vscl : float or xr.DataArray, shape(time)
-        Y component of the subcloud layer wind [m/s].
-        The wind vertically averaged to the wakes height.
-    
-    Usteer : float or xr.DataArray, shape(time)
-        X component of the cold pool steering speed [m/s].
-
-    Vsteer : float or xr.DataArray, shape(time)
-        Y component of the cold pool steering speed [m/s].
-    
-    kenv : float, default = 0.6, between 0 and 1
-        Imported momentum from environment speed factor, 
-        from Parker 1996.
-    
-    ksteer : float, default = 0.65, between 0 and 1
-        Imported momentum from steering speed factor, 
-        from Pantillon et al. 2015
+        Gust front mask.
 
     verbose : bool, default True
         If True print details.
@@ -5675,32 +5022,19 @@ def _Wlift_alltimes(
 
     Returns
     -------
-    Wlift : xr.DataArray, shape (time)
-        Lifting wind speed [m/s].
-
-    dgust : xr.DataArray, shape (time)
-        Average gust width [m].
+    dgust : xr.DataArray, shape(time)
+        Average gust front width [m].
     """
     try:
         time = GUST[dim_time]
         if verbose:
             if progress_bar:
                 pbar = tqdm(total=len(time), position=0, leave=True, 
-                            desc=f"Wlift")
+                            desc="dgust")
             else:
                 start_time = timeit.time()
-                print(f"Wlift...", end="\r")
-        
-        Wlift = xr.DataArray(
-            data = np.zeros(len(time), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "Wlift",
-            attrs = {
-                "long_name": "Lifting wind speed",
-                "units" : "m/s"
-                }
-        )
+                print("dgust...", end="\r")
+
         dgust = xr.DataArray(
             data = np.zeros(len(time), dtype=float),
             dims = (dim_time),
@@ -5709,27 +5043,15 @@ def _Wlift_alltimes(
             attrs = {
                 "long_name": "Average gust width",
                 "units" : "m"
-                }
+            }
         )
         for t in range(len(time)):
-            (Wlift[{dim_time: t}],
-             dgust[{dim_time: t}]) = _Wlift(
+            mean_width, _ = compute_gust_width(
                 dim_x = dim_x,
                 dim_y = dim_y,
-                dim_z = dim_z,
-                U = U.isel({dim_time: t}),
-                V = V.isel({dim_time: t}),
                 GUST = GUST.isel({dim_time: t}),
-                hcp = hcp.isel({dim_time: t}),
-                Cstar = Cstar.isel({dim_time: t}),
-                Uscl = Uscl.isel({dim_time: t}),
-                Vscl = Vscl.isel({dim_time: t}),
-                Usteer = Usteer.isel({dim_time: t}),
-                Vsteer = Vsteer.isel({dim_time: t}),
-                kenv = kenv,
-                ksteer = ksteer,
-                verbose = False
-                )
+            )
+            dgust[{dim_time: t}] = mean_width
             if verbose and progress_bar:
                 pbar.update(1)
 
@@ -5738,12 +5060,11 @@ def _Wlift_alltimes(
                 pbar.close()
             else:
                 end_time = timeit.time()
-                print(f"Wlift... Done "+
-                    f"\t({end_time - start_time:.2f}s)")
+                print(f"dgust... Done \t({end_time - start_time:.2f}s)")
 
-        return Wlift, dgust
+        return dgust
     except Exception:
-        print(f"_Wlift_alltimes failed\n{traceback.format_exc()}")
+        print(f"compute_gust_width_alltimes failed\n{traceback.format_exc()}")
         return None
 
 
@@ -7001,31 +6322,6 @@ def _fields(
         Pmax = Pmax_steer,
         verbose = verbose
     )
-    Ucp, Vcp = _UVcp(
-        dim_x = dim_x,
-        dim_y = dim_y,
-        dim_z = dim_z,
-        U = U,
-        V = V,
-        Cstar = Cstar,
-        Usteer = Usteer,
-        Vsteer = Vsteer,
-        ksteer = ksteer,
-        verbose = verbose
-    )
-    Upropa, Vpropa = _UVpropa(
-        dim_x = dim_x,
-        dim_y = dim_y,
-        dim_z = dim_z,
-        U = U,
-        V = V,
-        Ucp = Ucp,
-        Vcp = Vcp,
-        Uscl = Uscl.mean(dim=[dim_x, dim_y]),
-        Vscl = Vscl.mean(dim=[dim_x, dim_y]),
-        kenv = kenv,
-        verbose = verbose
-    )
     WGUSTmean, WGUSTmax = _WGUST(
         dim_z = dim_z,
         W = W,
@@ -7034,27 +6330,33 @@ def _fields(
         GUST = GUST,
         verbose = verbose
     )
-    Wlift, dgust = _Wlift(
+    dgust, _ = compute_gust_width(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        GUST = GUST,
+    )
+    dgust = xr.DataArray(
+        data = dgust,
+        name = "dgust",
+        attrs = {
+            "long_name": "Average gust width",
+            "units" : "m"
+        }
+    )
+    vortx, vorty, vortz = _vorticity(
         dim_x = dim_x,
         dim_y = dim_y,
         dim_z = dim_z,
         U = U,
         V = V,
-        GUST = GUST,
-        hcp = hcp.mean([dim_x, dim_y]),
-        Cstar = Cstar,
-        Uscl = Uscl.mean([dim_x, dim_y]),
-        Vscl = Vscl.mean([dim_x, dim_y]),
-        Usteer = Usteer,
-        Vsteer = Vsteer,
-        kenv = kenv,
-        ksteer = ksteer,
-        verbose = verbose
+        W = W,
+        verbose = verbose,
     )
     dataset = xr.merge([
         WAPE, Cstar, CDENS, Uscl, Vscl, 
-        Usteer, Vsteer, Ucp, Vcp, Upropa, Vpropa, 
-        WGUSTmean, WGUSTmax, Wlift, dgust
+        Usteer, Vsteer,
+        WGUSTmean, WGUSTmax, dgust,
+        vortx, vorty, vortz
         ], join="outer")
     
     end_time = timeit.time()
@@ -7228,35 +6530,6 @@ def _fields_alltimes(
         verbose = verbose,
         progress_bar = progress_bar,
     )
-    Ucp, Vcp = _UVcp_alltimes(
-        dim_x = dim_x,
-        dim_y = dim_y,
-        dim_z = dim_z,
-        dim_time = dim_time,
-        U = U,
-        V = V,
-        Cstar = Cstar,
-        Usteer = Usteer,
-        Vsteer = Vsteer,
-        ksteer = ksteer,
-        verbose = verbose,
-        progress_bar = progress_bar,
-    )
-    Upropa, Vpropa = _UVpropa_alltimes(
-        dim_x = dim_x,
-        dim_y = dim_y,
-        dim_z = dim_z,
-        dim_time = dim_time,
-        U = U,
-        V = V,
-        Ucp = Ucp,
-        Vcp = Vcp,
-        Uscl = Uscl.mean(dim=[dim_x, dim_y]),
-        Vscl = Vscl.mean(dim=[dim_x, dim_y]),
-        kenv = kenv,
-        verbose = verbose,
-        progress_bar = progress_bar,
-    )
     CDENS = _CDENS_alltimes(
         dim_time = dim_time,
         U = U.isel({dim_z: 0}),
@@ -7276,29 +6549,39 @@ def _fields_alltimes(
         verbose = verbose,
         progress_bar = progress_bar,
     )
-    Wlift, dgust = _Wlift_alltimes(
+    dgust = compute_gust_width_alltimes(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        dim_time = dim_time,
+        GUST = GUST,
+        verbose = verbose,
+        progress_bar = progress_bar,
+    )
+    vortx, vorty, vortz = _vorticity_alltimes(
         dim_x = dim_x,
         dim_y = dim_y,
         dim_z = dim_z,
         dim_time = dim_time,
         U = U,
         V = V,
-        GUST = GUST,
-        hcp = hcp.mean([dim_x, dim_y]),
-        Cstar = Cstar,
-        Uscl = Uscl.mean([dim_x, dim_y]),
-        Vscl = Vscl.mean([dim_x, dim_y]),
-        Usteer = Usteer,
-        Vsteer = Vsteer,
-        kenv = kenv,
-        ksteer = ksteer,
+        W = W,
         verbose = verbose,
         progress_bar = progress_bar,
     )
     dataset = xr.merge([
         WAPE, Cstar, CDENS, Uscl, Vscl, 
-        Usteer, Vsteer, Ucp, Vcp, Upropa, Vpropa, 
-        WGUSTmean, WGUSTmax, Wlift, dgust
+        Usteer, Vsteer,
+        WGUSTmean, WGUSTmax, dgust,
+        vortx, vorty, vortz
         ], join="outer")
     
     return dataset
+
+
+# Aliases
+fields = _fields
+fields_alltimes = _fields_alltimes
+fields_alltime = _fields_alltimes
+vorticity = _vorticity
+vorticity_alltimes = _vorticity_alltimes
+vorticity_alltime = _vorticity_alltimes
