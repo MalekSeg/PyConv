@@ -591,13 +591,6 @@ def _single_column_cape_cin(p_col, t_col, td_col):
             
     if el_idx == -1:
         return 0.0, 0.0
-        
-    # 2. Find LFC pressure: working backwards from EL, find the last negative buoyancy
-    p_lfc = x_new[0]
-    for i in range(el_idx, -1, -1):
-        if y_new[i] < 0.0:
-            p_lfc = x_new[i + 1]
-            break
 
     # Log-pressure trapezoidal integration
     cape = 0.0
@@ -662,44 +655,99 @@ def _single_column_lfc(p_col, t_col, td_col, z_col, t_parcel_col, interpolate):
     if nz < 3:
         return np.nan, np.nan, np.nan
 
+    # 1. Parcel temperature profile along pseudo-adiabat
     if len(t_parcel_col) == 0:
         t_parcel, _ = _single_column_parcel_profile(p_col, t_col, td_col)
     else:
         t_parcel = t_parcel_col
 
+    # Thermal buoyancy difference: T_parcel - T_env
     diff = t_parcel - t_col
 
-    # 1. Find Equilibrium Level (EL): highest level where parcel remains buoyant (diff > 0)
-    el_idx = -1
-    for k in range(nz - 1, -1, -1):
-        if diff[k] > 0.0:
-            el_idx = k
+    # 2. Lifting Condensation Level (LCL)
+    # A lifted parcel must reach saturation (LCL) before free moist convection can begin.
+    p_lcl, t_lcl = _calc_lcl(p_col[0], t_col[0], td_col[0])
+
+    # Find the first discrete level at or above LCL (p_col decreases monotonically from surface upward)
+    k_lcl = 0
+    for k in range(nz):
+        if p_col[k] <= p_lcl:
+            k_lcl = k
             break
 
-    if el_idx == -1:
-        # No CAPE / no buoyant level exists
+    # Calculate LCL altitude and environmental temperature at LCL
+    if k_lcl == 0:
+        z_lcl = z_col[0]
+        t_env_lcl = t_col[0]
+    else:
+        k_low = k_lcl - 1
+        k_up = k_lcl
+        if p_col[k_low] > 0.0 and p_col[k_up] > 0.0 and p_col[k_low] != p_col[k_up]:
+            frac_lcl = (np.log(p_lcl) - np.log(p_col[k_low])) / (np.log(p_col[k_up]) - np.log(p_col[k_low]))
+        else:
+            frac_lcl = (p_lcl - p_col[k_low]) / (p_col[k_up] - p_col[k_low])
+        z_lcl = z_col[k_low] + frac_lcl * (z_col[k_up] - z_col[k_low])
+        t_env_lcl = t_col[k_low] + frac_lcl * (t_col[k_up] - t_col[k_low])
+
+    diff_lcl = t_lcl - t_env_lcl
+
+    # 3. Check whether any positive buoyancy (CAPE) exists at or above LCL
+    has_buoyancy = False
+    if diff_lcl > 0.0:
+        has_buoyancy = True
+    else:
+        for k in range(k_lcl, nz):
+            if diff[k] > 0.0:
+                has_buoyancy = True
+                break
+
+    if not has_buoyancy:
+        # No buoyant layer exists above LCL -> parcel cannot freely convect
         return np.nan, np.nan, np.nan
 
-    # 2. Find highest CIN layer strictly below EL
-    cin_idx = -1
-    for k in range(el_idx - 1, -1, -1):
-        if diff[k] < 0.0:
-            cin_idx = k
+    # 4. Check if parcel is already buoyant at LCL (or below LCL)
+    # Meteorological convention (USAF 1990, AMS Glossary, MetPy):
+    # If the parcel becomes buoyant at or below LCL, free convection begins immediately at LCL.
+    if diff_lcl >= 0.0:
+        if not interpolate and k_lcl > 0:
+            return p_col[k_lcl], t_col[k_lcl], z_col[k_lcl]
+        return p_lcl, t_lcl, z_lcl
+
+    # 5. Check if the zero-buoyancy crossing occurs in the layer between LCL and k_lcl
+    if diff[k_lcl] > 0.0:
+        if not interpolate:
+            return p_col[k_lcl], t_col[k_lcl], z_col[k_lcl]
+        d_low = diff_lcl
+        d_up = diff[k_lcl]
+        denom = d_up - d_low
+        frac = -d_low / denom if abs(denom) > 1e-12 else 0.0
+        z_lfc = z_lcl + frac * (z_col[k_lcl] - z_lcl)
+        if p_lcl > 0.0 and p_col[k_lcl] > 0.0:
+            p_lfc = np.exp(np.log(p_lcl) + frac * (np.log(p_col[k_lcl]) - np.log(p_lcl)))
+        else:
+            p_lfc = p_lcl + frac * (p_col[k_lcl] - p_lcl)
+        t_lfc = t_lcl + frac * (t_col[k_lcl] - t_lcl)
+        return p_lfc, t_lfc, z_lfc
+
+    # 6. Bottom-up search: find the FIRST crossing from <= 0 to > 0 as parcel rises above LCL.
+    # Searching bottom-up prevents picking spurious tropopause ripples or upper-level inversions (~14 km).
+    lfc_k = -1
+    for k in range(k_lcl, nz - 1):
+        if diff[k] <= 0.0 and diff[k + 1] > 0.0:
+            lfc_k = k
             break
 
-    if cin_idx == -1:
-        # No CIN below EL -> parcel is buoyant from surface
-        return p_col[0], t_col[0], z_col[0]
+    if lfc_k == -1:
+        return np.nan, np.nan, np.nan
 
-    # True LFC is between cin_idx and cin_idx + 1
-    k_lower = cin_idx
-    k_upper = cin_idx + 1
+    k_lower = lfc_k
+    k_upper = lfc_k + 1
 
     if not interpolate:
-        # Discrete grid level
+        # Return discrete grid level immediately where parcel becomes buoyant
         return p_col[k_upper], t_col[k_upper], z_col[k_upper]
 
-    # Linear interpolation at zero buoyancy crossing (diff == 0)
+    # 7. Linear/log-P interpolation at the zero-buoyancy crossing
     d_low = diff[k_lower]
     d_up = diff[k_upper]
     denom = d_up - d_low
@@ -983,7 +1031,7 @@ def _lfc(P: xr.DataArray,
         Name of the vertical (z/level) dimension.
     interpolate : bool, default=True
         If True, linearly interpolates LFC altitude, pressure, and temperature at zero buoyancy.
-        If False, uses the discrete grid level immediately above the highest CIN layer below EL.
+        If False, uses the discrete grid level immediately where the parcel becomes buoyant above LCL.
     T_parcel : xr.DataArray, optional
         Precomputed parcel temperature profile [K] from _parcel_profile.
         If None, computed automatically.
