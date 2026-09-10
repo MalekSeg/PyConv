@@ -655,6 +655,113 @@ def _parallel_cape_cin(P_flat, T_flat, Td_flat):
 
     return cape_out, cin_out
 
+@nb.njit(fastmath=True)
+def _single_column_lfc(p_col, t_col, td_col, z_col, t_parcel_col, interpolate):
+    """Computes LFC pressure [Pa], temperature [K], and altitude [m] for a single vertical column."""
+    nz = len(p_col)
+    if nz < 3:
+        return np.nan, np.nan, np.nan
+
+    if len(t_parcel_col) == 0:
+        t_parcel, _ = _single_column_parcel_profile(p_col, t_col, td_col)
+    else:
+        t_parcel = t_parcel_col
+
+    diff = t_parcel - t_col
+
+    # 1. Find Equilibrium Level (EL): highest level where parcel remains buoyant (diff > 0)
+    el_idx = -1
+    for k in range(nz - 1, -1, -1):
+        if diff[k] > 0.0:
+            el_idx = k
+            break
+
+    if el_idx == -1:
+        # No CAPE / no buoyant level exists
+        return np.nan, np.nan, np.nan
+
+    # 2. Find highest CIN layer strictly below EL
+    cin_idx = -1
+    for k in range(el_idx - 1, -1, -1):
+        if diff[k] < 0.0:
+            cin_idx = k
+            break
+
+    if cin_idx == -1:
+        # No CIN below EL -> parcel is buoyant from surface
+        return p_col[0], t_col[0], z_col[0]
+
+    # True LFC is between cin_idx and cin_idx + 1
+    k_lower = cin_idx
+    k_upper = cin_idx + 1
+
+    if not interpolate:
+        # Discrete grid level
+        return p_col[k_upper], t_col[k_upper], z_col[k_upper]
+
+    # Linear interpolation at zero buoyancy crossing (diff == 0)
+    d_low = diff[k_lower]
+    d_up = diff[k_upper]
+    denom = d_up - d_low
+    frac = -d_low / denom if abs(denom) > 1e-12 else 0.0
+
+    z_lfc = z_col[k_lower] + frac * (z_col[k_upper] - z_col[k_lower])
+    if p_col[k_lower] > 0.0 and p_col[k_upper] > 0.0:
+        p_lfc = np.exp(np.log(p_col[k_lower]) + frac * (np.log(p_col[k_upper]) - np.log(p_col[k_lower])))
+    else:
+        p_lfc = p_col[k_lower] + frac * (p_col[k_upper] - p_col[k_lower])
+    t_lfc = t_col[k_lower] + frac * (t_col[k_upper] - t_col[k_lower])
+
+    return p_lfc, t_lfc, z_lfc
+
+@nb.njit(parallel=True, fastmath=True)
+def _parallel_lfc(P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate):
+    """Parallel loop over all sounding columns using all available CPU cores."""
+    n_cols = P_flat.shape[0]
+    p_lfc_out = np.empty(n_cols)
+    t_lfc_out = np.empty(n_cols)
+    z_lfc_out = np.empty(n_cols)
+
+    has_tp = len(T_parcel_flat) > 0
+
+    for i in nb.prange(n_cols):
+        p_c = P_flat[i]
+        t_c = T_flat[i]
+        td_c = Td_flat[i]
+        z_c = z_flat[i]
+
+        valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c) & np.isfinite(z_c)
+        if not np.any(valid):
+            p_lfc_out[i] = np.nan
+            t_lfc_out[i] = np.nan
+            z_lfc_out[i] = np.nan
+            continue
+
+        p_v = p_c[valid]
+        t_v = t_c[valid]
+        td_v = td_c[valid]
+        z_v = z_c[valid]
+
+        if has_tp:
+            tp_v = T_parcel_flat[i][valid]
+        else:
+            tp_v = np.empty(0, dtype=np.float64)
+
+        if p_v[0] < p_v[-1]:
+            p_v = p_v[::-1]
+            t_v = t_v[::-1]
+            td_v = td_v[::-1]
+            z_v = z_v[::-1]
+            if has_tp:
+                tp_v = tp_v[::-1]
+
+        p_res, t_res, z_res = _single_column_lfc(p_v, t_v, td_v, z_v, tp_v, interpolate)
+        p_lfc_out[i] = p_res
+        t_lfc_out[i] = t_res
+        z_lfc_out[i] = z_res
+
+    return p_lfc_out, t_lfc_out, z_lfc_out
+
 
 def _parcel_profile(dim_z: str,
                     P: xr.DataArray,
@@ -758,6 +865,7 @@ def _lcl(P: xr.DataArray,
          Td: xr.DataArray,
          z: xr.DataArray,
          dim_z: str = "z",
+         interpolate: bool = True,
          verbose: bool = True):
     """
     Computes Lifting Condensation Level (LCL) Pressure [Pa], Temperature [K], and Altitude [m].
@@ -774,6 +882,11 @@ def _lcl(P: xr.DataArray,
         Vertical altitude profile [m].
     dim_z : str, default="z"
         Name of the vertical dimension.
+    interpolate : bool, default=True
+        If True, linearly interpolates LCL altitude between discrete pressure levels.
+        If False, uses the discrete grid level where P <= P_lcl.
+    verbose : bool, default=True
+        If True print details.
         
     Returns
     -------
@@ -820,8 +933,11 @@ def _lcl(P: xr.DataArray,
         z_upper = z.isel({dim_z: z_index})
         z_lower = z.isel({dim_z: z_index - 1})
         
-        # Linear interpolation of altitude where P == P_lcl
-        z_lcl = z_lower + (P_lcl - P_lower) * (z_upper - z_lower) / (P_upper - P_lower)
+        if interpolate:
+            # Linear interpolation of altitude where P == P_lcl
+            z_lcl = z_lower + (P_lcl - P_lower) * (z_upper - z_lower) / (P_upper - P_lower)
+        else:
+            z_lcl = z_upper
         
         # Where Td >= T, z_lcl is just the surface altitude (z=0)
         z_lcl = xr.where(Td0 >= T0, z.isel({dim_z: 0}), z_lcl)
@@ -836,6 +952,123 @@ def _lcl(P: xr.DataArray,
         return P_lcl.round(3), T_lcl.round(3), z_lcl.round(3)
     except Exception:
         print(f"_lcl failed\n{traceback.format_exc()}")
+        return
+
+
+def _lfc(P: xr.DataArray,
+         T: xr.DataArray,
+         Td: xr.DataArray,
+         z: xr.DataArray,
+         dim_z: str = "z",
+         interpolate: bool = True,
+         T_parcel: xr.DataArray = None,
+         verbose: bool = True):
+    """
+    Computes Level of Free Convection (LFC) Pressure [Pa], Temperature [K], and Altitude [m].
+    
+    Accelerated with multi-core parallel Numba compilation across 1D soundings,
+    2D maps, and 3D/4D datasets.
+    
+    Parameters
+    ----------
+    P : xr.DataArray
+        Pressure profile [Pa].
+    T : xr.DataArray
+        Temperature profile [K].
+    Td : xr.DataArray
+        Dewpoint Temperature profile [K].
+    z : xr.DataArray
+        Vertical altitude profile [m].
+    dim_z : str, default="z"
+        Name of the vertical (z/level) dimension.
+    interpolate : bool, default=True
+        If True, linearly interpolates LFC altitude, pressure, and temperature at zero buoyancy.
+        If False, uses the discrete grid level immediately above the highest CIN layer below EL.
+    T_parcel : xr.DataArray, optional
+        Precomputed parcel temperature profile [K] from _parcel_profile.
+        If None, computed automatically.
+    verbose : bool, default=True
+        If True print details.
+        
+    Returns
+    -------
+    P_LFC : xr.DataArray
+        Level of Free Convection Pressure [Pa].
+    T_LFC : xr.DataArray
+        Level of Free Convection Temperature [K].
+    z_LFC : xr.DataArray
+        Level of Free Convection Altitude [m].
+    """
+    try:
+        if verbose:
+            start_time = time.time()
+            print("LFC...", end="\r")
+
+        dims = list(T.dims)
+        if dim_z not in dims:
+            raise ValueError(f"'{dim_z}' dimension not found in T (dimensions: {dims})")
+
+        P_b = P.broadcast_like(T)
+        Td_b = Td.broadcast_like(T)
+        if not isinstance(z, xr.DataArray):
+            z_da = xr.DataArray(z, dims=[dim_z], coords={dim_z: T.coords[dim_z]} if dim_z in T.coords else None)
+        else:
+            z_da = z
+        z_b = z_da.broadcast_like(T)
+
+        other_dims = [d for d in dims if d != dim_z]
+        transposed_dims = other_dims + [dim_z]
+
+        T_trans = T.transpose(*transposed_dims).values
+        P_trans = P_b.transpose(*transposed_dims).values
+        Td_trans = Td_b.transpose(*transposed_dims).values
+        z_trans = z_b.transpose(*transposed_dims).values
+
+        target_shape = T_trans.shape[:-1]
+        nz = T_trans.shape[-1]
+        n_cols = int(np.prod(target_shape)) if len(target_shape) > 0 else 1
+
+        T_flat = np.ascontiguousarray(T_trans.reshape(n_cols, nz), dtype=np.float64)
+        P_flat = np.ascontiguousarray(P_trans.reshape(n_cols, nz), dtype=np.float64)
+        Td_flat = np.ascontiguousarray(Td_trans.reshape(n_cols, nz), dtype=np.float64)
+        z_flat = np.ascontiguousarray(z_trans.reshape(n_cols, nz), dtype=np.float64)
+
+        if T_parcel is not None:
+            T_parcel_b = T_parcel.broadcast_like(T)
+            T_parcel_trans = T_parcel_b.transpose(*transposed_dims).values
+            T_parcel_flat = np.ascontiguousarray(T_parcel_trans.reshape(n_cols, nz), dtype=np.float64)
+        else:
+            T_parcel_flat = np.empty((0, 0), dtype=np.float64)
+
+        p_lfc_flat, t_lfc_flat, z_lfc_flat = _parallel_lfc(
+            P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate
+        )
+
+        if len(target_shape) == 0:
+            P_LFC = xr.DataArray(p_lfc_flat[0])
+            T_LFC = xr.DataArray(t_lfc_flat[0])
+            z_LFC = xr.DataArray(z_lfc_flat[0])
+        else:
+            coords = {d: T.coords[d] for d in other_dims if d in T.coords}
+            P_LFC = xr.DataArray(p_lfc_flat.reshape(target_shape), coords=coords, dims=other_dims)
+            T_LFC = xr.DataArray(t_lfc_flat.reshape(target_shape), coords=coords, dims=other_dims)
+            z_LFC = xr.DataArray(z_lfc_flat.reshape(target_shape), coords=coords, dims=other_dims)
+
+        P_LFC.attrs = {"long_name": "Level of Free Convection Pressure", "units": "Pa"}
+        T_LFC.attrs = {"long_name": "Level of Free Convection Temperature", "units": "K"}
+        z_LFC.attrs = {"long_name": "Level of Free Convection Altitude", "units": "m"}
+
+        P_LFC = P_LFC.rename("P_LFC")
+        T_LFC = T_LFC.rename("T_LFC")
+        z_LFC = z_LFC.rename("z_LFC")
+
+        if verbose:
+            end_time = time.time()
+            print(f"LFC... Done\t({end_time - start_time:.2f}s)")
+
+        return P_LFC.round(3), T_LFC.round(3), z_LFC.round(3)
+    except Exception:
+        print(f"_lfc failed\n{traceback.format_exc()}")
         return
 
 
