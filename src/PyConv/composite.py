@@ -1042,7 +1042,7 @@ def _wlift(
             zwlift = None
 
     if zwlift is not None and not np.isnan(zwlift):
-        raw_i_zwlift = int(np.argmin(np.abs(z - zwlift).values)) + 1
+        raw_i_zwlift = int(np.argmin(np.abs(z - zwlift).values))
         if raw_i_zwlift >= len(dz):
             if verbose:
                 print(f"Warning (_wlift): i_zwlift ({raw_i_zwlift}) >= len(dz) ({len(dz)}), clamped to {len(dz) - 1}")
