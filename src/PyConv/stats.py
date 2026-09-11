@@ -1433,8 +1433,3 @@ def stats_pdf_ldg(
 
     return fig, ax, None
 
-
-_stats_pdf_categories = stats_pdf_ldg
-_stats_pdf_cdf = stats_pdf_ldg
-stats_pdf_cdf = stats_pdf_ldg
-

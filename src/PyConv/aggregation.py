@@ -281,7 +281,7 @@ def Lorg_alltimes(
             attrs = {"long_name": "Organization index (Tompkins et Semie 2017)", 
                      "units":""}
             )
-        Lorg = xr.DataArray(
+        Lorg_da = xr.DataArray(
             data = np.zeros((len(time)), dtype=float),
             dims = (dim_time),
             coords = {dim_time: time},
@@ -291,7 +291,7 @@ def Lorg_alltimes(
             )
         
         for t in range(len(time)):
-            (Lorg[{dim_time: t}],
+            (Lorg_da[{dim_time: t}],
             Iorg[{dim_time: t}]) = Lorg(dxy=dxy, mask=mask.isel({dim_time: t}).values,
                                          rmax=rmax, bins=bins,
                                          periodic_BCs=periodic_BCs,
@@ -311,7 +311,7 @@ def Lorg_alltimes(
                 print(f"Lorg... Done "+
                       f"\t({end_time - start_time:.2f}s)")
             
-        return Lorg, Iorg
+        return Lorg_da, Iorg
     except Exception:
         print(f"Lorg_alltimes failed:\n{traceback.format_exc()}")
         return None, None
@@ -447,7 +447,7 @@ def squallorg_alltimes(
             attrs = {"long_name": "Organization state", 
                      "units":""}
             )
-        squallorg = xr.DataArray(
+        squallorg_da = xr.DataArray(
             data = np.zeros((len(time)), dtype=float),
             dims = (dim_time),
             coords = {dim_time: time},
@@ -458,7 +458,7 @@ def squallorg_alltimes(
         
         for t in range(len(time)):
             (squallstate[{dim_time: t}],
-             squallorg[{dim_time: t}]) = squallorg(
+             squallorg_da[{dim_time: t}]) = squallorg(
                 var = var[{dim_time: t}],
                 Lorg = Lorg[{dim_time: t}],
                 thresh_org = thresh_org,
@@ -473,7 +473,7 @@ def squallorg_alltimes(
                 pbar.close()
             else:
                 end_time = timeit.time()
-        return squallstate, squallorg
+        return squallstate, squallorg_da
     except Exception:
         print(f"squallorg_alltimes failed:\n{traceback.format_exc()}")
         return None, None

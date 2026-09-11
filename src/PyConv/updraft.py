@@ -454,7 +454,7 @@ def Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.Data
         z_vals = rho.sel({dim_z: slice(zmin, zmax)})[dim_z].values
         
         # Initializing DataArray
-        Mb = xr.DataArray(
+        Mb_da = xr.DataArray(
             data=np.zeros((len(time), len(z_vals), len(y), len(x)), dtype=np.float32),
             dims=[dim_time, dim_z, dim_y, dim_x],
             coords={dim_time: time, dim_z: z_vals, dim_y: y, dim_x: x},
@@ -464,7 +464,7 @@ def Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.Data
         
         # Computing at each timestep
         for t in range(len(time)):
-            Mb[{dim_time: t}] = Mb(updraft = updraft.isel({dim_time: t}), 
+            Mb_da[{dim_time: t}] = Mb(updraft = updraft.isel({dim_time: t}), 
                                    rho = rho.sel({dim_z: slice(zmin, zmax)}).isel({dim_time: t}), 
                                    W = W.sel({dim_z: slice(zmin, zmax)}).isel({dim_time: t}))
             if verbose:
@@ -473,7 +473,7 @@ def Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.Data
         if verbose:
             pbar.close()
         
-        return Mb
+        return Mb_da
     except Exception:
         print("Mb_alltimes failed")
         traceback.print_exc()

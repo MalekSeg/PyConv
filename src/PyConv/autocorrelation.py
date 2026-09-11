@@ -564,7 +564,7 @@ def eccentricity_alltimes(dim_x: str,
             attrs = {"long_name": f"Contour of {image.name} image above threshold {threshold}", 
                      "units":""}
             )
-        eccentricity = xr.DataArray(
+        eccentricity_da = xr.DataArray(
             data = np.zeros((len(time)), dtype=float),
             dims = (dim_time),
             coords = {dim_time: time},
@@ -574,7 +574,7 @@ def eccentricity_alltimes(dim_x: str,
             )
         
         for t in range(len(time)):
-            (eccentricity[{dim_time: t}],
+            (eccentricity_da[{dim_time: t}],
              eccentricity_contour[{dim_time: t}]) = eccentricity(
                 image = image.isel({dim_time: t}).values,
                 threshold = threshold,
@@ -591,7 +591,7 @@ def eccentricity_alltimes(dim_x: str,
                 print("Eccentricity... Done "+
                     f"\t({end_time - start_time:.2f}s)")
         
-        return eccentricity, eccentricity_contour
+        return eccentricity_da, eccentricity_contour
     except Exception:
         print(f"eccentricity_alltimes failed\n{traceback.format_exc()}")
         return

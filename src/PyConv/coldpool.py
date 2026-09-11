@@ -532,7 +532,7 @@ def hmix_alltimes(
                 start_time = timeit.time()
                 print(f"hmix (interpolate {interpolate})...", end="\r")
         
-        hmix = xr.DataArray(
+        hmix_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=float),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -545,7 +545,7 @@ def hmix_alltimes(
         )
         
         for t in range(len(time)):
-            hmix[{dim_time: t}] = hmix(
+            hmix_da[{dim_time: t}] = hmix(
                 dim_z = dim_z,
                 theta_v = theta_v.isel({dim_time: t}),
                 theta_v_tilde = theta_v_tilde.isel({dim_time: t}),
@@ -565,7 +565,7 @@ def hmix_alltimes(
                 print(f"hmix (interpolate {interpolate})... Done "+
                     f"\t({end_time - start_time:.2f}s)")
             
-        return hmix
+        return hmix_da
     except Exception:
         print(f"hmix_alltimes failed\n{traceback.format_exc()}")
         return
@@ -1353,7 +1353,7 @@ def theta_v_mix_alltimes(
                 start_time = timeit.time()
                 print(f"theta_v_mix (interpolate {interpolate})...", end="\r")
         
-        theta_v_mix = xr.DataArray(
+        theta_v_mix_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=float),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -1367,7 +1367,7 @@ def theta_v_mix_alltimes(
         )
         
         for t in range(len(time)):
-            theta_v_mix[{dim_time: t}] = theta_v_mix(
+            theta_v_mix_da[{dim_time: t}] = theta_v_mix(
                 dim_z=dim_z,
                 hmix=hmix.isel({dim_time: t}),
                 theta_v_tilde=theta_v_tilde.isel({dim_time: t}),
@@ -1385,9 +1385,9 @@ def theta_v_mix_alltimes(
                     print(f"theta_v_mix (interpolate {interpolate})... Done"+
                         f"\t({end_time - start_time:.2f}s)")
         
-        return theta_v_mix
+        return theta_v_mix_da
     except Exception:
-        print(f"theta_v_mix failed\n{traceback.format_exc()}")
+        print(f"theta_v_mix_alltimes failed\n{traceback.format_exc()}")
         return
 
 
@@ -1626,7 +1626,7 @@ def hadv_thtv_mix_alltimes(
                 start_time = timeit.time()
                 print("Horizontal advection of theta_v_mix...", end="\r")
 
-        hadv_thtv_mix = xr.DataArray(
+        hadv_thtv_mix_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=float),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -1635,7 +1635,7 @@ def hadv_thtv_mix_alltimes(
                     "units": "K/s"}
         )
         for t in range(len(time)):
-            hadv_thtv_mix[{dim_time: t}] = hadv_thtv_mix(
+            hadv_thtv_mix_da[{dim_time: t}] = hadv_thtv_mix(
                 dim_x = dim_x,
                 dim_y = dim_y,
                 Umix = Umix.isel({dim_time: t}),
@@ -1656,9 +1656,9 @@ def hadv_thtv_mix_alltimes(
                 print("Horizontal advection of theta_v_mix... Done "+
                     f"\t({end_time - start_time:.2f}s)")
                 
-        return hadv_thtv_mix
+        return hadv_thtv_mix_da
     except Exception:
-        print(f"_h_adv_theta_v_mix failed\n{traceback.format_exc()}")
+        print(f"hadv_thtv_mix_alltimes failed\n{traceback.format_exc()}")
         return
 
 
@@ -1879,7 +1879,7 @@ def divUV_mix_alltimes(
             attrs = {"long_name": "Horizontal wind divergence",
                     "units":"/s"}
         )
-        divUV_mix = xr.DataArray(
+        divUV_mix_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=float),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -1894,7 +1894,7 @@ def divUV_mix_alltimes(
         
         for t in range(len(time)):
             (divUV[{dim_time: t}],
-             divUV_mix[{dim_time: t}]) = divUV_mix(
+             divUV_mix_da[{dim_time: t}]) = divUV_mix(
                 dim_x = dim_x,
                 dim_y = dim_y,
                 dim_z = dim_z,
@@ -1916,7 +1916,7 @@ def divUV_mix_alltimes(
                     print(f"divUV_mix (interpolate {interpolate})... Done"+
                         f"\t({end_time - start_time:.2f}s)")
         
-        return divUV, divUV_mix
+        return divUV, divUV_mix_da
     except Exception:
         print(f"divUV_mix_alltimes failed\n{traceback.format_exc()}")
         return
@@ -2242,7 +2242,7 @@ def GUST_alltimes(
                 print("GUST...", end="\r")
         
         # Initializing DataArrays
-        GUST = xr.DataArray(
+        GUST_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=int),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -2303,7 +2303,7 @@ def GUST_alltimes(
         )
         
         for t in range(len(time)):
-            (GUST[{dim_time: t}],
+            (GUST_da[{dim_time: t}],
             nGUST[{dim_time: t}],
             dGUST[{dim_time: t}],
             sGUSTtot[{dim_time: t}],
@@ -2331,7 +2331,7 @@ def GUST_alltimes(
                 print("GUST... Done "+
                     f"\t({end_time - start_time:.2f}s)")
         
-        return GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd
+        return GUST_da, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd
     except Exception:
         print(f"GUST_alltimes failed\n{traceback.format_exc()}")
         return
@@ -2479,7 +2479,7 @@ def ENV_alltimes(
                 start_time = timeit.time()
                 print("ENV...", end="\r")
         
-        ENV = xr.DataArray(
+        ENV_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=int),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -2488,7 +2488,7 @@ def ENV_alltimes(
             )
         
         for t in range(len(time)):
-            ENV[{dim_time: t}] = ENV(
+            ENV_da[{dim_time: t}] = ENV(
                 dim_x = dim_x,
                 dim_y = dim_y,
                 GUST = GUST.isel({dim_time: t}),
@@ -2507,7 +2507,7 @@ def ENV_alltimes(
                 print("ENV... Done "+
                     f"\t({end_time - start_time:.2f}s)")
         
-        return ENV
+        return ENV_da
     except Exception:
         print(f"ENV_alltimes failed\n{traceback.format_exc()}")
         return
@@ -2816,7 +2816,7 @@ def COLD_alltimes(
                 print("COLD...", end="\r")
                 
         # Initializing DataArrays
-        COLD = xr.DataArray(
+        COLD_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=int),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -2864,7 +2864,7 @@ def COLD_alltimes(
         )
         for t in range(len(time)):
             # Get Density current mask & number on current timetep
-            (COLD[{dim_time: t}], 
+            (COLD_da[{dim_time: t}], 
             nCOLD[{dim_time: t}],
             dCOLD[{dim_time: t}],
             sCOLDtot[{dim_time: t}],
@@ -2893,7 +2893,7 @@ def COLD_alltimes(
                 print("COLD... Done "+
                     f"\t({end_time - start_time:.2f}s)")
         
-        return COLD, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd
+        return COLD_da, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd
     except Exception:
         print(f"COLD_alltimes failed\n{traceback.format_exc()}")
         return 0, 0, 0, 0, 0, 0
@@ -3194,7 +3194,7 @@ def hcp_alltimes(
                 start_time = timeit.time()
                 print("hcp...", end="\r")
 
-        hcp = xr.DataArray(
+        hcp_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=float),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -3203,7 +3203,7 @@ def hcp_alltimes(
                      "units":"m"})
         
         for t in range(len(time)):
-            hcp[{dim_time: t}] = hcp(
+            hcp_da[{dim_time: t}] = hcp(
                 dim_x = dim_x,
                 dim_y = dim_y,
                 dim_z = dim_z,
@@ -3227,7 +3227,7 @@ def hcp_alltimes(
                 print("hcp... Done "+
                     f"\t({end_time - start_time:.2f}s)")
         
-        return hcp
+        return hcp_da
     except Exception:
         print(f"hcp_alltimes failed\n{traceback.format_exc()}")
         return
@@ -3533,7 +3533,7 @@ def DENS_alltimes(
                 start_time = timeit.time()
                 print("DENS...", end="\r")
 
-        DENS = xr.DataArray(
+        DENS_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=int),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -3586,7 +3586,7 @@ def DENS_alltimes(
         dstrat = dstrat.rename("dstrat")
 
         for t in range(len(time)):
-            (DENS[{dim_time: t}],
+            (DENS_da[{dim_time: t}],
              nDENS[{dim_time: t}],
              dDENS[{dim_time: t}],
              sDENStot[{dim_time: t}],
@@ -3614,7 +3614,7 @@ def DENS_alltimes(
                 print("DENS... Done "+
                     f"\t({end_time - start_time:.2f}s)")
         
-        return dstrat, DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd
+        return dstrat, DENS_da, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd
     except Exception:
         print(f"DENS_alltimes failed\n{traceback.format_exc()}")
         return 0, 0, 0, 0, 0, 0, 0
@@ -3752,7 +3752,7 @@ def OUT_alltimes(
                 start_time = timeit.time()
                 print("OUT...", end="\r")
 
-        OUT = xr.DataArray(
+        OUT_da = xr.DataArray(
             data = np.zeros((len(time), len(y), len(x)), dtype=bool),
             dims = (dim_time, dim_y, dim_x),
             coords = {dim_time: time, dim_y: y, dim_x: x},
@@ -3761,7 +3761,7 @@ def OUT_alltimes(
             )
         
         for t in range(len(time)):
-            OUT[{dim_time: t}] = OUT(
+            OUT_da[{dim_time: t}] = OUT(
                 dim_x = dim_x,
                 dim_y = dim_y,
                 GUST = GUST.isel({dim_time: t}),
@@ -3779,7 +3779,7 @@ def OUT_alltimes(
                 print("OUT... Done "+
                     f"\t({end_time - start_time:.2f}s)")
     
-        return OUT
+        return OUT_da
     except Exception:
         print(f"OUT_alltimes failed\n{traceback.format_exc()}")
         return
@@ -4619,7 +4619,7 @@ def WAPE_alltimes(
                 start_time = timeit.time()
                 print(f"WAPE (interpolate {interpolate})...", end="\r")
         
-        WAPE = xr.DataArray(
+        WAPE_da = xr.DataArray(
             data = np.zeros((len(time)), dtype=float),
             dims = (dim_time),
             coords = {dim_time: time},
@@ -4631,7 +4631,7 @@ def WAPE_alltimes(
             }
         )
         for t in range(len(time)):
-            WAPE[{dim_time: t}] = WAPE(
+            WAPE_da[{dim_time: t}] = WAPE(
                 dim_x = dim_x,
                 dim_y = dim_y,
                 dim_z = dim_z,
@@ -4653,7 +4653,7 @@ def WAPE_alltimes(
                 print(f"WAPE (interpolate {interpolate})... Done "+
                     f"\t({end_time - start_time:.2f}s)")
                 
-        return WAPE
+        return WAPE_da
     except Exception:
         print(f"WAPE_alltimes failed\n{traceback.format_exc()}")
         return None
@@ -4746,7 +4746,7 @@ def Cstar_alltimes(
                 start_time = timeit.time()
                 print(f"Cstar...", end="\r")
         
-        Cstar = xr.DataArray(
+        Cstar_da = xr.DataArray(
             data = np.zeros(len(time), dtype=float),
             dims = (dim_time),
             coords = {dim_time: time},
@@ -4757,7 +4757,7 @@ def Cstar_alltimes(
                 }
         )
         for t in range(len(time)):
-            Cstar[{dim_time: t}] = Cstar(
+            Cstar_da[{dim_time: t}] = Cstar(
                 WAPE = WAPE.isel({dim_time: t}),
                 kstar = kstar,
                 verbose = False
@@ -4773,7 +4773,7 @@ def Cstar_alltimes(
                 print(f"Cstar... Done "+
                     f"\t({end_time - start_time:.2f}s)")
                 
-        return Cstar
+        return Cstar_da
     except Exception:
         print(f"Cstar_alltimes failed\n{traceback.format_exc()}")
         return
@@ -4923,7 +4923,7 @@ def CDENS_alltimes(
                 start_time = timeit.time()
                 print(f"CDENS...", end="\r")
         
-        CDENS = xr.DataArray(
+        CDENS_da = xr.DataArray(
             data = np.zeros(len(time), dtype=float),
             dims = (dim_time),
             coords = {dim_time: time},
@@ -4934,7 +4934,7 @@ def CDENS_alltimes(
                 }
         )
         for t in range(len(time)):
-            CDENS[{dim_time: t}] = CDENS(
+            CDENS_da[{dim_time: t}] = CDENS(
                 U = U.isel({dim_time: t}),
                 V = V.isel({dim_time: t}),
                 DENS = DENS.isel({dim_time: t}),
@@ -4952,7 +4952,7 @@ def CDENS_alltimes(
                 print(f"CDENS... Done "+
                     f"\t({end_time - start_time:.2f}s)")
 
-        return CDENS.round(3)
+        return CDENS_da.round(3)
     except Exception:
         print(f"CDENS_alltimes failed\n{traceback.format_exc()}")
         return None
@@ -5686,17 +5686,17 @@ def launch_algorithm(
         theta = theta,
         verbose = verbose
         )
-    theta_v_tilde = theta_v_tilde(
+    theta_v_tilde_val = theta_v_tilde(
         dim_z = dim_z,
         rho = rho,
         theta_v = theta_v,
         zmax = zmax_hmix,
         verbose = verbose
         )
-    hmix = hmix(
+    hmix_val = hmix(
         dim_z = dim_z,
         theta_v = theta_v,
-        theta_v_tilde = theta_v_tilde,
+        theta_v_tilde = theta_v_tilde_val,
         threshold_hmix = threshold_hmix,
         zmax = zmax_hmix, 
         interpolate = interpolate,
@@ -5707,22 +5707,22 @@ def launch_algorithm(
         U = U_anomaly if U_anomaly is not None else U,
         V = V, 
         rho = rho, 
-        hmix = hmix, 
+        hmix = hmix_val, 
         interpolate = interpolate,
         verbose = verbose
         )
     U_at_hmix, V_at_hmix = UV_at_hmix(
         dim_z = dim_z,
-        hmix = hmix,
+        hmix = hmix_val,
         U = U_anomaly if U_anomaly is not None else U,
         V = V,
         interpolate = interpolate,
         verbose = verbose
     )
-    theta_v_mix = theta_v_mix(
+    theta_v_mix_val = theta_v_mix(
         dim_z = dim_z,
-        hmix = hmix,
-        theta_v_tilde = theta_v_tilde, 
+        hmix = hmix_val,
+        theta_v_tilde = theta_v_tilde_val, 
         interpolate = interpolate,
         verbose = verbose
     )
@@ -5731,28 +5731,28 @@ def launch_algorithm(
         dim_y = dim_y,
         Umix = Umix,
         Vmix = Vmix,
-        theta_v_mix = theta_v_mix,
+        theta_v_mix = theta_v_mix_val,
         periodic = periodic, 
         test = False,
         verbose = verbose
     )
-    divUV, divUV_mix = divUV_mix(
+    divUV, divUV_mix_val = divUV_mix(
         dim_x = dim_x,
         dim_y = dim_y,
         dim_z = dim_z,
         U = U,
         V = V,
         rho = rho,
-        hmix = hmix,
+        hmix = hmix_val,
         interpolate = interpolate,
         verbose = verbose,
     )
-    (GUST, nGUST, dGUST,sGUSTtot, sGUSTavg, sGUSTstd) = GUST(
+    (GUST_val, nGUST, dGUST,sGUSTtot, sGUSTavg, sGUSTstd) = GUST(
         dim_x = dim_x,
         dim_y = dim_y,
         hadv_thtv_mix = h_adv,
         hadv_thtv_mix_threshold = hadv_thtv_mix_threshold,
-        divUV_mix = divUV_mix if gust_by_convergence else None,
+        divUV_mix = divUV_mix_val if gust_by_convergence else None,
         divUV_mix_threshold = divUV_mix_threshold if gust_by_convergence else None,
         merge = merge,
         periodic = periodic,
@@ -5760,70 +5760,70 @@ def launch_algorithm(
         verbose = verbose,
         plot = plot,
     )
-    ENV = ENV(
+    ENV_val = ENV(
         dim_x = dim_x,
         dim_y = dim_y,
-        GUST = GUST,
-        theta_v_mix = theta_v_mix,
+        GUST = GUST_val,
+        theta_v_mix = theta_v_mix_val,
         gust_percentile = gust_percentile, 
         verbose = verbose
     )
-    (COLD, nCOLD, dCOLD, sCOLDtot,sCOLDavg, sCOLDstd) = COLD(
+    (COLD_val, nCOLD, dCOLD, sCOLDtot,sCOLDavg, sCOLDstd) = COLD(
         dim_x = dim_x,
         dim_y = dim_y,
         method_advanced = method_advanced,
-        hmix = hmix,
+        hmix = hmix_val,
         hmix_threshold = cp_hmix_threshold,
-        GUST = GUST,
-        theta_v_mix = theta_v_mix,
+        GUST = GUST_val,
+        theta_v_mix = theta_v_mix_val,
         gust_percentile = gust_percentile,
         periodic = periodic,
         edge = edge,
         verbose = verbose,
     )
-    hcp = hcp(
+    hcp_val = hcp(
         dim_x = dim_x,
         dim_y = dim_y,
         dim_z = dim_z,
-        hmix = hmix,
+        hmix = hmix_val,
         theta_v = theta_v,
-        theta_v_mix = theta_v_mix, 
-        ENV = ENV,
-        COLD = COLD,
+        theta_v_mix = theta_v_mix_val, 
+        ENV = ENV_val,
+        COLD = COLD_val,
         zmax = zmax_hcp,
         interpolate = interpolate,
         verbose = verbose
     )
-    (DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd) = DENS(
+    (DENS_val, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd) = DENS(
         dim_x = dim_x,
         dim_y = dim_y,
-        GUST = GUST,
-        COLD = COLD,
-        hmix = hmix,
-        hcp = hcp, 
+        GUST = GUST_val,
+        COLD = COLD_val,
+        hmix = hmix_val,
+        hcp = hcp_val, 
         filter_hcp = filter_hcp,
         periodic = periodic,
         edge = edge,
         verbose = verbose,
     )
-    OUT = OUT(
+    OUT_val = OUT(
         dim_x = dim_x,
         dim_y = dim_y,
-        GUST = GUST,
-        theta_v_mix = theta_v_mix,
+        GUST = GUST_val,
+        theta_v_mix = theta_v_mix_val,
         verbose = verbose
     )
 
-    dstrat = (hcp - hmix)
+    dstrat = (hcp_val - hmix_val)
     dstrat.attrs = {"long_name": "Stratified layer depth", "units" : "m"}
     dstrat = dstrat.rename("dstrat")
     
     dataset = xr.merge([
-        rho, theta, theta_v, theta_v_tilde, hmix, Umix, Vmix, 
-        U_at_hmix, V_at_hmix, theta_v_mix, h_adv, divUV, divUV_mix,
-        GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
-        ENV, COLD, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd,
-        hcp, dstrat, OUT,DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd
+        rho, theta, theta_v, theta_v_tilde_val, hmix_val, Umix, Vmix, 
+        U_at_hmix, V_at_hmix, theta_v_mix_val, h_adv, divUV, divUV_mix_val,
+        GUST_val, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
+        ENV_val, COLD_val, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd,
+        hcp_val, dstrat, OUT_val, DENS_val, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd
         ], join="outer")
     
     end_time = timeit.time()
@@ -6003,7 +6003,7 @@ def launch_algorithm_alltimes(
         theta = theta,
         verbose = verbose
     )
-    theta_v_tilde = theta_v_tilde(
+    theta_v_tilde_val = theta_v_tilde(
         dim_z = dim_z,
         rho = rho,
         theta_v = theta_v, 
@@ -6016,7 +6016,7 @@ def launch_algorithm_alltimes(
         dim_z = dim_z, 
         dim_time = dim_time, 
         theta_v = theta_v, 
-        theta_v_tilde = theta_v_tilde, 
+        theta_v_tilde = theta_v_tilde_val, 
         threshold_hmix=threshold_hmix, 
         zmax = zmax_hmix, 
         interpolate = interpolate, 
@@ -6054,7 +6054,7 @@ def launch_algorithm_alltimes(
         dim_z = dim_z,
         dim_time = dim_time,
         hmix = hmix,
-        theta_v_tilde = theta_v_tilde, 
+        theta_v_tilde = theta_v_tilde_val, 
         interpolate = interpolate,
         verbose = verbose,
         progress_bar = progress_bar
@@ -6161,7 +6161,7 @@ def launch_algorithm_alltimes(
         verbose = verbose,
         progress_bar = progress_bar
     )
-    dataset = xr.merge([rho, theta, theta_v, theta_v_tilde, hmix, Umix, 
+    dataset = xr.merge([rho, theta, theta_v, theta_v_tilde_val, hmix, Umix, 
                         Vmix, U_at_hmix, V_at_hmix, theta_v_mix, h_adv,
                         divUV, divUV_mix, 
                         GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
@@ -6260,7 +6260,7 @@ def fields(
         Dataset containing all variables.
     """
     start_time = timeit.time()
-    WAPE = WAPE(
+    WAPE_val = WAPE(
         dim_x = dim_x,
         dim_y = dim_y,
         dim_z = dim_z,
@@ -6271,12 +6271,12 @@ def fields(
         interpolate = interpolate,
         verbose = verbose
     )
-    Cstar = Cstar(
-        WAPE = WAPE,
+    Cstar_val = Cstar(
+        WAPE = WAPE_val,
         kstar = kstar,
         verbose = verbose
     )
-    CDENS = CDENS( 
+    CDENS_val = CDENS( 
         U = U.isel({dim_z: 0}),
         V = V.isel({dim_z: 0}),
         DENS = DENS,
@@ -6335,7 +6335,7 @@ def fields(
         verbose = verbose,
     )
     dataset = xr.merge([
-        WAPE, Cstar, CDENS, Uscl, Vscl, 
+        WAPE_val, Cstar_val, CDENS_val, Uscl, Vscl, 
         Usteer, Vsteer,
         WGUSTmean, WGUSTmax, dgust,
         vortx, vorty, vortz
@@ -6531,12 +6531,3 @@ def fields_alltimes(
         ], join="outer")
     
     return dataset
-
-
-# Aliases
-fields = fields
-fields_alltimes = fields_alltimes
-fields_alltime = fields_alltimes
-vorticity = vorticity
-vorticity_alltimes = vorticity_alltimes
-vorticity_alltime = vorticity_alltimes
