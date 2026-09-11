@@ -1202,7 +1202,7 @@ def extract_category_data(
     return category_data, categories
 
 
-def stats_pdf_ldg(
+def stats_pdf(
         csvdata: dict,
         var: str,
         legend_config: dict | None = None,
