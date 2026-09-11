@@ -43,7 +43,7 @@ def compute_cell_area(x, y, edge):
     return cell_area
 
 
-def _updraft(
+def updraft(
         mask_updraft: np.ndarray,
         x: np.ndarray | None=None,
         y: np.ndarray | None=None,
@@ -103,9 +103,9 @@ def _updraft(
         
         # Merge adjacent objects
         if merge:
-            UP = util._merge_labels(updraft_labeled)
+            UP = util.merge_labels(updraft_labeled)
             if periodic:
-                UP = util._merge_labels_periodic(UP)
+                UP = util.merge_labels_periodic(UP)
         else:
             UP = updraft_labeled
         
@@ -137,11 +137,11 @@ def _updraft(
 
         return UP, nUP, dUP, sUPtot, sUPavg, sUPstd
     except Exception:
-        print(f"_updraft failed\n{traceback.format_exc()}")
+        print(f"updraft failed\n{traceback.format_exc()}")
         return 0, 0, 0, 0, 0, 0
 
 
-def _updraft_alltimes(
+def updraft_alltimes(
         dim_x: str,
         dim_y: str,
         dim_z: str,
@@ -342,7 +342,7 @@ def _updraft_alltimes(
              dUP[{dim_time: t}],
              sUPtot[{dim_time: t}],
              sUPavg[{dim_time: t}],
-             sUPstd[{dim_time: t}])= _updraft(
+             sUPstd[{dim_time: t}])= updraft(
                  mask_updraft = mask_updraft.isel({dim_time: t}).values,
                  x = x.values,
                  y = y.values,
@@ -363,11 +363,11 @@ def _updraft_alltimes(
 
         return UP, nUP, dUP, sUPtot, sUPavg, sUPstd
     except Exception:
-        print(f"_updraft_alltimes failed\n{traceback.format_exc()}")
+        print(f"updraft_alltimes failed\n{traceback.format_exc()}")
         return
 
 
-def _Mb(updraft: xr.DataArray, rho: xr.DataArray, W: xr.DataArray):
+def Mb(updraft: xr.DataArray, rho: xr.DataArray, W: xr.DataArray):
     """
     Computes convective mass flux i.e. Mb(z,y,x) = rho * W * S
     with 'rho' and 'W' horizontally averaged in each deep convective column of surface 'S'
@@ -417,12 +417,12 @@ def _Mb(updraft: xr.DataArray, rho: xr.DataArray, W: xr.DataArray):
         
         return Mb
     except Exception:
-        print("_Mb failed")
+        print("Mb failed")
         traceback.print_exc()
         return Mb
 
 
-def _Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.DataArray,
+def Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.DataArray,
                  W: xr.DataArray, rho: xr.DataArray, updraft: xr.DataArray, verbose=True):
     """
     Uses 'compute_Mb' method for all timesteps.
@@ -464,7 +464,7 @@ def _Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.Dat
         
         # Computing at each timestep
         for t in range(len(time)):
-            Mb[{dim_time: t}] = _Mb(updraft = updraft.isel({dim_time: t}), 
+            Mb[{dim_time: t}] = Mb(updraft = updraft.isel({dim_time: t}), 
                                    rho = rho.sel({dim_z: slice(zmin, zmax)}).isel({dim_time: t}), 
                                    W = W.sel({dim_z: slice(zmin, zmax)}).isel({dim_time: t}))
             if verbose:
@@ -475,6 +475,6 @@ def _Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.Dat
         
         return Mb
     except Exception:
-        print("_Mb_alltimes failed")
+        print("Mb_alltimes failed")
         traceback.print_exc()
         return

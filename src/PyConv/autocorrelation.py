@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 # =============================================================================
 
 @nb.njit
-def _numba_multi_angle_conv_nb(autocorr_2d, gaussians_3d):
+def numba_multi_angle_conv_nb(autocorr_2d, gaussians_3d):
     """
     Fast convolution of a 2D autocorrelation (ny, nx) with a 3D stack of rotated Gaussians (n_angles, ny, nx).
     Returns 1D array of convolution values for each angle.
@@ -36,7 +36,7 @@ def _numba_multi_angle_conv_nb(autocorr_2d, gaussians_3d):
 
 
 @nb.njit
-def _numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
+def numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
     """
     Fast convolution of a 3D autocorrelation (nt, ny, nx) with a 3D stack of rotated Gaussians (n_angles, ny, nx).
     Returns 2D array of shape (nt, n_angles).
@@ -57,7 +57,7 @@ def _numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
     return conv_out
 
 
-def _compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
+def compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
     """
     Computes 2D normalized autocorrelation via Fast Fourier Transform (Wiener-Khinchin theorem).
     """
@@ -80,7 +80,7 @@ def _compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
     return autocorr / max_val
 
 
-def _compute_fast_autocorr_3d(image_3d: np.ndarray) -> np.ndarray:
+def compute_fast_autocorr_3d(image_3d: np.ndarray) -> np.ndarray:
     """
     Computes batched 3D normalized autocorrelation across all timesteps via vectorized FFT.
     """
@@ -109,7 +109,7 @@ theta_range_rad = np.linspace(0, np.pi, 100)    # Angle values for gaussian filt
 theta_range_degree = theta_range_rad * 180 / np.pi
 max_amplitude = 1 / (np.sqrt((2*np.pi)**2 * np.linalg.det(sigma)))
 
-def _normalized_autocorrelation(
+def normalized_autocorrelation(
         image: np.array,
         verbose: bool = True
 ):
@@ -166,7 +166,7 @@ def _normalized_autocorrelation(
     #             
     #     return autocorrelation
     # except Exception:
-    #     print(f"_normalized_autocorrelation failed\n{traceback.format_exc()}")
+    #     print(f"normalized_autocorrelation failed\n{traceback.format_exc()}")
     #     return
     # =========================================================================
 
@@ -180,7 +180,7 @@ def _normalized_autocorrelation(
 
         # Fast 2D FFT-based Autocorrelation
         img_np = image.values if hasattr(image, "values") else np.asarray(image)
-        autocorrelation = _compute_fast_autocorr_2d(img_np)
+        autocorrelation = compute_fast_autocorr_2d(img_np)
         
         if verbose:
             end_time = timeit.time()
@@ -189,18 +189,18 @@ def _normalized_autocorrelation(
                 
         return autocorrelation
     except Exception:
-        print(f"_normalized_autocorrelation failed\n{traceback.format_exc()}")
+        print(f"normalized_autocorrelation failed\n{traceback.format_exc()}")
         return
 
 
-def _normalized_autocorrelation_alltimes(image: xr.DataArray,
+def normalized_autocorrelation_alltimes(image: xr.DataArray,
                                          dim_x: str,
                                          dim_y: str,
                                          dim_time: str,
                                          verbose = True,
                                          progress_bar = True):
     """
-    Apply _normalized_autocorrelation for all timestep 
+    Apply normalized_autocorrelation for all timestep 
     of 'image' xr.DataArray.
     Accelerated via vectorized multi-threaded 3D Fast Fourier Transform.
 
@@ -255,7 +255,7 @@ def _normalized_autocorrelation_alltimes(image: xr.DataArray,
     #         )
     #     
     #     for t in range(len(time)):
-    #         autocorr[{dim_time: t}] = _normalized_autocorrelation(
+    #         autocorr[{dim_time: t}] = normalized_autocorrelation(
     #             image = image.isel({dim_time: t}),
     #             verbose = False
     #             )
@@ -272,7 +272,7 @@ def _normalized_autocorrelation_alltimes(image: xr.DataArray,
     #     
     #     return autocorr
     # except Exception:
-    #     print(f"_normalized_autocorrelation_alltimes failed\n{traceback.format_exc()}")
+    #     print(f"normalized_autocorrelation_alltimes failed\n{traceback.format_exc()}")
     #     return
     # =========================================================================
 
@@ -292,7 +292,7 @@ def _normalized_autocorrelation_alltimes(image: xr.DataArray,
         data_3d = image.transpose(dim_time, dim_y, dim_x).values.astype(np.float64)
 
         # Batch 3D FFT autocorrelation across all timesteps simultaneously
-        autocorr_data = _compute_fast_autocorr_3d(data_3d)
+        autocorr_data = compute_fast_autocorr_3d(data_3d)
 
         if verbose and progress_bar:
             pbar.update(len(time))
@@ -313,7 +313,7 @@ def _normalized_autocorrelation_alltimes(image: xr.DataArray,
 
         return autocorr
     except Exception:
-        print(f"_normalized_autocorrelation_alltimes failed\n{traceback.format_exc()}")
+        print(f"normalized_autocorrelation_alltimes failed\n{traceback.format_exc()}")
         return
 
 
@@ -455,7 +455,7 @@ def OLD_aggregation_alltimes(dim_x: str,
         return
 
 
-def _eccentricity(
+def eccentricity(
         image: np.ndarray,
         # percentile: float,
         threshold: float,
@@ -499,11 +499,11 @@ def _eccentricity(
             
         return np.round(eccentricity, 3), image
     except Exception:
-        print(f"_eccentricity failed\n{traceback.format_exc()}")
+        print(f"eccentricity failed\n{traceback.format_exc()}")
         return
 
 
-def _eccentricity_alltimes(dim_x: str,
+def eccentricity_alltimes(dim_x: str,
                            dim_y: str,
                            dim_time: str,
                            image: xr.DataArray,
@@ -575,7 +575,7 @@ def _eccentricity_alltimes(dim_x: str,
         
         for t in range(len(time)):
             (eccentricity[{dim_time: t}],
-             eccentricity_contour[{dim_time: t}]) = _eccentricity(
+             eccentricity_contour[{dim_time: t}]) = eccentricity(
                 image = image.isel({dim_time: t}).values,
                 threshold = threshold,
                 verbose = False,
@@ -593,11 +593,11 @@ def _eccentricity_alltimes(dim_x: str,
         
         return eccentricity, eccentricity_contour
     except Exception:
-        print(f"_eccentricity_alltimes failed\n{traceback.format_exc()}")
+        print(f"eccentricity_alltimes failed\n{traceback.format_exc()}")
         return
     
 
-def _multivariate_gaussian(pos: np.ndarray, 
+def multivariate_gaussian(pos: np.ndarray, 
                           mu: np.ndarray, 
                           sigma: np.ndarray):
     """
@@ -645,12 +645,12 @@ def _multivariate_gaussian(pos: np.ndarray,
         
         return np.exp(fac / (-2)) / normalization_ratio
     except Exception:
-        print("_multivariate_gaussian failed")
+        print("multivariate_gaussian failed")
         traceback.print_exc()
         return
     
 
-def _rotate_sigma(sigma: np.ndarray,
+def rotate_sigma(sigma: np.ndarray,
                  theta: float,
                  direction = 'trigonometric',
                  origin = 'lower'):
@@ -709,12 +709,12 @@ def _rotate_sigma(sigma: np.ndarray,
         
         return rotated_sigma
     except Exception:
-        print("_rotate_sigma failed")
+        print("rotate_sigma failed")
         traceback.print_exc()
         return
 
 
-def _convolution_with_gaussian(
+def convolution_with_gaussian(
         autocorrelation: np.ndarray,
         theta: float,
         mu: np.ndarray, 
@@ -806,9 +806,9 @@ def _convolution_with_gaussian(
         # rotations and an offset of '-\pi/2' so that the reference angle '0' 
         # now defines a vertical gaussian pointing upwards.
         
-        rot_sig = _rotate_sigma(sigma=sigma, theta=theta, 
+        rot_sig = rotate_sigma(sigma=sigma, theta=theta, 
                                 direction=direction, origin=origin)
-        gaussian_filter = _multivariate_gaussian(pos=positions,
+        gaussian_filter = multivariate_gaussian(pos=positions,
                                                  mu=mu,
                                                  sigma=rot_sig)
         #- theta - np.pi/2)  # Initially : "theta" ; then "theta+pi/2"
@@ -828,11 +828,11 @@ def _convolution_with_gaussian(
         
         return convolution_value, gaussian_filter
     except Exception:
-        print(f"_convolution_with_gaussian failed\n{traceback.format_exc()}")
+        print(f"convolution_with_gaussian failed\n{traceback.format_exc()}")
         return
     
 
-def _multi_angle_convolution(
+def multi_angle_convolution(
         autocorrelation: np.ndarray, 
         theta_range_rad: np.ndarray,
         mu: np.ndarray,
@@ -886,11 +886,11 @@ def _multi_angle_convolution(
         n_angles = len(theta_range_rad)
         gaussians = np.empty((n_angles, width, length), dtype=np.float64)
         for i, theta in enumerate(theta_range_rad):
-            rot_sig = _rotate_sigma(sigma=sigma, theta=theta, direction=direction, origin=origin)
-            gaussians[i] = _multivariate_gaussian(pos=positions, mu=mu, sigma=rot_sig)
+            rot_sig = rotate_sigma(sigma=sigma, theta=theta, direction=direction, origin=origin)
+            gaussians[i] = multivariate_gaussian(pos=positions, mu=mu, sigma=rot_sig)
 
         autocorr_np = np.ascontiguousarray(autocorrelation, dtype=np.float64)
-        convolution_values = _numba_multi_angle_conv_nb(autocorr_np, gaussians)
+        convolution_values = numba_multi_angle_conv_nb(autocorr_np, gaussians)
 
         # =====================================================================
         # ANCIENT CODE (Kept for reference)
@@ -898,7 +898,7 @@ def _multi_angle_convolution(
         # gaussians = []
         # convolution_values = []
         # for theta in theta_range_rad:
-        #     conv_value, gaussian_filter = _convolution_with_gaussian(
+        #     conv_value, gaussian_filter = convolution_with_gaussian(
         #         autocorrelation=autocorrelation, 
         #         theta=theta, mu=mu, sigma=sigma, 
         #         origin=origin, direction=direction
@@ -911,12 +911,12 @@ def _multi_angle_convolution(
 
         return gaussians, convolution_values
     except Exception:
-        print("_multi_angle_convolution failed")
+        print("multi_angle_convolution failed")
         traceback.print_exc()
         return
 
 
-def _multi_angle_convolution_alltimes(
+def multi_angle_convolution_alltimes(
         dim_x: str,
         dim_y: str,
         dim_time: str,
@@ -999,14 +999,14 @@ def _multi_angle_convolution_alltimes(
         n_angles = len(theta_range_rad)
         gaussians_np = np.empty((n_angles, width, length), dtype=np.float64)
         for i, theta in enumerate(theta_range_rad):
-            rot_sig = _rotate_sigma(sigma=sigma, theta=theta, direction=direction, origin=origin)
-            gaussians_np[i] = _multivariate_gaussian(pos=positions, mu=mu, sigma=rot_sig)
+            rot_sig = rotate_sigma(sigma=sigma, theta=theta, direction=direction, origin=origin)
+            gaussians_np[i] = multivariate_gaussian(pos=positions, mu=mu, sigma=rot_sig)
 
         # Transpose autocorrelation to (time, y, x) for safe indexing
         autocorr_3d = autocorrelation.transpose(dim_time, dim_y, dim_x).values.astype(np.float64)
 
         # Fast parallel Numba execution across all timesteps
-        conv_vals = _numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_np)
+        conv_vals = numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_np)
 
         convolution = xr.DataArray(
             data = conv_vals,
@@ -1045,7 +1045,7 @@ def _multi_angle_convolution_alltimes(
         #     )
         # for t in range(len(time)):
         #     (gaussians_t, 
-        #      convolution[{dim_time: t}]) = _multi_angle_convolution(
+        #      convolution[{dim_time: t}]) = multi_angle_convolution(
         #             autocorrelation=autocorrelation.isel({dim_time: t}),
         #             theta_range_rad=theta_range_rad, mu=mu, sigma=sigma,
         #             origin=origin, direction=direction
@@ -1068,7 +1068,7 @@ def _multi_angle_convolution_alltimes(
 
         return gaussians, convolution
     except Exception:
-        print("_multi_angle_convolution_alltimes failed")
+        print("multi_angle_convolution_alltimes failed")
         traceback.print_exc()
         return
 
@@ -1486,11 +1486,11 @@ def OLD_anisotropy(
                 secondary_mean_deg, separation_deg)
 
     except Exception:
-        print(f"_anisotropy failed\n{traceback.format_exc()}")
+        print(f"anisotropy failed\n{traceback.format_exc()}")
         return empty_return
 
 
-def _anisotropy(
+def anisotropy(
         multi_angle_convolution: np.ndarray,
         theta_range_rad: np.ndarray,
         fit_function: str = "gauss",
@@ -1696,11 +1696,11 @@ def _anisotropy(
                 convomax, convomax_angle)
 
     except Exception:
-        print(f"_anisotropy failed\n{traceback.format_exc()}")
+        print(f"anisotropy failed\n{traceback.format_exc()}")
         return empty_return
 
 
-def _anisotropy_alltimes(
+def anisotropy_alltimes(
         dim_time: str,
         multi_angle_convolution: xr.DataArray,
         theta_range_rad: np.ndarray,
@@ -1869,7 +1869,7 @@ def _anisotropy_alltimes(
              fit_mean_deg[{dim_time: t}],
              fit_std_deg[{dim_time: t}],
              convomax[{dim_time: t}],
-             convomax_angle[{dim_time: t}]) = _anisotropy(
+             convomax_angle[{dim_time: t}]) = anisotropy(
                  multi_angle_convolution = multi_angle_convolution.isel({dim_time: t}).values,
                  theta_range_rad = theta_range_rad,
                  fit_function = fit_function,
@@ -1891,7 +1891,7 @@ def _anisotropy_alltimes(
                 fit, fit_amplitude, fit_mean_deg, fit_std_deg, 
                 convomax, convomax_angle)
     except Exception:
-        print("_anisotropy_alltimes failed")
+        print("anisotropy_alltimes failed")
         traceback.print_exc()
         return
     

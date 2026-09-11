@@ -12,7 +12,7 @@ if not hasattr(np, "trapz"):
     np.trapz = getattr(np, "trapezoid", None)
 
 
-def _iorg(
+def iorg(
         mask: xr.DataArray, 
         periodic=False
 ):
@@ -39,12 +39,12 @@ def _iorg(
         
         return iorg
     except Exception:
-        print("_iorg failed")
+        print("iorg failed")
         traceback.print_exc()
         return
 
 
-def _iorg_alltimes(
+def iorg_alltimes(
         mask: xr.DataArray,
         dim_time: str,
         periodic = False, 
@@ -99,7 +99,7 @@ def _iorg_alltimes(
             )
         
         for t in range(len(time)):
-            Iorg[{dim_time: t}] = _iorg(mask=mask.isel({dim_time: t}), periodic=periodic)
+            Iorg[{dim_time: t}] = iorg(mask=mask.isel({dim_time: t}), periodic=periodic)
             
             if verbose and progress_bar:
                     pbar.update(1)
@@ -117,12 +117,12 @@ def _iorg_alltimes(
             
         return Iorg
     except Exception:
-        print("_iorg_alltimes failed")
+        print("iorg_alltimes failed")
         traceback.print_exc()
         return
 
 
-def _Lorg(
+def Lorg(
         dxy: np.ndarray, 
         mask: np.ndarray, 
         rmax: float, 
@@ -180,7 +180,7 @@ def _Lorg(
             print("less than 2 objects, cannot compute (Lorg,Iorg), returns (0,0)")
             return 0, 0
         
-        i_dict = organization_indices._compute_organization(
+        i_dict = organization_indices.compute_organization(
             dxy = dxy, # Resolution
             cnv_idx = mask, # mask (np.ndarray) : bool
             rmax = rmax if periodic_BCs else rmax*2, # domain size | *2 if open
@@ -203,11 +203,11 @@ def _Lorg(
         
         return L_org, I_org
     except Exception:
-        print(f"_Lorg failed:\n{traceback.format_exc()}")
+        print(f"Lorg failed:\n{traceback.format_exc()}")
         return 0, 0
 
 
-def _Lorg_alltimes(
+def Lorg_alltimes(
         mask: xr.DataArray,
         dim_x: str,
         dim_time: str,
@@ -292,7 +292,7 @@ def _Lorg_alltimes(
         
         for t in range(len(time)):
             (Lorg[{dim_time: t}],
-            Iorg[{dim_time: t}]) = _Lorg(dxy=dxy, mask=mask.isel({dim_time: t}).values,
+            Iorg[{dim_time: t}]) = Lorg(dxy=dxy, mask=mask.isel({dim_time: t}).values,
                                          rmax=rmax, bins=bins,
                                          periodic_BCs=periodic_BCs,
                                          periodic_zonal=periodic_zonal,
@@ -313,11 +313,11 @@ def _Lorg_alltimes(
             
         return Lorg, Iorg
     except Exception:
-        print(f"_Lorg_alltimes failed:\n{traceback.format_exc()}")
+        print(f"Lorg_alltimes failed:\n{traceback.format_exc()}")
         return None, None
 
 
-def _squallorg(
+def squallorg(
         var: float,
         Lorg: float,
         thresh_org: float,
@@ -387,11 +387,11 @@ def _squallorg(
 
         return squallstate, squallorg
     except Exception:
-        print(f"_squallorg failed:\n{traceback.format_exc()}")
+        print(f"squallorg failed:\n{traceback.format_exc()}")
         return
     
 
-def _squallorg_alltimes(
+def squallorg_alltimes(
         dim_time: str,
         var: xr.DataArray,
         Lorg: xr.DataArray,
@@ -458,7 +458,7 @@ def _squallorg_alltimes(
         
         for t in range(len(time)):
             (squallstate[{dim_time: t}],
-             squallorg[{dim_time: t}]) = _squallorg(
+             squallorg[{dim_time: t}]) = squallorg(
                 var = var[{dim_time: t}],
                 Lorg = Lorg[{dim_time: t}],
                 thresh_org = thresh_org,
@@ -475,7 +475,7 @@ def _squallorg_alltimes(
                 end_time = timeit.time()
         return squallstate, squallorg
     except Exception:
-        print(f"_squallorg_alltimes failed:\n{traceback.format_exc()}")
+        print(f"squallorg_alltimes failed:\n{traceback.format_exc()}")
         return None, None
 
 

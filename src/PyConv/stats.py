@@ -13,7 +13,7 @@ from collections import defaultdict
 import traceback
 
 
-def _load_sim_csv(
+def load_sim_csv(
         directory: str,
         csv_keywords: list
 ) -> dict:
@@ -58,7 +58,7 @@ def _load_sim_csv(
     return data_dict
 
 
-def _group_sim_csv(
+def group_sim_csv(
         csvdata: dict, 
         csv_keywords: list,
         n_values: int | None = None
@@ -118,7 +118,7 @@ def _group_sim_csv(
     return grouped_sorted
 
 
-def _plot_stat(
+def plot_stat(
     csvdata: dict,
     x_var: str,
     y_var: str,
@@ -369,7 +369,7 @@ def _plot_stat(
         # =========================
         #     GLOBAL CATEGORIES    
         # =========================
-        def _is_numeric_list(lst):
+        def is_numeric_list(lst):
             try:
                 np.array(lst, dtype=float)
                 return True
@@ -381,11 +381,11 @@ def _plot_stat(
 
         for dic in csvdata.values():
             if x_var in dic:
-                x_is_numeric = _is_numeric_list(dic[x_var])
+                x_is_numeric = is_numeric_list(dic[x_var])
                 if not x_is_numeric:
                     x_all_labels += list(map(str, dic[x_var]))
             if y_var in dic:
-                y_is_numeric = _is_numeric_list(dic[y_var])
+                y_is_numeric = is_numeric_list(dic[y_var])
                 if not y_is_numeric:
                     y_all_labels += list(map(str, dic[y_var]))
 
@@ -584,7 +584,7 @@ def _plot_stat(
             if np.ndim(y_raw) == 0 or isinstance(y_raw, str):
                 y_raw = [y_raw]
             
-            def _is_nan_like(v):
+            def is_nan_like(v):
                 if v is None:
                     return True
                 if isinstance(v, float) and np.isnan(v):
@@ -593,7 +593,7 @@ def _plot_stat(
                     return True
                 return False
             
-            def _is_inf_like(v):
+            def is_inf_like(v):
                 if isinstance(v, float) and np.isinf(v):
                     return True
                 if isinstance(v, str) and v.strip().lower() in ('inf', '-inf', '+inf'):
@@ -602,12 +602,12 @@ def _plot_stat(
             
             # Ignore NaN or inf
             if mean or (len(x_raw) != len(y_raw)):
-                x_raw = [v for v in x_raw if not (_is_nan_like(v) or _is_inf_like(v))]
-                y_raw = [v for v in y_raw if not (_is_nan_like(v) or _is_inf_like(v))]
+                x_raw = [v for v in x_raw if not (is_nan_like(v) or is_inf_like(v))]
+                y_raw = [v for v in y_raw if not (is_nan_like(v) or is_inf_like(v))]
             else:
                 mask_valid = np.array([
-                    not (_is_nan_like(xv) or _is_nan_like(yv)
-                         or _is_inf_like(xv) or _is_inf_like(yv))
+                    not (is_nan_like(xv) or is_nan_like(yv)
+                         or is_inf_like(xv) or is_inf_like(yv))
                     for xv, yv in zip(x_raw, y_raw)
                 ])
                 x_raw = [v for v, m in zip(x_raw, mask_valid) if m]
@@ -916,11 +916,11 @@ def _plot_stat(
             return fig, ax, cbar_obj
         return fig, ax, None
     except Exception:
-        print(f"_plot_stat failed\n{traceback.format_exc()}")
+        print(f"plot_stat failed\n{traceback.format_exc()}")
         return None, None, None
 
 
-def _stats_plot_dict(
+def stats_plot_dict(
         csvdata: dict,
         title: str,
         cmap: str,
@@ -1098,7 +1098,7 @@ def _stats_plot_dict(
         return None
 
 
-def _extract_category_data(
+def extract_category_data(
         csvdata: dict,
         var: str,
         legend_config: dict | None = None,
@@ -1202,7 +1202,7 @@ def _extract_category_data(
     return category_data, categories
 
 
-def _stats_pdf_ldg(
+def stats_pdf_ldg(
         csvdata: dict,
         var: str,
         legend_config: dict | None = None,
@@ -1294,7 +1294,7 @@ def _stats_pdf_ldg(
     tuple
         (fig, ax, cbar) Matplotlib Figure, Axes, and colorbar (None).
     """
-    category_data, categories = _extract_category_data(
+    category_data, categories = extract_category_data(
         csvdata=csvdata,
         var=var,
         legend_config=legend_config,
@@ -1434,7 +1434,7 @@ def _stats_pdf_ldg(
     return fig, ax, None
 
 
-_stats_pdf_categories = _stats_pdf_ldg
-_stats_pdf_cdf = _stats_pdf_ldg
-stats_pdf_cdf = _stats_pdf_ldg
+_stats_pdf_categories = stats_pdf_ldg
+_stats_pdf_cdf = stats_pdf_ldg
+stats_pdf_cdf = stats_pdf_ldg
 

@@ -6,7 +6,7 @@ from pathlib import Path
 import pyproj
 
 
-def _check_filename(filepath: Path, extension: str) -> Path:
+def check_filename(filepath: Path, extension: str) -> Path:
     """
     Check if the given filepath already exists. If it does, append a number 
     to the filename to avoid overwriting.
@@ -37,7 +37,7 @@ def _check_filename(filepath: Path, extension: str) -> Path:
     return new_filename
 
 
-def _list_files(path: str, rule: str, verbose=True):
+def list_files(path: str, rule: str, verbose=True):
     """
     Show .nc files corresponding to the "rule" in the "path" folder.
     `Zmin`
@@ -81,7 +81,7 @@ def _list_files(path: str, rule: str, verbose=True):
     return list_of_filtered_files
 
 
-def _open(
+def open(
         file_index: int = None, 
         path: str = '', 
         rule: str = '(.*).nc', 
@@ -119,7 +119,7 @@ def _open(
         path = Path(path)
         # Ask the user for an index to select the file
         if file_index is None:
-            list_of_filtered_files = _list_files(path=path, rule=rule, verbose=True)
+            list_of_filtered_files = list_files(path=path, rule=rule, verbose=True)
             while True:
                 try:
                     file_index = int(input(f"Enter the index of the file to open (0 to "+
@@ -135,7 +135,7 @@ def _open(
                 except ValueError:
                     print("Invalid input. Please enter an integer.")
         else:
-            list_of_filtered_files = _list_files(path=path, rule=rule, verbose=False)
+            list_of_filtered_files = list_files(path=path, rule=rule, verbose=False)
         
         # File to load
         file = list_of_filtered_files[file_index]
@@ -147,12 +147,12 @@ def _open(
         
         return data, file
     except Exception:
-        print("_open failed")
+        print("open failed")
         traceback.print_exc()
         return
 
 
-def _open_and_merge(
+def open_and_merge(
         files = {
             'p': 'PP.nc',
             'PP': 'PP.nc',
@@ -203,12 +203,12 @@ def _open_and_merge(
                 
         return ds_full
     except Exception:
-        print("_open_and_merge failed")
+        print("open_and_merge failed")
         traceback.print_exc()
         return
     
 
-def _write_nc(Dataset: xr.Dataset, filename="history", savepath="", mode="w", 
+def write_nc(Dataset: xr.Dataset, filename="history", savepath="", mode="w", 
              erase=True):
     """
     Save xr.dataset in a .nc file in the current directory.
@@ -245,7 +245,7 @@ def _write_nc(Dataset: xr.Dataset, filename="history", savepath="", mode="w",
     if erase:
         filepath = filename.with_suffix(".nc")
     else:
-        filepath = _check_filename(filepath=filename, extension=".nc")
+        filepath = check_filename(filepath=filename, extension=".nc")
     # Sanitize boolean attributes for NetCDF4 compatibility
     ds_to_save = Dataset.copy()
     for k, v in list(ds_to_save.attrs.items()):
@@ -263,7 +263,7 @@ def _write_nc(Dataset: xr.Dataset, filename="history", savepath="", mode="w",
     return
 
 
-def _standardize_dim_names(ds: xr.Dataset,
+def standardize_dim_names(ds: xr.Dataset,
                           dims = {
                              'x': 'ni_v',
                              'y': 'nj_u',
@@ -309,7 +309,7 @@ def _standardize_dim_names(ds: xr.Dataset,
     return ds
 
 
-def _standardize_var_names(ds: xr.Dataset,
+def standardize_var_names(ds: xr.Dataset,
                           vars = {
                             'U': 'UT',
                             'V': 'VT',
@@ -355,7 +355,7 @@ def _standardize_var_names(ds: xr.Dataset,
     return ds
 
 
-def _standardize_units(ds: xr.Dataset,
+def standardize_units(ds: xr.Dataset,
                       units = {
                         'p': {'factor': 100, 'to': 'Pa'},
                         'QV': {'factor': 1/1000, 'to': 'kg/kg'},
@@ -421,7 +421,7 @@ def _standardize_units(ds: xr.Dataset,
     return ds
 
 
-def _lonlat_to_xy(
+def lonlat_to_xy(
         ds: xr.Dataset,
         lon: str = "lon",
         lat: str = "lat",
@@ -495,7 +495,7 @@ def _lonlat_to_xy(
     return ds
 
 
-def _xy_to_lonlat(ds: xr.Dataset):
+def xy_to_lonlat(ds: xr.Dataset):
     """
     Delete xy coordinates and project variables on longitude/latitude grid.
     Only work if lon/lat is available in "ds.coords" .
@@ -523,7 +523,7 @@ def _xy_to_lonlat(ds: xr.Dataset):
     return ds
 
 
-def _open_choice(
+def open_choice(
         file_index: int,
         dim_x: str,
         dim_y: str,
@@ -553,7 +553,7 @@ def _open_choice(
         decode_times: bool = True,
     ):
     if model == "SAM/RCE":
-        ds, filename = _open(
+        ds, filename = open(
             file_index=file_index, path=path, rule=rule,
             decode_times=decode_times
         )
@@ -562,7 +562,7 @@ def _open_choice(
         #-------------------------
         #       Convert units
         #-------------------------
-        ds = _standardize_units(ds, units = {
+        ds = standardize_units(ds, units = {
             varnames["P"]: {'factor': 100, 'to': 'Pa'},
             varnames["QV"]: {'factor': 1/1000, 'to': 'kg/kg'},
             varnames["QR"]: {'factor': 1/1000, 'to': 'kg/kg'},
@@ -574,7 +574,7 @@ def _open_choice(
         base = f"{namepart1}{day}{namepart2}"
         zone = zone
         varnames = varnames
-        ds = _open_and_merge(
+        ds = open_and_merge(
             files={
                 varnames["P"] :  f"{path}{base}{varnames["P"]}{zone}.nc",
                 varnames["T"] :  f"{path}{base}{varnames["T"]}{zone}.nc",
@@ -620,7 +620,7 @@ def _open_choice(
         ds[dim_z].attrs = {'units': 'm'}
         ds = ds.reindex({dim_z: ds[dim_z][::-1]})
     elif model == "SAM/DYAMOND":
-        ds = _open_and_merge(
+        ds = open_and_merge(
             files={
                 "PP"          : f"{path}{day}{varnames["P"]}{zone}.nc",
                 varnames["P"] : f"{path}{day}{varnames["P"]}{zone}.nc",
@@ -645,7 +645,7 @@ def _open_choice(
         #-------------------------
         #       Convert units
         #-------------------------
-        ds = _standardize_units(ds, units = {
+        ds = standardize_units(ds, units = {
             varnames["P"]: {'factor': 100, 'to': 'Pa'},
             varnames["QV"]: {'factor': 1/1000, 'to': 'kg/kg'},
             varnames["QR"]: {'factor': 1/1000, 'to': 'kg/kg'},

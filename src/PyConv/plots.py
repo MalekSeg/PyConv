@@ -17,7 +17,7 @@ import traceback
 #-----------------------------------------------------------------------------
 # Helper functions
 #-----------------------------------------------------------------------------
-def _create_discrete_colormap(cmap: str = "RdBu_r", num_colors: int = 10):
+def create_discrete_colormap(cmap: str = "RdBu_r", num_colors: int = 10):
     """
     Create a discrete colormap from a continuous colormap.
     
@@ -38,7 +38,7 @@ def _create_discrete_colormap(cmap: str = "RdBu_r", num_colors: int = 10):
     colors = base(np.linspace(0, 1, num_colors))
     return LinearSegmentedColormap.from_list(f"{cmap}_discrete", colors, N=num_colors)
 
-def _make_xarray_plottable(coords: list,
+def make_xarray_plottable(coords: list,
                           xarray: xr.Dataset | xr.DataArray) -> xr.DataArray | None:
     """ Makes sure that an 'xr.DataArray' or 'xr.Dataset' is 'plottable' in 
     the interactive graph, e.g. when it has missing dimensions or coordinates and
@@ -81,10 +81,10 @@ def _make_xarray_plottable(coords: list,
         # Transpose coords in the right order
         return dataarray.transpose(coords[0], coords[1], coords[2], coords[3])
     except Exception:
-        print(f"_make_xarray_plottable failed\n{traceback.format_exc()}")
+        print(f"make_xarray_plottable failed\n{traceback.format_exc()}")
         return None
 
-def _check_filename(filepath: Path | str, extension: str) -> Path:
+def check_filename(filepath: Path | str, extension: str) -> Path:
     """
     Check if the given filepath already exists. If it does, append a number 
     to the filename to avoid overwriting.
@@ -114,7 +114,7 @@ def _check_filename(filepath: Path | str, extension: str) -> Path:
         counter += 1
     return new_filename
 
-def _build_title(
+def build_title(
     data: xr.DataArray,
     dim_time: str,
     dim_z: str | None = None,
@@ -169,7 +169,7 @@ def _build_title(
     title += "\n"
     return title
 
-def _safe_slice(
+def safe_slice(
     arr: xr.DataArray | None,
     it: int,
     dim_time: str,
@@ -191,7 +191,7 @@ def _safe_slice(
 #-----------------------------------------------------------------------------
 # General plot functions
 #-----------------------------------------------------------------------------
-def _plot(
+def plot(
     x: np.ndarray,
     y: np.ndarray,
     fig = None,
@@ -270,7 +270,7 @@ def _plot(
     
     return fig, ax, None
 
-def _map(
+def map(
     x: np.ndarray,
     y: np.ndarray,
     data: np.ndarray,
@@ -333,7 +333,7 @@ def _map(
     #         COLORMAP         
     # =========================
     if discrete_cmap:
-        cmap = _create_discrete_colormap(
+        cmap = create_discrete_colormap(
             cmap=cmap, num_colors=num_colors
         )
     # =========================
@@ -396,7 +396,7 @@ def _map(
     
     return fig, ax, cbar
 
-def _contour(
+def contour(
     x: np.ndarray,
     y: np.ndarray,
     contour: np.ndarray,
@@ -486,7 +486,7 @@ def _contour(
     ax.set_title(**title_kw)
     return fig, ax, None
 
-def _contourf(
+def contourf(
     x: np.ndarray,
     y: np.ndarray,
     contourf: np.ndarray,
@@ -579,7 +579,7 @@ def _contourf(
     ax.set_title(**title_kw)
     return fig, ax, None
 
-def _pdf_cdf(
+def pdf_cdf(
     data: xr.DataArray,
     fig: Figure | None = None,
     ax: Axes | None = None,
@@ -780,7 +780,7 @@ def _pdf_cdf(
         print(f"pdf failed\n{traceback.format_exc()}")
         return None
 
-def _map_transect(
+def map_transect(
         x: xr.DataArray,
         y: xr.DataArray,
         z: xr.DataArray,
@@ -970,7 +970,7 @@ def _map_transect(
         
         return fig, (ax1, ax2), (sc1, sc2), (cbar1, cbar2)
     except Exception:
-        print(f"_map_transect failed\n{traceback.format_exc()}")
+        print(f"map_transect failed\n{traceback.format_exc()}")
         return None
 
 #-----------------------------------------------------------------------------
@@ -1030,6 +1030,8 @@ def show_map(
         transect_dim1_index: int = 0,
         transect_dim2_index: int = 0,
         transect_line_kw: dict | None = None,
+        transect_xlim: tuple[float, float] | None = None,
+        transect_ylim: tuple[float, float] | None = None,
         zlim: tuple[float, float] | None = None,
         zlim_transect: tuple[float, float] | None = None,
         cmap_transect: str = "coolwarm",
@@ -1066,7 +1068,7 @@ def show_map(
                 zdata = dataset[dim_z]
         
         if len(data.dims) < 3:
-            data = _make_xarray_plottable(
+            data = make_xarray_plottable(
                 coords=[dim_time, dim_z, dim_y, dim_x],
                 xarray=data
             )
@@ -1135,7 +1137,7 @@ def show_map(
         
         if not transect_show:
             # Plot single map
-            fig, ax, cbar = _map(
+            fig, ax, cbar = map(
                 x = xdata,
                 y = ydata, 
                 data = data_at_time_altitude,
@@ -1198,7 +1200,7 @@ def show_map(
                 ax1 = fig.add_subplot(1, 2, 1)
             ax2 = fig.add_subplot(1, 2, 2)
 
-            fig, ax1, cbar1 = _map(
+            fig, ax1, cbar1 = map(
                 x = xdata,
                 y = ydata, 
                 data = data_at_time_altitude,
@@ -1261,6 +1263,12 @@ def show_map(
                 else:
                     fixed_dim = "y"
 
+            # Fallback to map limits if transect limits not explicitly provided
+            if transect_xlim is None and xlim is not None:
+                transect_xlim = xlim
+            if transect_ylim is None and ylim is not None:
+                transect_ylim = ylim
+
             # Draw transect cut on ax1
             line_kw = {"c": "green", "linewidth": 3, "linestyle": "-", **(transect_line_kw or {})}
             if project:
@@ -1268,41 +1276,161 @@ def show_map(
 
             dim1_idx = max(0, min(transect_dim1_index, len(xdata) - 1))
             dim2_idx = max(0, min(transect_dim2_index, len(ydata) - 1))
+            x_vals = np.asarray(xdata.values)
+            y_vals = np.asarray(ydata.values)
 
             if fixed_dim == "x":
-                x_fixed = xdata.values[dim1_idx]
-                y_start, y_end = ydata.values[0], ydata.values[-1]
-                ax1.plot([x_fixed, x_fixed], [y_start, y_end], **line_kw)
+                # Fixed along X, transect cut runs along Y
+                if transect_ylim is not None:
+                    y1 = min(transect_ylim[0], transect_ylim[1])
+                    y2 = max(transect_ylim[0], transect_ylim[1])
+                    y_domain_min = min(float(y_vals[0]), float(y_vals[-1]))
+                    y_domain_max = max(float(y_vals[0]), float(y_vals[-1]))
+                    y_line_start = max(y1, y_domain_min)
+                    y_line_end = min(y2, y_domain_max)
+
+                    j_start = int(np.argmin(np.abs(y_vals - y1)))
+                    j_end = int(np.argmin(np.abs(y_vals - y2)))
+                    j_min = max(0, min(j_start, j_end) - 1)
+                    j_max = min(len(y_vals), max(j_start, j_end) + 2)
+                    if j_max - j_min < 2:
+                        if j_max < len(y_vals):
+                            j_max = min(len(y_vals), j_min + 2)
+                        elif j_min > 0:
+                            j_min = max(0, j_max - 2)
+                else:
+                    j_min = 0
+                    j_max = len(y_vals)
+                    y_line_start = y_vals[0]
+                    y_line_end = y_vals[-1]
+
+                x_fixed = x_vals[dim1_idx]
+                ax1.plot([x_fixed, x_fixed], [y_line_start, y_line_end], **line_kw)
             else:
-                y_fixed = ydata.values[dim2_idx]
-                x_start, x_end = xdata.values[0], xdata.values[-1]
-                ax1.plot([x_start, x_end], [y_fixed, y_fixed], **line_kw)
+                # Fixed along Y, transect cut runs along X
+                if transect_xlim is not None:
+                    x1 = min(transect_xlim[0], transect_xlim[1])
+                    x2 = max(transect_xlim[0], transect_xlim[1])
+                    x_domain_min = min(float(x_vals[0]), float(x_vals[-1]))
+                    x_domain_max = max(float(x_vals[0]), float(x_vals[-1]))
+                    x_line_start = max(x1, x_domain_min)
+                    x_line_end = min(x2, x_domain_max)
+
+                    i_start = int(np.argmin(np.abs(x_vals - x1)))
+                    i_end = int(np.argmin(np.abs(x_vals - x2)))
+                    i_min = max(0, min(i_start, i_end) - 1)
+                    i_max = min(len(x_vals), max(i_start, i_end) + 2)
+                    if i_max - i_min < 2:
+                        if i_max < len(x_vals):
+                            i_max = min(len(x_vals), i_min + 2)
+                        elif i_min > 0:
+                            i_min = max(0, i_max - 2)
+                else:
+                    i_min = 0
+                    i_max = len(x_vals)
+                    x_line_start = x_vals[0]
+                    x_line_end = x_vals[-1]
+
+                y_fixed = y_vals[dim2_idx]
+                ax1.plot([x_line_start, x_line_end], [y_fixed, y_fixed], **line_kw)
 
             # Transect colormap and bounds
             c_cmap_transect = cmap_transect
             if discrete_cmap_transect:
-                c_cmap_transect = _create_discrete_colormap(cmap=c_cmap_transect, num_colors=num_colors_transect)
-
-            vmin2 = vmin_transect if fix_cbar_transect else None
-            vmax2 = vmax_transect if fix_cbar_transect else None
+                c_cmap_transect = create_discrete_colormap(cmap=c_cmap_transect, num_colors=num_colors_transect)
 
             # Plot transect on ax2
             if dim_z in data_at_time.dims:
                 tz = zdata if zdata is not None else dataset[dim_z]
                 if fixed_dim == "x":
-                    tmap = data_at_time.isel({dim_x: dim1_idx})
-                    tx = ydata
+                    tmap = data_at_time.isel({dim_x: dim1_idx, dim_y: slice(j_min, j_max)})
+                    tx = ydata.isel({dim_y: slice(j_min, j_max)})
                     tx_label = ylabel_kw.get("ylabel") or dim_y
                     fixed_desc = f"{dim_x} = {x_fixed:.2f}" if np.issubdtype(xdata.dtype, np.number) else f"{dim_x} #{dim1_idx}"
-                    if ylim is not None:
+                    if transect_ylim is not None:
+                        ax2.set_xlim((min(transect_ylim), max(transect_ylim)))
+                    elif ylim is not None:
                         ax2.set_xlim(ylim)
                 else:
-                    tmap = data_at_time.isel({dim_y: dim2_idx})
-                    tx = xdata
+                    tmap = data_at_time.isel({dim_y: dim2_idx, dim_x: slice(i_min, i_max)})
+                    tx = xdata.isel({dim_x: slice(i_min, i_max)})
                     tx_label = xlabel_kw.get("xlabel") or dim_x
                     fixed_desc = f"{dim_y} = {y_fixed:.2f}" if np.issubdtype(ydata.dtype, np.number) else f"{dim_y} #{dim2_idx}"
-                    if xlim is not None:
+                    if transect_xlim is not None:
+                        ax2.set_xlim((min(transect_xlim), max(transect_xlim)))
+                    elif xlim is not None:
                         ax2.set_xlim(xlim)
+
+                # Vertical coordinate slicing & mask
+                tz_vals = np.asarray(tz.values)
+                tx_vals = np.asarray(tx.values)
+
+                if zlim is not None:
+                    z_lo = min(float(zlim[0]), float(zlim[1]))
+                    z_hi = max(float(zlim[0]), float(zlim[1]))
+                    # Buffer by 1 cell on each side for seamless pcolormesh rendering
+                    k_start = int(np.argmin(np.abs(tz_vals - z_lo)))
+                    k_end = int(np.argmin(np.abs(tz_vals - z_hi)))
+                    k_min = max(0, min(k_start, k_end) - 1)
+                    k_max = min(len(tz_vals), max(k_start, k_end) + 2)
+                    if k_max - k_min < 2:
+                        if k_max < len(tz_vals):
+                            k_max = min(len(tz_vals), k_min + 2)
+                        elif k_min > 0:
+                            k_min = max(0, k_max - 2)
+
+                    if dim_z in tz.dims:
+                        tz_plot = tz.isel({dim_z: slice(k_min, k_max)})
+                    elif len(tz.dims) == 1:
+                        tz_plot = tz.isel({list(tz.dims)[0]: slice(k_min, k_max)})
+                    else:
+                        tz_plot = tz[slice(k_min, k_max)]
+
+                    tmap_plot = tmap.isel({dim_z: slice(k_min, k_max)})
+                    tz_plot_vals = np.asarray(tz_plot.values)
+                    z_mask = (tz_plot_vals >= z_lo) & (tz_plot_vals <= z_hi)
+                    if not np.any(z_mask):
+                        z_mask = np.ones(len(tz_plot_vals), dtype=bool)
+                else:
+                    tz_plot = tz
+                    tmap_plot = tmap
+                    z_mask = np.ones(len(tz_vals), dtype=bool)
+
+                # Horizontal coordinate mask for colorbar scaling
+                if fixed_dim == "x":
+                    h_lim = transect_ylim if transect_ylim is not None else ylim
+                else:
+                    h_lim = transect_xlim if transect_xlim is not None else xlim
+
+                if h_lim is not None:
+                    h_lo = min(float(h_lim[0]), float(h_lim[1]))
+                    h_hi = max(float(h_lim[0]), float(h_lim[1]))
+                    h_mask = (tx_vals >= h_lo) & (tx_vals <= h_hi)
+                    if not np.any(h_mask):
+                        h_mask = np.ones(len(tx_vals), dtype=bool)
+                else:
+                    h_mask = np.ones(len(tx_vals), dtype=bool)
+
+                # Dynamically determine colorbar limits from visible data in transect
+                tmap_visible_arr = tmap_plot.transpose(dim_z, ...).values
+                sub_data = tmap_visible_arr[np.ix_(z_mask, h_mask)]
+                valid_data = sub_data[np.isfinite(sub_data)]
+                if valid_data.size > 0:
+                    auto_vmin = float(np.min(valid_data))
+                    auto_vmax = float(np.max(valid_data))
+                    if auto_vmin == auto_vmax:
+                        delta = abs(auto_vmin) * 0.05 if auto_vmin != 0 else 0.1
+                        auto_vmin -= delta
+                        auto_vmax += delta
+                else:
+                    auto_vmin, auto_vmax = None, None
+
+                if fix_cbar_transect:
+                    vmin2 = vmin_transect if vmin_transect is not None else auto_vmin
+                    vmax2 = vmax_transect if vmax_transect is not None else auto_vmax
+                else:
+                    vmin2 = auto_vmin
+                    vmax2 = auto_vmax
 
                 pcol2_defaults = {
                     "cmap": c_cmap_transect,
@@ -1311,7 +1439,7 @@ def show_map(
                     "shading": "auto",
                     **(pcolor_transect_kw or {})
                 }
-                sc2 = ax2.pcolormesh(tx, tz, tmap, **pcol2_defaults)
+                sc2 = ax2.pcolormesh(tx, tz_plot, tmap_plot.transpose(dim_z, ...), **pcol2_defaults)
 
                 cbar2_defaults = {"ax": ax2, **(cbar_transect_kw or {})}
                 cbar2 = fig.colorbar(sc2, **cbar2_defaults)
@@ -1343,18 +1471,22 @@ def show_map(
             else:
                 # 2D field without vertical dimension
                 if fixed_dim == "x":
-                    tmap = data_at_time.isel({dim_x: dim1_idx})
-                    tx = ydata
+                    tmap = data_at_time.isel({dim_x: dim1_idx, dim_y: slice(j_min, j_max)})
+                    tx = ydata.isel({dim_y: slice(j_min, j_max)})
                     tx_label = ylabel_kw.get("ylabel") or dim_y
                     fixed_desc = f"{dim_x} = {x_fixed:.2f}" if np.issubdtype(xdata.dtype, np.number) else f"{dim_x} #{dim1_idx}"
-                    if ylim is not None:
+                    if transect_ylim is not None:
+                        ax2.set_xlim((min(transect_ylim), max(transect_ylim)))
+                    elif ylim is not None:
                         ax2.set_xlim(ylim)
                 else:
-                    tmap = data_at_time.isel({dim_y: dim2_idx})
-                    tx = xdata
+                    tmap = data_at_time.isel({dim_y: dim2_idx, dim_x: slice(i_min, i_max)})
+                    tx = xdata.isel({dim_x: slice(i_min, i_max)})
                     tx_label = xlabel_kw.get("xlabel") or dim_x
                     fixed_desc = f"{dim_y} = {y_fixed:.2f}" if np.issubdtype(ydata.dtype, np.number) else f"{dim_y} #{dim2_idx}"
-                    if xlim is not None:
+                    if transect_xlim is not None:
+                        ax2.set_xlim((min(transect_xlim), max(transect_xlim)))
+                    elif xlim is not None:
                         ax2.set_xlim(xlim)
 
                 ax2.plot(tx, tmap.values, color="black", linewidth=2)
@@ -1434,6 +1566,8 @@ def show_map_save(
         transect_dim1_index: int = 0,
         transect_dim2_index: int = 0,
         transect_line_kw: dict | None = None,
+        transect_xlim: tuple[float, float] | None = None,
+        transect_ylim: tuple[float, float] | None = None,
         zlim: tuple[float, float] | None = None,
         zlim_transect: tuple[float, float] | None = None,
         cmap_transect: str = "coolwarm",
@@ -1517,6 +1651,8 @@ def show_map_save(
             transect_dim1_index = transect_dim1_index,
             transect_dim2_index = transect_dim2_index,
             transect_line_kw = transect_line_kw,
+            transect_xlim = transect_xlim,
+            transect_ylim = transect_ylim,
             zlim = zlim,
             zlim_transect = zlim_transect,
             cmap_transect = cmap_transect,
@@ -1540,7 +1676,7 @@ def show_map_save(
             fig = res[0]
             # Save image in /plot folder
             if check_if_exist:
-                filename = _check_filename(filepath=filename, extension=".png")
+                filename = check_filename(filepath=filename, extension=".png")
             else:
                 filename = filename.with_suffix(".png")
                 
@@ -1583,7 +1719,21 @@ def show_map_interactive_Jupyter(
         gridlabel_kw: dict | None = None,
         path: str = "",
         check_if_exist: bool = True,
+        transect_show: bool = False,
+        transect_fixed_dim: str | None = None,
+        transect_dim1_index: int | None = None,
+        transect_dim2_index: int | None = None,
         transect_line_kw: dict | None = None,
+        xlim: tuple[float, float] | None = None,
+        ylim: tuple[float, float] | None = None,
+        transect_xlim: tuple[float, float] | None = None,
+        transect_ylim: tuple[float, float] | None = None,
+        zlim: tuple[float, float] | None = None,
+        zlim_transect: tuple[float, float] | None = None,
+        cmap_transect: str = "coolwarm",
+        fix_cbar_transect: bool = False,
+        vmin_transect: float | None = None,
+        vmax_transect: float | None = None,
         pcolor_transect_kw: dict | None = None,
         cbar_transect_kw: dict | None = None,
         cbarlabel_transect_kw: dict | None = None,
@@ -1723,60 +1873,65 @@ def show_map_interactive_Jupyter(
             )
         # xlim slider
         xlim_toggle = widgets.ToggleButton(
-            value=False, description='xlim',
-            layout=widgets.Layout(width='90px', margin='0 1px 0 0')
+            value = xlim is not None, description = 'xlim',
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
         )
         xmin = float(xdata.min().item())
         xmax = float(xdata.max().item())
         x_step = 0.1 if (xmax - xmin) < 100 else 1.0
+        xlim1_val = xlim[0] if xlim is not None else xmin
+        xlim2_val = xlim[1] if xlim is not None else xmax
         xlim1_slider = widgets.BoundedFloatText(
-                min = xmin,
-                max = xmax,
-                step = x_step,
-                value = xmin,
-                description = "xmin",
-                style={'description_width': '35px'},
-                layout = widgets.Layout(width='90px', margin='0 1px 0 0')
-            )
+            min = min(xmin, xlim1_val),
+            max = max(xmax, xlim1_val),
+            step = x_step,
+            value = xlim1_val,
+            description = "xmin",
+            style = {'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
         xlim2_slider = widgets.BoundedFloatText(
-                min = xmin,
-                max = xmax,
-                step = x_step,
-                value = xmax,
-                description = "xmax",
-                style={'description_width': '35px'},
-                layout = widgets.Layout(width='90px', margin='0 1px 0 0')
-            )
+            min = min(xmin, xlim2_val),
+            max = max(xmax, xlim2_val),
+            step = x_step,
+            value = xlim2_val,
+            description = "xmax",
+            style = {'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
         # ylim slider
         ylim_toggle = widgets.ToggleButton(
-            value=False, description='ylim',
-            layout=widgets.Layout(width='90px', margin='0 1px 0 0')
+            value = ylim is not None, description = 'ylim',
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
         )
         ymin = float(ydata.min().item())
         ymax = float(ydata.max().item())
         y_step = 0.1 if (ymax - ymin) < 100 else 1.0
+        ylim1_val = ylim[0] if ylim is not None else ymin
+        ylim2_val = ylim[1] if ylim is not None else ymax
         ylim1_slider = widgets.BoundedFloatText(
-                min = ymin,
-                max = ymax,
-                step = y_step,
-                value = ymin,
-                description = "ymin",
-                style={'description_width': '35px'},
-                layout = widgets.Layout(width='90px', margin='0 1px 0 0')
-            )
+            min = min(ymin, ylim1_val),
+            max = max(ymax, ylim1_val),
+            step = y_step,
+            value = ylim1_val,
+            description = "ymin",
+            style = {'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
         ylim2_slider = widgets.BoundedFloatText(
-                min = ymin,
-                max = ymax,
-                step = y_step,
-                value = ymax,
-                description = "ymax",
-                style={'description_width': '35px'},
-                layout = widgets.Layout(width='90px', margin='0 1px 0 0')
-            )
+            min = min(ymin, ylim2_val),
+            max = max(ymax, ylim2_val),
+            step = y_step,
+            value = ylim2_val,
+            description = "ymax",
+            style = {'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
         # zlim slider (for transect vertical axis)
+        target_zlim = zlim_transect if zlim_transect is not None else zlim
         zlim_toggle = widgets.ToggleButton(
-            value=False, description='zlim',
-            layout=widgets.Layout(width='90px', margin='0 1px 0 0')
+            value = target_zlim is not None, description = 'zlim',
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
         )
         if zdata is not None:
             zmin = float(zdata.min().item())
@@ -1788,22 +1943,24 @@ def show_map_interactive_Jupyter(
             zmin, zmax = 0.0, 10000.0
 
         z_step = 0.1 if (zmax - zmin) < 100 else 10.0
+        zlim1_val = target_zlim[0] if target_zlim is not None else zmin
+        zlim2_val = target_zlim[1] if target_zlim is not None else zmax
         zlim1_slider = widgets.BoundedFloatText(
-            min = zmin,
-            max = zmax,
+            min = min(zmin, zlim1_val),
+            max = max(zmax, zlim1_val),
             step = z_step,
-            value = zmin,
+            value = zlim1_val,
             description = "zmin",
-            style={'description_width': '35px'},
+            style = {'description_width': '35px'},
             layout = widgets.Layout(width='90px', margin='0 1px 0 0')
         )
         zlim2_slider = widgets.BoundedFloatText(
-            min = zmin,
-            max = zmax,
+            min = min(zmin, zlim2_val),
+            max = max(zmax, zlim2_val),
             step = z_step,
-            value = zmax,
+            value = zlim2_val,
             description = "zmax",
-            style={'description_width': '35px'},
+            style = {'description_width': '35px'},
             layout = widgets.Layout(width='90px', margin='0 1px 0 0')
         )
 
@@ -1865,16 +2022,17 @@ def show_map_interactive_Jupyter(
         #    TRANSECT WIDGETS
         # =========================
         transect_checkbox = widgets.ToggleButton(
-            value = False,
+            value = transect_show,
             description = 'Transect',
             button_style = '',
             icon = 'check',
             layout = widgets.Layout(width='140px', margin='0 1px 0 0')
         )
 
+        initial_fix_x = (transect_fixed_dim in [dim_x, "x", "dim1"]) if transect_fixed_dim is not None else False
         fix_dim_checkbox = widgets.ToggleButton(
-            value = False,
-            description = f'Fix {dim_y}',
+            value = initial_fix_x,
+            description = f'Fix {dim_x}' if initial_fix_x else f'Fix {dim_y}',
             button_style = '',
             icon = 'check',
             layout = widgets.Layout(width='140px', margin='0 1px 0 0')
@@ -1891,11 +2049,14 @@ def show_map_interactive_Jupyter(
         dim1_max = len(xdata) - 1 if hasattr(xdata, '__len__') else 0
         dim2_max = len(ydata) - 1 if hasattr(ydata, '__len__') else 0
 
+        initial_dim1 = transect_dim1_index if transect_dim1_index is not None else max(0, dim1_max // 2)
+        initial_dim2 = transect_dim2_index if transect_dim2_index is not None else max(0, dim2_max // 2)
+
         dim1_slider = widgets.BoundedIntText(
             min = 0,
             max = max(0, dim1_max),
             step = 1 if dim1_max > 0 else 0,
-            value = max(0, dim1_max // 2),
+            value = max(0, min(initial_dim1, dim1_max)),
             description = dim_x,
             style = {'description_width': '50px'},
             layout = widgets.Layout(width='140px', margin='0 1px 0 0')
@@ -1905,7 +2066,7 @@ def show_map_interactive_Jupyter(
             min = 0,
             max = max(0, dim2_max),
             step = 1 if dim2_max > 0 else 0,
-            value = max(0, dim2_max // 2),
+            value = max(0, min(initial_dim2, dim2_max)),
             description = dim_y,
             style = {'description_width': '50px'},
             layout = widgets.Layout(width='140px', margin='0 1px 0 0')
@@ -1913,7 +2074,7 @@ def show_map_interactive_Jupyter(
 
         # Transect Colorbar widgets
         fix_cbar_transect_checkbox = widgets.ToggleButton(
-            value = False,
+            value = fix_cbar_transect,
             description = "Fix cbar (T)",
             button_style = '',
             icon = 'check',
@@ -1921,7 +2082,7 @@ def show_map_interactive_Jupyter(
         )
 
         cmap_transect_text = widgets.Text(
-            value = "coolwarm",
+            value = cmap_transect,
             description = "cmap (T)",
             style = {'description_width': '60px'},
             layout = widgets.Layout(width='140px', margin='0 1px 0 0')
@@ -1931,7 +2092,7 @@ def show_map_interactive_Jupyter(
             min = -1000000,
             max = 1000000,
             step = 0.1,
-            value = 0,
+            value = vmin_transect if vmin_transect is not None else 0,
             description = "vmin (T)",
             style = {'description_width': '55px'},
             layout = widgets.Layout(width='140px', margin='0 1px 0 0')
@@ -1941,12 +2102,65 @@ def show_map_interactive_Jupyter(
             min = -1000000,
             max = 1000000,
             step = 0.1,
-            value = 0,
+            value = vmax_transect if vmax_transect is not None else 0,
             description = "vmax (T)",
             style = {'description_width': '55px'},
             layout = widgets.Layout(width='140px', margin='0 1px 0 0')
         )
-        
+
+        # Transect length (xlim / ylim) widgets
+        transect_xlim_toggle = widgets.ToggleButton(
+            value = transect_xlim is not None,
+            description = 'xlim (T)',
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
+        tx1_val = transect_xlim[0] if transect_xlim is not None else xmin
+        tx2_val = transect_xlim[1] if transect_xlim is not None else xmax
+        transect_xlim1_slider = widgets.BoundedFloatText(
+            min = min(xmin, tx1_val),
+            max = max(xmax, tx1_val),
+            step = x_step,
+            value = tx1_val,
+            description = "xmin",
+            style = {'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
+        transect_xlim2_slider = widgets.BoundedFloatText(
+            min = min(xmin, tx2_val),
+            max = max(xmax, tx2_val),
+            step = x_step,
+            value = tx2_val,
+            description = "xmax",
+            style = {'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
+
+        transect_ylim_toggle = widgets.ToggleButton(
+            value = transect_ylim is not None,
+            description = 'ylim (T)',
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
+        ty1_val = transect_ylim[0] if transect_ylim is not None else ymin
+        ty2_val = transect_ylim[1] if transect_ylim is not None else ymax
+        transect_ylim1_slider = widgets.BoundedFloatText(
+            min = min(ymin, ty1_val),
+            max = max(ymax, ty1_val),
+            step = y_step,
+            value = ty1_val,
+            description = "ymin",
+            style = {'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
+        transect_ylim2_slider = widgets.BoundedFloatText(
+            min = min(ymin, ty2_val),
+            max = max(ymax, ty2_val),
+            step = y_step,
+            value = ty2_val,
+            description = "ymax",
+            style = {'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
+
         # Organize widgets side by side using HBox
         vbox1 = widgets.VBox([variable_dropdown, altitude_slider, time_slider])
         vbox2 = widgets.VBox([contour_checkbox1, label_checkbox1, contour_dropdown1])
@@ -1959,10 +2173,12 @@ def show_map_interactive_Jupyter(
         vbox9 = widgets.VBox([zlim_toggle, zlim1_slider, zlim2_slider])
         vbox10 = widgets.VBox([transect_checkbox, fix_dim_checkbox, dim1_slider, dim2_slider])
         vbox11 = widgets.VBox([fix_cbar_transect_checkbox, cmap_transect_text, vmax_transect_slider, vmin_transect_slider])
+        vbox12 = widgets.VBox([transect_xlim_toggle, transect_xlim1_slider, transect_xlim2_slider])
+        vbox13 = widgets.VBox([transect_ylim_toggle, transect_ylim1_slider, transect_ylim2_slider])
 
         # Group all widgets together with wrapping layout
         controls_vbox = widgets.HBox(
-            [vbox1, vbox2, vbox3, vbox4, vbox5, vbox6, vbox7, vbox8, vbox9, vbox10, vbox11],
+            [vbox1, vbox2, vbox3, vbox4, vbox5, vbox6, vbox7, vbox8, vbox9, vbox10, vbox11, vbox12, vbox13],
             layout=widgets.Layout(flex_wrap='wrap')
         )
         
@@ -2022,6 +2238,8 @@ def show_map_interactive_Jupyter(
                 transect_dim1_index = dim1_slider.value,
                 transect_dim2_index = dim2_slider.value,
                 transect_line_kw = transect_line_kw,
+                transect_xlim = (transect_xlim1_slider.value, transect_xlim2_slider.value) if transect_xlim_toggle.value else None,
+                transect_ylim = (transect_ylim1_slider.value, transect_ylim2_slider.value) if transect_ylim_toggle.value else None,
                 zlim = (zlim1_slider.value, zlim2_slider.value) if zlim_toggle.value else None,
                 cmap_transect = cmap_transect_text.value,
                 fix_cbar_transect = fix_cbar_transect_checkbox.value,
@@ -2067,9 +2285,10 @@ def show_map_interactive_Jupyter(
                 contour2_label  = kw["contour2_label"],
                 mask_show       = kw["mask_show"],
                 mask_threshold  = kw["mask_threshold"],
-                vmin            = kw["vmin"], vmax=kw["vmax"],
-                xlim            = (kw["xlim1"], kw["xlim2"]) if xlim_toggle.value else None,
-                ylim            = (kw["ylim1"], kw["ylim2"]) if ylim_toggle.value else None,
+                vmin            = kw["vmin"], 
+                vmax            = kw["vmax"],
+                xlim            = (kw["xlim1"], kw["xlim2"]) if kw["use_xlim"] else None,
+                ylim            = (kw["ylim1"], kw["ylim2"]) if kw["use_ylim"] else None,
                 figsize         = figsize, 
                 dpi             = dpi, 
                 aspect          = aspect,
@@ -2079,7 +2298,7 @@ def show_map_interactive_Jupyter(
                 cbarticks_kw    = cbarticks_kw,
                 title_kw        = title_kw,
                 xlabel_kw       = xlabel_kw, 
-                ylabel_kw       = ylabel_kw,
+                ylabel_kw       = ylabel_kw, 
                 xticks_kw       = xticks_kw, 
                 yticks_kw       = yticks_kw,
                 contour1_kw     = contour1_kw, 
@@ -2095,7 +2314,9 @@ def show_map_interactive_Jupyter(
                 transect_dim1_index = kw["dim1_index"],
                 transect_dim2_index = kw["dim2_index"],
                 transect_line_kw = transect_line_kw,
-                zlim            = (kw["zlim1"], kw["zlim2"]) if zlim_toggle.value else None,
+                transect_xlim   = (kw["transect_xlim1"], kw["transect_xlim2"]) if kw["use_transect_xlim"] else None,
+                transect_ylim   = (kw["transect_ylim1"], kw["transect_ylim2"]) if kw["use_transect_ylim"] else None,
+                zlim            = (kw["zlim1"], kw["zlim2"]) if kw["use_zlim"] else None,
                 cmap_transect   = kw["cmap_transect"],
                 fix_cbar_transect = kw["fix_cbar_transect"],
                 vmin_transect   = kw["vmin_transect"],
@@ -2132,10 +2353,13 @@ def show_map_interactive_Jupyter(
             mask_threshold  = mask_slider,
             vmin            = vmin_slider,
             vmax            = vmax_slider,
+            use_xlim        = xlim_toggle,
             xlim1           = xlim1_slider,
             xlim2           = xlim2_slider,
+            use_ylim        = ylim_toggle,
             ylim1           = ylim1_slider,
             ylim2           = ylim2_slider,
+            use_zlim        = zlim_toggle,
             zlim1           = zlim1_slider,
             zlim2           = zlim2_slider,
             transect_show   = transect_checkbox,
@@ -2146,6 +2370,12 @@ def show_map_interactive_Jupyter(
             cmap_transect   = cmap_transect_text,
             vmin_transect   = vmin_transect_slider,
             vmax_transect   = vmax_transect_slider,
+            use_transect_xlim = transect_xlim_toggle,
+            transect_xlim1  = transect_xlim1_slider,
+            transect_xlim2  = transect_xlim2_slider,
+            use_transect_ylim = transect_ylim_toggle,
+            transect_ylim1  = transect_ylim1_slider,
+            transect_ylim2  = transect_ylim2_slider,
         )
         
         # Display all widgets in a clean layout
@@ -2156,7 +2386,7 @@ def show_map_interactive_Jupyter(
         print(f"show_map_interactive_Jupyter failed\n{traceback.format_exc()}")
         return None
 
-def _plotly_3D(
+def plotly_3D(
         x2d: np.ndarray,
         y2d: np.ndarray,
         z2d: np.ndarray,
@@ -2337,7 +2567,7 @@ def _plotly_3D(
 #-----------------------------------------------------------------------------
 # Animations (MP4, GIF)
 #-----------------------------------------------------------------------------
-def _panel(
+def panel(
     fig,
     ax,
     plot_fn = None,
@@ -2386,28 +2616,28 @@ def _panel(
         )
 
     if common_kw.get("title_kw", {}).get("label") is None:
-        common_kw.setdefault("title_kw", {})["label"] = _build_title(
+        common_kw.setdefault("title_kw", {})["label"] = build_title(
             data=data, dim_time=dim_time, 
             it=it, dim_z=dim_z, iz=iz,
             contours=contours, subtitles=subtitles,
         )
     
-    data_it = _safe_slice(arr=data, it=it, dim_time=dim_time, dim_z=dim_z, iz=iz)
+    data_it = safe_slice(arr=data, it=it, dim_time=dim_time, dim_z=dim_z, iz=iz)
 
     if "cbarlabel_kw" not in map_kw:
         map_kw["cbarlabel_kw"] = {}
     if "label" not in map_kw["cbarlabel_kw"]:
         map_kw["cbarlabel_kw"]["label"] = f"{data.attrs.get("long_name", "").strip()} [{data.attrs.get("units", "").strip()}]"
 
-    fig, ax, cbar = _map(
+    fig, ax, cbar = map(
         x=x, y=y, data=data_it,
         fig=fig, ax=ax,
         **map_kw, **common_kw,
     )
 
     for c, c_kw in zip(contours, contours_kw):
-        c_it = _safe_slice(arr=c, it=it, dim_time=dim_time, dim_z=dim_z, iz=iz)
-        fig, ax = _contour(
+        c_it = safe_slice(arr=c, it=it, dim_time=dim_time, dim_z=dim_z, iz=iz)
+        fig, ax = contour(
             x = x, 
             y = y, 
             contour = c_it if contour_label else c_it>0,
@@ -2419,7 +2649,7 @@ def _panel(
 
     return fig, ax, cbar
 
-def _frame(
+def frame(
     it: int,
     panels: list[dict],
     figsize: tuple = (25, 15),
@@ -2429,7 +2659,7 @@ def _frame(
     ):
     """
     Draw a full figure with 1..N panels, for time index `it`.
-    Each entry in `panels` is a dict of kwargs forwarded to `_panel`.
+    Each entry in `panels` is a dict of kwargs forwarded to `panel`.
     
     panel_groups: list of lists specifying which panels share axes.
     Example: panel_groups=[[0, 1], [2]] means panels 0&1 on same ax, 
@@ -2448,7 +2678,7 @@ def _frame(
         num_groups = len(panel_groups)
 
         # Each panel may request project=True with its own map_crs (passed
-        # via common_kw, since that's what _panel forwards into _map). The
+        # via common_kw, since that's what panel forwards into map). The
         # axis for a projected panel must be a GeoAxes built with that crs
         # up front — plt.subplots can't make all-plain axes and then turn
         # one into a GeoAxes after the fact.
@@ -2489,14 +2719,14 @@ def _frame(
         for ax, group in zip(axes, panel_groups):
             for panel_idx in group:
                 spec = panels[panel_idx]
-                fig, ax, cbar = _panel(it=it, fig=fig, ax=ax, **spec)
+                fig, ax, cbar = panel(it=it, fig=fig, ax=ax, **spec)
 
         return fig
     except Exception:
-        print(f"_frame failed\n{traceback.format_exc()}")
+        print(f"frame failed\n{traceback.format_exc()}")
         return None
 
-def _animate(
+def animate(
     plot_fn,
     plot_fn_kw: dict,
     times: np.ndarray,
@@ -2542,21 +2772,21 @@ def _animate(
         # =========================
         #           SAVE
         # =========================
-        def _save_output(ext, **kw):
-            file = _check_filename(filepath=frames_dir/filename, extension=ext)
+        def save_output(ext, **kw):
+            file = check_filename(filepath=frames_dir/filename, extension=ext)
             imageio.imwrite(file, frames, fps=fps, **kw)
             print(f"Saved: {file}")
 
         if output_fmt == "gif":
-            _save_output(".gif")
+            save_output(".gif")
         elif output_fmt == "mp4":
-            _save_output(".mp4", plugin="pyav", codec="libopenh264")
+            save_output(".mp4", plugin="pyav", codec="libopenh264")
         else:
-            _save_output(".gif")
-            _save_output(".mp4", plugin="pyav", codec="libopenh264")
+            save_output(".gif")
+            save_output(".mp4", plugin="pyav", codec="libopenh264")
 
         return None
     except Exception:
-        print(f"_animate failed\n{traceback.format_exc()}")
+        print(f"animate failed\n{traceback.format_exc()}")
         return None
 

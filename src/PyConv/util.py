@@ -57,7 +57,7 @@ def log_error(custom_message, exception, file):
 # =============================================================================
 
 @nb.njit(fastmath=True)
-def _dsu_find_nb(parent, i):
+def dsu_find_nb(parent, i):
     """Finds the representative root of label `i` with path compression."""
     root = i
     while root != parent[root]:
@@ -72,16 +72,16 @@ def _dsu_find_nb(parent, i):
 
 
 @nb.njit(fastmath=True)
-def _dsu_union_nb(parent, i, j):
+def dsu_union_nb(parent, i, j):
     """Unites sets containing labels `i` and `j`."""
-    ri = _dsu_find_nb(parent, i)
-    rj = _dsu_find_nb(parent, j)
+    ri = dsu_find_nb(parent, i)
+    rj = dsu_find_nb(parent, j)
     if ri != rj:
         parent[rj] = ri
 
 
 @nb.njit(fastmath=True)
-def _numba_merge_labels_nb(labels):
+def numba_merge_labels_nb(labels):
     """Fast 8-connectivity adjacent label merger using Numba DSU."""
     ny, nx = labels.shape
     max_lbl = 0
@@ -103,22 +103,22 @@ def _numba_merge_labels_nb(labels):
                 continue
             # Right neighbor
             if x + 1 < nx and labels[y, x + 1] != 0:
-                _dsu_union_nb(parent, cur, labels[y, x + 1])
+                dsu_union_nb(parent, cur, labels[y, x + 1])
             # Downward neighbors
             if y + 1 < ny:
                 if labels[y + 1, x] != 0:
-                    _dsu_union_nb(parent, cur, labels[y + 1, x])
+                    dsu_union_nb(parent, cur, labels[y + 1, x])
                 if x + 1 < nx and labels[y + 1, x + 1] != 0:
-                    _dsu_union_nb(parent, cur, labels[y + 1, x + 1])
+                    dsu_union_nb(parent, cur, labels[y + 1, x + 1])
                 if x - 1 >= 0 and labels[y + 1, x - 1] != 0:
-                    _dsu_union_nb(parent, cur, labels[y + 1, x - 1])
+                    dsu_union_nb(parent, cur, labels[y + 1, x - 1])
 
     # Apply root labels to all pixels
     new_labels = np.empty((ny, nx), dtype=labels.dtype)
     for y in range(ny):
         for x in range(nx):
             if labels[y, x] != 0:
-                new_labels[y, x] = _dsu_find_nb(parent, labels[y, x])
+                new_labels[y, x] = dsu_find_nb(parent, labels[y, x])
             else:
                 new_labels[y, x] = 0
 
@@ -126,7 +126,7 @@ def _numba_merge_labels_nb(labels):
 
 
 @nb.njit(fastmath=True)
-def _numba_merge_labels_periodic_nb(labels):
+def numba_merge_labels_periodic_nb(labels):
     """Fast periodic boundary label merger using Numba DSU."""
     ny, nx = labels.shape
     max_lbl = 0
@@ -145,28 +145,28 @@ def _numba_merge_labels_periodic_nb(labels):
         l_lbl = labels[y, 0]
         r_lbl = labels[y, nx - 1]
         if l_lbl != 0 and r_lbl != 0:
-            _dsu_union_nb(parent, l_lbl, r_lbl)
+            dsu_union_nb(parent, l_lbl, r_lbl)
 
     # Connect top (y=0) and bottom (y=ny-1) edges
     for x in range(nx):
         t_lbl = labels[0, x]
         b_lbl = labels[ny - 1, x]
         if t_lbl != 0 and b_lbl != 0:
-            _dsu_union_nb(parent, t_lbl, b_lbl)
+            dsu_union_nb(parent, t_lbl, b_lbl)
 
     # Apply root labels
     new_labels = np.empty((ny, nx), dtype=labels.dtype)
     for y in range(ny):
         for x in range(nx):
             if labels[y, x] != 0:
-                new_labels[y, x] = _dsu_find_nb(parent, labels[y, x])
+                new_labels[y, x] = dsu_find_nb(parent, labels[y, x])
             else:
                 new_labels[y, x] = 0
 
     return new_labels
 
 
-def _merge_labels(labels):
+def merge_labels(labels):
     """
     Merge diagonally and directly adjacent labels within the domain.
     Accelerated with Numba Disjoint Set Union (DSU) algorithm.
@@ -184,7 +184,7 @@ def _merge_labels(labels):
     try:
         # High-performance Numba implementation
         labels_np = np.asarray(labels)
-        return _numba_merge_labels_nb(labels_np)
+        return numba_merge_labels_nb(labels_np)
 
         # =====================================================================
         # ANCIENT CODE (Kept for reference)
@@ -239,11 +239,11 @@ def _merge_labels(labels):
         # return new_labels
         # =====================================================================
     except Exception:
-        print(f"_merge_labels failed\n{traceback.format_exc()}")
+        print(f"merge_labels failed\n{traceback.format_exc()}")
         return
 
 
-def _merge_labels_periodic(labels):
+def merge_labels_periodic(labels):
     """
     Merge labels across periodic boundaries to ensure continuity.
     This prevents counting objects multiple times at the periodic boundaries.
@@ -262,7 +262,7 @@ def _merge_labels_periodic(labels):
     try:
         # High-performance Numba implementation
         labels_np = np.asarray(labels)
-        return _numba_merge_labels_periodic_nb(labels_np)
+        return numba_merge_labels_periodic_nb(labels_np)
 
         # =====================================================================
         # ANCIENT CODE (Kept for reference)
@@ -318,7 +318,7 @@ def _merge_labels_periodic(labels):
         return
 
 
-def _keep_touching_labels(A: xr.DataArray, B: xr.DataArray):
+def keep_touching_labels(A: xr.DataArray, B: xr.DataArray):
     """
     Filter labels in A to keep only those that are touching labels in B.
     A and B must have the same dimensions and must be labeled arrays.
@@ -404,7 +404,7 @@ def create_discrete_colormap(cmap="coolwarm", num_colors=10):
         return LinearSegmentedColormap.from_list(f"{cmap}_discrete", colors, N=num_colors)
 
 
-def _dz(z: xr.DataArray, add_0: bool = True, units: str = ""):
+def dz(z: xr.DataArray, add_0: bool = True, units: str = ""):
     """
     Compute height difference between each altitude, accounting for the first layer z0 != 0.
 

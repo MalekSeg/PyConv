@@ -16,7 +16,7 @@ from PyConv import util
 # =============================================================================
 
 @nb.njit
-def _numba_composite_nb(field_3d, centers_2d, sw, periodic):
+def numba_composite_nb(field_3d, centers_2d, sw, periodic):
     """
     Fast Numba composite of a 3D field (nz, ny, nx) around 2D centers (ny, nx).
     Returns (count, comp_array).
@@ -45,7 +45,7 @@ def _numba_composite_nb(field_3d, centers_2d, sw, periodic):
 
 
 @nb.njit
-def _numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
+def numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
     """
     Fast Numba composite of a 4D field (nt, nz, ny, nx) around 3D centers (nt, ny, nx).
     Returns (total_count, comp_array).
@@ -75,7 +75,7 @@ def _numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
 
 
 @nb.njit
-def _numba_composite_mask_nb(mask_2d, centers_2d, sw, periodic):
+def numba_composite_mask_nb(mask_2d, centers_2d, sw, periodic):
     """
     Fast Numba composite of a 2D mask/field (ny, nx) around 2D centers (ny, nx).
     Returns (comp_sum, n_centers, nvalid, ntrue).
@@ -108,7 +108,7 @@ def _numba_composite_mask_nb(mask_2d, centers_2d, sw, periodic):
 
 
 @nb.njit
-def _numba_composite_mask_times_nb(mask_3d, centers_3d, sw, periodic):
+def numba_composite_mask_times_nb(mask_3d, centers_3d, sw, periodic):
     """
     Fast Numba composite of a 3D mask/field (nt, ny, nx) around 3D centers (nt, ny, nx).
     Returns (comp_sum, ntot, nvalid_tot, ntrue_tot).
@@ -142,7 +142,7 @@ def _numba_composite_mask_times_nb(mask_3d, centers_3d, sw, periodic):
 
 
 @nb.njit
-def _numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
+def numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
     """
     Fast Numba Hovmöller composite of a 3D field (nt, ny, nx) around 3D centers (nt, ny, nx).
     Returns (count, hov_2d).
@@ -174,7 +174,7 @@ def _numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
     return count, hov
 
 
-def _roll_and_slice(
+def roll_and_slice(
     arr: xr.DataArray,
     dim1: str,
     ix: int,
@@ -248,7 +248,7 @@ def _roll_and_slice(
         return arr.isel({dim1: slice(i_start, i_end)})
 
 
-def _composite(
+def composite(
     dim_transect1: str,
     dim_transect2: str,
     dim_fixed: str,
@@ -360,7 +360,7 @@ def _composite(
         field_3d = field.transpose(dim_transect2, dim_fixed, dim_transect1).values.astype(np.float64)
         centers_2d = centers.transpose(dim_fixed, dim_transect1).values.astype(bool)
 
-        count, comp_vals = _numba_composite_nb(field_3d, centers_2d, int(sw), bool(periodic))
+        count, comp_vals = numba_composite_nb(field_3d, centers_2d, int(sw), bool(periodic))
 
         if count == 0:
             return 0, None
@@ -400,7 +400,7 @@ def _composite(
         #     i_transect1 = point[dim_transect1]
         #
         #     window = field.isel({dim_fixed: i_fixed})
-        #     sample = _roll_and_slice(
+        #     sample = roll_and_slice(
         #         arr=window, dim1=dim_transect1,
         #         ix=i_transect1, cx=cx, sw=sw,
         #         nx=nx, periodic=periodic,
@@ -425,7 +425,7 @@ def _composite(
         return None, None
 
 
-def _composite_times(
+def composite_times(
     dim_transect1: str,
     dim_transect2: str,
     dim_fixed: str,
@@ -543,7 +543,7 @@ def _composite_times(
         field_4d = field.transpose(dim_time, dim_transect2, dim_fixed, dim_transect1).values.astype(np.float64)
         centers_3d = centers.transpose(dim_time, dim_fixed, dim_transect1).values.astype(bool)
 
-        count_tot, comp_vals = _numba_composite_times_nb(field_4d, centers_3d, int(sw), bool(periodic))
+        count_tot, comp_vals = numba_composite_times_nb(field_4d, centers_3d, int(sw), bool(periodic))
 
         if count_tot == 0:
             return 0, None
@@ -574,7 +574,7 @@ def _composite_times(
         # )
         # count_tot = 0
         # for it in range(len(field[dim_time])):
-        #     count0, comp0 = _composite(
+        #     count0, comp0 = composite(
         #         dim_transect1 = dim_transect1,
         #         dim_transect2 = dim_transect2,
         #         dim_fixed     = dim_fixed,
@@ -600,7 +600,7 @@ def _composite_times(
         return None, None
 
 
-def _composite_mask(
+def composite_mask(
     dim1: str,
     dim2: str,
     mask: xr.DataArray,
@@ -711,7 +711,7 @@ def _composite_mask(
         mask_2d = mask.transpose(dim2, dim1).values.astype(np.float64)
         centers_2d = centers.transpose(dim2, dim1).values.astype(bool)
 
-        comp, n, nvalid, ntrue = _numba_composite_mask_nb(mask_2d, centers_2d, int(sw), bool(periodic))
+        comp, n, nvalid, ntrue = numba_composite_mask_nb(mask_2d, centers_2d, int(sw), bool(periodic))
 
         # =====================================================================
         # ANCIENT CODE (Kept for reference)
@@ -724,7 +724,7 @@ def _composite_mask(
         # yc, xc = np.where(centers.values)
         # for iy, ix in zip(yc, xc):
         #     row = mask.isel({dim2: iy})
-        #     sample = _roll_and_slice(
+        #     sample = roll_and_slice(
         #         arr=row, dim1=dim1,
         #         ix=ix, cx=cx, sw=sw,
         #         nx=nx, periodic=periodic,
@@ -762,7 +762,7 @@ def _composite_mask(
         return None, 0, None, None
 
 
-def _composite_mask_times(
+def composite_mask_times(
     dim1: str,
     dim2: str,
     dim_time: str,
@@ -879,7 +879,7 @@ def _composite_mask_times(
         mask_3d = mask.transpose(dim_time, dim2, dim1).values.astype(np.float64)
         centers_3d = centers.transpose(dim_time, dim2, dim1).values.astype(bool)
 
-        comp_sum, ntot, nvalid_tot, ntrue_tot = _numba_composite_mask_times_nb(
+        comp_sum, ntot, nvalid_tot, ntrue_tot = numba_composite_mask_times_nb(
             mask_3d, centers_3d, int(sw), bool(periodic)
         )
 
@@ -891,7 +891,7 @@ def _composite_mask_times(
         # nvalid_tot  = np.zeros(len(x_lags), dtype=float)
         # ntrue_tot   = np.zeros(len(x_lags), dtype=float)
         # for it in range(len(mask[dim_time])):
-        #     comp0, n0, nvalid0, ntrue0 = _composite_mask(
+        #     comp0, n0, nvalid0, ntrue0 = composite_mask(
         #         dim1     = dim1,
         #         dim2     = dim2,
         #         mask     = mask.isel({dim_time: it}),
@@ -967,7 +967,7 @@ def _composite_mask_times(
         return None, 0, None, None
 
 
-def _wlift(
+def wlift(
         dim_x: str,
         dim_z: str,
         x: xr.DataArray,
@@ -1023,14 +1023,14 @@ def _wlift(
         izshear = max(1, int(np.argmax((z >= zshear).values)))
     else:
         if verbose:
-            print(f"Warning (_wlift): No z >= zshear ({zshear}m) found in z coordinate, setting izshear to len(z)")
+            print(f"Warning (wlift): No z >= zshear ({zshear}m) found in z coordinate, setting izshear to len(z)")
         izshear = len(z)
 
     profile = U_profile.isel({dim_z: slice(0, izshear)})
     shear   = profile.differentiate(dim_z).mean() * 1e3
 
-    dx = util._dz(x, add_0=False)[0]
-    dz = util._dz(z)
+    dx = util.dz(x, add_0=False)[0]
+    dz = util.dz(z)
     x_width = nx * dx
 
     if zwlift is None:
@@ -1038,14 +1038,14 @@ def _wlift(
             zwlift = float(np.nanmax(comp_hcp.values))
         else:
             if verbose:
-                print("Warning (_wlift): zwlift is None and comp_hcp is all NaN, cannot determine zwlift.")
+                print("Warning (wlift): zwlift is None and comp_hcp is all NaN, cannot determine zwlift.")
             zwlift = None
 
     if zwlift is not None and not np.isnan(zwlift):
         raw_i_zwlift = int(np.argmin(np.abs(z - zwlift).values))
         if raw_i_zwlift >= len(dz):
             if verbose:
-                print(f"Warning (_wlift): i_zwlift ({raw_i_zwlift}) >= len(dz) ({len(dz)}), clamped to {len(dz) - 1}")
+                print(f"Warning (wlift): i_zwlift ({raw_i_zwlift}) >= len(dz) ({len(dz)}), clamped to {len(dz) - 1}")
             i_zwlift = len(dz) - 1
         else:
             i_zwlift = raw_i_zwlift
@@ -1063,7 +1063,7 @@ def _wlift(
 
     if len(ix) == 0:
         if verbose:
-            print("Warning (_wlift): comp_hcp has no valid values (all NaN), cannot determine lifting position; returning NaNs.")
+            print("Warning (wlift): comp_hcp has no valid values (all NaN), cannot determine lifting position; returning NaNs.")
         return (dx, dz, None, None, i_zwlift,
             None, None, x_width, zbot, z_height,
             np.nan, np.nan, np.nan, np.nan,
@@ -1075,28 +1075,28 @@ def _wlift(
     if shear <= -shear_threshold:
         if ix[0] - 1 < 0:
             if verbose:
-                print(f"Warning (_wlift): ix[0] - 1 = {ix[0] - 1} < 0 (cold pool at left boundary), clamped ix_wlift1 to 0")
+                print(f"Warning (wlift): ix[0] - 1 = {ix[0] - 1} < 0 (cold pool at left boundary), clamped ix_wlift1 to 0")
             ix_wlift1 = 0
         else:
             ix_wlift1 = ix[0] - 1
     elif shear >= shear_threshold:
         if len(ix) < nx:
             if verbose:
-                print(f"Warning (_wlift): len(ix)={len(ix)} < nx={nx}, clamped ix_wlift1 to ix[0]")
+                print(f"Warning (wlift): len(ix)={len(ix)} < nx={nx}, clamped ix_wlift1 to ix[0]")
             ix_wlift1 = ix[0]
         else:
             ix_wlift1 = ix[-nx]
     else:
         if ix[0] - 1 < 0:
             if verbose:
-                print(f"Warning (_wlift): ix[0] - 1 = {ix[0] - 1} < 0 (cold pool at left boundary), clamped ix_wlift1 to 0")
+                print(f"Warning (wlift): ix[0] - 1 = {ix[0] - 1} < 0 (cold pool at left boundary), clamped ix_wlift1 to 0")
             ix_wlift1 = 0
         else:
             ix_wlift1 = ix[0] - 1
 
         if len(ix) < nx:
             if verbose:
-                print(f"Warning (_wlift): len(ix)={len(ix)} < nx={nx}, clamped ix_wlift2 to ix[0]")
+                print(f"Warning (wlift): len(ix)={len(ix)} < nx={nx}, clamped ix_wlift2 to ix[0]")
             ix_wlift2 = ix[0]
         else:
             ix_wlift2 = ix[-nx]
@@ -1105,7 +1105,7 @@ def _wlift(
 
     if i_zwlift is None:
         if verbose:
-            print("Warning (_wlift): i_zwlift is None, falling back to index 0 for vertical level.")
+            print("Warning (wlift): i_zwlift is None, falling back to index 0 for vertical level.")
         i_zwlift = 0
         zbot = 0
         z_height = dz[0]
@@ -1134,7 +1134,7 @@ def _wlift(
         Ulift)
 
 
-def _hovmoller_composite(
+def hovmoller_composite(
     field: xr.DataArray,
     centers: xr.DataArray,
     dim_time: str,
@@ -1258,7 +1258,7 @@ def _hovmoller_composite(
         field_3d = field.transpose(dim_time, dim_fixed, dim_transect).values.astype(np.float64)
         centers_3d = centers.transpose(dim_time, dim_fixed, dim_transect).values.astype(bool)
 
-        count, hov_vals = _numba_hovmoller_composite_nb(
+        count, hov_vals = numba_hovmoller_composite_nb(
             field_3d, centers_3d, int(tw), int(sw), bool(periodic)
         )
 
@@ -1302,7 +1302,7 @@ def _hovmoller_composite(
         #             dim_time : slice(it - tw, it + tw + 1),
         #             dim_fixed: i_fixed,
         #         })
-        #         excerpt = _roll_and_slice(
+        #         excerpt = roll_and_slice(
         #             arr=field_window,
         #             dim1=dim_transect,
         #             ix=i_transect,
@@ -1327,7 +1327,7 @@ def _hovmoller_composite(
         return None, None
 
 
-def _find_angle_by_ray_integration(
+def find_angle_by_ray_integration(
     field: np.ndarray | xr.DataArray,
     coord_y: np.ndarray = None,
     coord_x: np.ndarray = None,

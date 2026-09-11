@@ -3,7 +3,7 @@ from skimage.measure import regionprops_table
 from scipy.ndimage import label, center_of_mass
 
 #The following routines compute the theoretical and observed Besag's L-functions given a 2D binary field of convective/non-convective points and provide the cloud-to-cloud nearest-neighbor distances for the computation of L_org/dL_org and I_org/RI_org.
-#Input and output parameters of the main routine _compute_organization_indices:
+#Input and output parameters of the main routine compute_organization_indices:
 
 #	INPUT PARAMETERS (via dictionary)
 #		dxy						grid resolution (assumed to be uniform in both directions)
@@ -27,7 +27,7 @@ from scipy.ndimage import label, center_of_mass
 #		Besag_obs			Besag's L-function derived from the distribution of the ncnv objects in the scene   	 	
 
 ##EXCLUSION OF CASES FOR WHICH INPUT ARGUMENTS CONFLICT/ARE NOT ACCOUNTED FOR BY THE PRESENT ROUTINES
-def _check_input(cnv_idx, periodic_BCs, periodic_zonal, binomial_continuous, binomial_discrete):
+def check_input(cnv_idx, periodic_BCs, periodic_zonal, binomial_continuous, binomial_discrete):
 	
 	if (periodic_BCs and periodic_zonal) or (binomial_continuous and binomial_discrete):
 		raise ValueError('--------CONFLICTING INPUT OPTIONS--------')
@@ -44,12 +44,12 @@ def _check_input(cnv_idx, periodic_BCs, periodic_zonal, binomial_continuous, bin
 		raise ValueError("--------The cloud mask must be binary--------")
 
 ##COMPUTATION OF WIDTH AND HEIGHT OF THE OBSERVATION WINDOW (DOMAIN)
-def _get_domain_dimensions(dxy, cnv_idx):
+def get_domain_dimensions(dxy, cnv_idx):
     ny, nx = cnv_idx.shape
     return nx, ny, (nx - 1) * dxy, (ny - 1) * dxy
 
 ##CYCLIC CONTINUATION OF THE DOMAIN IN CASE OF DOUBLY PERIODIC/ZONALLY PERIODIC BOUNDARY CONDITIONS  
-def _periodic_extend(cnv_idx, mode):
+def periodic_extend(cnv_idx, mode):
 	if mode == "full":
 		return np.block([[cnv_idx]*3]*3)
 	elif mode == "zonal":
@@ -59,7 +59,7 @@ def _periodic_extend(cnv_idx, mode):
 		return cnv_idx
 
 ##DETERMINATION OF CLOUD OBJECT NUMBER AND CENTROIDS
-def _get_centroids(cnv_idx, periodic_BCs, periodic_zonal, clustering_algo):
+def get_centroids(cnv_idx, periodic_BCs, periodic_zonal, clustering_algo):
     ny, nx = cnv_idx.shape
 	
 	#If four-connectivity clustering algorithms are applied, adjacent convective pixels (i.e., sharing a common side) are merged into a single one. If the domain is cyclic, aggregates on either sides of the domain are close to each other and identified as single ones if they are contiguous. If the domain is cyclic in the zonal but not in the meridional direction, this applies along the x axis only.
@@ -70,7 +70,7 @@ def _get_centroids(cnv_idx, periodic_BCs, periodic_zonal, clustering_algo):
             mode = "zonal"
         else:
             mode = None
-        mask = _periodic_extend(cnv_idx, mode)
+        mask = periodic_extend(cnv_idx, mode)
         
         #Identification of the clusters and computation of their centers of mass 
         labeled_array, num_features = label(mask)
@@ -98,7 +98,7 @@ def _get_centroids(cnv_idx, periodic_BCs, periodic_zonal, clustering_algo):
     return centroids, ncnv
 
 ##CONSTRUCTION OF THE ARRAY OF ALL POSSIBLE BASE POINTS (INCLUDING DUPLICATES IN CASE OF PERIODIC BOUNDARIES)
-def _duplicate_points(centroids, nx, ny, periodic_BCs, periodic_zonal):
+def duplicate_points(centroids, nx, ny, periodic_BCs, periodic_zonal):
     
     centroids = np.asarray(centroids)
     ncnv = len(centroids)
@@ -118,7 +118,7 @@ def _duplicate_points(centroids, nx, ny, periodic_BCs, periodic_zonal):
     return all_pts, all_ids
     
 ##DETERMINATION OF ALL-NEIGHBOR DISTANCES
-def _compute_neighbor_distances(base_pt, all_ids_base, all_pts, all_ids, dxy):
+def compute_neighbor_distances(base_pt, all_ids_base, all_pts, all_ids, dxy):
 
 	#The given cloud object base_pt is regarded as the base point and all its neighbors are considered. In case of cyclic boundaries, the possible neighbors are all the points in the periodically continued domain, except for the duplications of the base point itself
     neighbors = np.compress(all_ids != all_ids_base, all_pts, axis=0)
@@ -144,7 +144,7 @@ def _compute_neighbor_distances(base_pt, all_ids_base, all_pts, all_ids, dxy):
     return unique_dists, unique_delta_xy
     
 ##COUNTING OF NEIGHBORS IN A RANGE OF BOX SIZE BANDS FOR THE ESTIMATION OF OBSERVED L-FUNCTION (FOR GRIDDED DATASETS WHERE binomial = True)
-def _compute_binomial_cumulative_histogram(unique_delta_xy, dxy, rmax, bins, base_pt, domain_x, domain_y, periodic_BCs, periodic_zonal, edge_mode):
+def compute_binomial_cumulative_histogram(unique_delta_xy, dxy, rmax, bins, base_pt, domain_x, domain_y, periodic_BCs, periodic_zonal, edge_mode):
     
     #If the discrete version of the Besag's function is to be determined, the distances have to be computed on the discrete grid and their zonal and meridional components are considered
     dist_bin = dxy * np.abs(unique_delta_xy)
@@ -195,7 +195,7 @@ def _compute_binomial_cumulative_histogram(unique_delta_xy, dxy, rmax, bins, bas
     return cum_hist
    
 #CUMULATIVE COUNTING OF NEIGHBORS IN A RANGE OF DISTANCE/BOX SIZE BANDS FOR ESTIMATION OF OBSERVED L-FUNCTION
-def _compute_neighbor_stats(centroids, all_pts, all_ids, dxy, rmax, bins, periodic_BCs, periodic_zonal, binomial_discrete, edge_mode, domain_x, domain_y):
+def compute_neighbor_stats(centroids, all_pts, all_ids, dxy, rmax, bins, periodic_BCs, periodic_zonal, binomial_discrete, edge_mode, domain_x, domain_y):
 
     ncnv = len(centroids)
     
@@ -206,14 +206,14 @@ def _compute_neighbor_stats(centroids, all_pts, all_ids, dxy, rmax, bins, period
     
 	#Determination of all-neighbor distances from each point of the pattern in the original domain. In case of periodic boundaries, multiple counting is avoided  
     for k, base_pt in enumerate(centroids):
-        unique_dists, unique_delta_xy = _compute_neighbor_distances(base_pt, k, all_pts, all_ids, dxy)
+        unique_dists, unique_delta_xy = compute_neighbor_distances(base_pt, k, all_pts, all_ids, dxy)
         
         #Storage of nearest-neighbor distances
         NNdist[k] = unique_dists[0]
         
         
         if binomial_discrete:
-            cum_hist = _compute_binomial_cumulative_histogram(unique_delta_xy, dxy, rmax, bins, base_pt, domain_x, domain_y, periodic_BCs, periodic_zonal, edge_mode)
+            cum_hist = compute_binomial_cumulative_histogram(unique_delta_xy, dxy, rmax, bins, base_pt, domain_x, domain_y, periodic_BCs, periodic_zonal, edge_mode)
              
         #Continuous (not discrete) domains                                                            
         else:
@@ -232,7 +232,7 @@ def _compute_neighbor_stats(centroids, all_pts, all_ids, dxy, rmax, bins, period
     return NNdist, cum_counting
 
 ##DERIVATION OF THE THEORETICAL AND OBSERVED BESAG'S FUNCTIONS
-def _compute_L_functions(cum_counting, bins, rmax, domain_x, domain_y, ncnv, nx, ny, periodic_BCs, periodic_zonal, binomial_continuous, binomial_discrete):
+def compute_L_functions(cum_counting, bins, rmax, domain_x, domain_y, ncnv, nx, ny, periodic_BCs, periodic_zonal, binomial_continuous, binomial_discrete):
     
     #Computation of the mean number of neighbors off any typical point of the pattern as a function of distance/box size. This is by definition the quantity lambda K(r), lambda being the spatial density of points and K(r) the Ripley's function
     mean_count = np.mean(cum_counting, axis = 0)
@@ -296,7 +296,7 @@ def _compute_L_functions(cum_counting, bins, rmax, domain_x, domain_y, ncnv, nx,
     return Besag_theor, Besag_obs
 
 ##COMPUTATION OF THE INDICES I_ORG/RI_ORG AND L_ORG
-def _compute_indices(ncnv, NNdist, Besag_obs, Besag_theor, bins, domain_x, domain_y, dxy, periodic_BCs, rmax):
+def compute_indices(ncnv, NNdist, Besag_obs, Besag_theor, bins, domain_x, domain_y, dxy, periodic_BCs, rmax):
 
     #The average spatial density of cloud objects is computed. If the clustering algorithm is applied, the resulting number of convective objects is used in the calculation of density
     lambd = ncnv/(domain_x*domain_y)
@@ -327,18 +327,18 @@ def _compute_indices(ncnv, NNdist, Besag_obs, Besag_theor, bins, domain_x, domai
     return I_org, RI_org, L_org, NNCDF_theor, NNCDF_obs
 
 ##MAIN ROUTINES
-def _compute_organization(dxy, cnv_idx, rmax, bins, periodic_BCs, periodic_zonal, clustering_algo, binomial_continuous, binomial_discrete, edge_mode):
-    _check_input(cnv_idx, periodic_BCs, periodic_zonal, binomial_continuous, binomial_discrete)
-    nx, ny, domain_x, domain_y = _get_domain_dimensions(dxy, cnv_idx)
-    centroids,ncnv = _get_centroids(cnv_idx, periodic_BCs, periodic_zonal, clustering_algo)
-    all_pts,all_ids=_duplicate_points(centroids, nx, ny, periodic_BCs, periodic_zonal)
-    NNdist,cum_count=_compute_neighbor_stats(centroids, all_pts, all_ids, dxy, rmax, bins, periodic_BCs, periodic_zonal, binomial_discrete, edge_mode, domain_x, domain_y)
-    Besag_theor, Besag_obs=_compute_L_functions(cum_count, bins, rmax, domain_x, domain_y, ncnv, nx, ny, periodic_BCs, periodic_zonal, binomial_continuous, binomial_discrete)
-    I_org, RI_org, L_org, NNCDF_theor, NNCDF_obs=_compute_indices(ncnv, NNdist, Besag_obs, Besag_theor, bins, domain_x, domain_y, dxy, periodic_BCs, rmax)
+def compute_organization(dxy, cnv_idx, rmax, bins, periodic_BCs, periodic_zonal, clustering_algo, binomial_continuous, binomial_discrete, edge_mode):
+    check_input(cnv_idx, periodic_BCs, periodic_zonal, binomial_continuous, binomial_discrete)
+    nx, ny, domain_x, domain_y = get_domain_dimensions(dxy, cnv_idx)
+    centroids,ncnv = get_centroids(cnv_idx, periodic_BCs, periodic_zonal, clustering_algo)
+    all_pts,all_ids=duplicate_points(centroids, nx, ny, periodic_BCs, periodic_zonal)
+    NNdist,cum_count=compute_neighbor_stats(centroids, all_pts, all_ids, dxy, rmax, bins, periodic_BCs, periodic_zonal, binomial_discrete, edge_mode, domain_x, domain_y)
+    Besag_theor, Besag_obs=compute_L_functions(cum_count, bins, rmax, domain_x, domain_y, ncnv, nx, ny, periodic_BCs, periodic_zonal, binomial_continuous, binomial_discrete)
+    I_org, RI_org, L_org, NNCDF_theor, NNCDF_obs=compute_indices(ncnv, NNdist, Besag_obs, Besag_theor, bins, domain_x, domain_y, dxy, periodic_BCs, rmax)
     
     return {"I_org": I_org, "RI_org": RI_org, "L_org": L_org, "NNCDF_theor": NNCDF_theor, "NNCDF_obs": NNCDF_obs, "Besag_theor": Besag_theor, "Besag_obs": Besag_obs}
 
-def _compute_organization_indices(params:dict):
+def compute_organization_indices(params:dict):
     defaults = {
         "dxy": None,
         "cnv_idx": None,
@@ -363,7 +363,7 @@ def _compute_organization_indices(params:dict):
     if full_params["bins"] is None:
         full_params["bins"] = np.arange(0, 100e3, 1e3)
 
-    return _compute_organization(dxy=full_params["dxy"], 
+    return compute_organization(dxy=full_params["dxy"], 
                                  cnv_idx=full_params["cnv_idx"], 
                                  rmax=full_params["rmax"], 
                                  bins=full_params["bins"],

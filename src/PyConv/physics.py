@@ -7,7 +7,7 @@ import numba as nb
 from PyConv import util
 
 
-def _density(T: xr.DataArray, 
+def density(T: xr.DataArray, 
             P: xr.DataArray,
             Rd = 287,
             verbose=True):
@@ -52,11 +52,11 @@ def _density(T: xr.DataArray,
         
         return rho.round(3)
     except Exception:
-        print(f"_density failed\n{traceback.format_exc()}")
+        print(f"density failed\n{traceback.format_exc()}")
         return
         
 
-def _precipitable_water(dim_z: str,
+def precipitable_water(dim_z: str,
                         QV: xr.DataArray,
                         rho: xr.DataArray,
                         verbose = True):
@@ -88,7 +88,7 @@ def _precipitable_water(dim_z: str,
         
         # Get dz, rho & mixed ratio of interest
         z = QV[dim_z]
-        dz = util._dz(z)
+        dz = util.dz(z)
         # sum through colomn "z" = integral through "z"
         PW = (QV * rho * dz).sum(dim=dim_z)
         
@@ -104,11 +104,11 @@ def _precipitable_water(dim_z: str,
         
         return PW.round(3)
     except Exception:
-        print(f"_precipitable_water failed\n{traceback.format_exc()}")
+        print(f"precipitable_water failed\n{traceback.format_exc()}")
         return
 
 
-def _sigma_PW(PW: xr.DataArray,
+def sigma_PW(PW: xr.DataArray,
               dim_x: str,
               dim_y: str,
               verbose = True):
@@ -131,11 +131,11 @@ def _sigma_PW(PW: xr.DataArray,
 
         return sigma.round(3)
     except Exception:
-        print(f"_sigma_PW failed\n{traceback.format_exc()}")
+        print(f"sigma_PW failed\n{traceback.format_exc()}")
         return
 
 
-def _liquid_water_path(dim_z: str,
+def liquid_water_path(dim_z: str,
                       QC: xr.DataArray,
                       rho: xr.DataArray, 
                       verbose = True):
@@ -168,7 +168,7 @@ def _liquid_water_path(dim_z: str,
         
         # Get dz, rho & mixed ratio of interest
         z = QC[dim_z]
-        dz = util._dz(z)
+        dz = util.dz(z)
         # sum through colomn "z" = integral through "z"
         LWP = (QC * rho * dz).sum(dim=dim_z)
         
@@ -183,11 +183,11 @@ def _liquid_water_path(dim_z: str,
         
         return LWP.round(3)
     except Exception:
-        print(f"_liquid_water_path failed\n{traceback.format_exc()}")
+        print(f"liquid_water_path failed\n{traceback.format_exc()}")
         return
 
 
-def _ice_water_path(dim_z: str,
+def ice_water_path(dim_z: str,
                     QI: xr.DataArray, 
                     rho: xr.DataArray,
                     verbose = True):
@@ -220,7 +220,7 @@ def _ice_water_path(dim_z: str,
         
         # Get dz, rho & mixed ratio of interest
         z = QI[dim_z]
-        dz = util._dz(z)
+        dz = util.dz(z)
         # sum through colomn "z" = integral through "z"
         IWP = (QI * rho * dz).sum(dim=dim_z)
         
@@ -236,11 +236,11 @@ def _ice_water_path(dim_z: str,
         
         return IWP.round(3)
     except Exception:
-        print(f"_ice_water_path failed\n{traceback.format_exc()}")
+        print(f"ice_water_path failed\n{traceback.format_exc()}")
         return
 
         
-def _precipitation(QR: xr.DataArray,
+def precipitation(QR: xr.DataArray,
                    rho: xr.DataArray,
                    verbose=True):
     """
@@ -296,11 +296,11 @@ def _precipitation(QR: xr.DataArray,
         
         return Precipitation/24
     except Exception:
-        print(f"_precipitation failed\n{traceback.format_exc()}")
+        print(f"precipitation failed\n{traceback.format_exc()}")
         return
 
 
-def _condensation(dim_z: str,
+def condensation(dim_z: str,
                   W: xr.DataArray,
                   QV: xr.DataArray,
                   rho: xr.DataArray,
@@ -381,7 +381,7 @@ def _condensation(dim_z: str,
 
         return CR.round(6)
     except Exception:
-        print(f"_condensation failed\n{traceback.format_exc()}")
+        print(f"condensation failed\n{traceback.format_exc()}")
         return
 
 
@@ -394,7 +394,7 @@ _CPD = 1005.7      # Specific heat of dry air at constant pressure [J/kg.K]
 _EPSILON = 0.622   # Ratio of gas constants of dry air to water vapor (_RD / _RV) [dimensionless]
 
 @nb.njit(fastmath=True)
-def _sat_vapor_pressure(T):
+def sat_vapor_pressure(T):
     """Saturation vapor pressure [Pa] via Bolton (1980)."""
     # Bolton (1980) empirical constants
     es0 = 611.2       # Reference saturation vapor pressure at 0 °C [Pa]
@@ -405,9 +405,9 @@ def _sat_vapor_pressure(T):
     return es0 * np.exp(A * (T - T0) / (T - B))
 
 @nb.njit(fastmath=True)
-def _sat_mixing_ratio(P, T):
+def sat_mixing_ratio(P, T):
     """Saturation mixing ratio [kg/kg]."""
-    es = _sat_vapor_pressure(T)
+    es = sat_vapor_pressure(T)
     # Prevent unphysical values where vapor pressure exceeds atmospheric pressure
     p_limit = 0.99
     if es >= P:
@@ -415,7 +415,7 @@ def _sat_mixing_ratio(P, T):
     return _EPSILON * es / (P - es)
 
 @nb.njit(fastmath=True)
-def _calc_lcl(P0, T0, Td0):
+def calc_lcl(P0, T0, Td0):
     """Lifting Condensation Level (P_lcl [Pa], T_lcl [K]) via Bolton (1980)."""
     if Td0 >= T0:
         return P0, T0
@@ -429,7 +429,7 @@ def _calc_lcl(P0, T0, Td0):
     return P_lcl, T_lcl
 
 @nb.njit(fastmath=True)
-def _dlnT_dlnP(P, T):
+def dlnT_dlnP(P, T):
     """Moist adiabatic lapse rate dlnT / dlnP."""
     # Latent heat of vaporization empirical constants
     Lv0 = 2.501e6     # Latent heat of vaporization at 0 degC [J/kg]
@@ -437,7 +437,7 @@ def _dlnT_dlnP(P, T):
     T0 = 273.15       # Zero degrees Celsius in Kelvin [K]
     
     Lv = Lv0 - dLv_dT * (T - T0)
-    ws = _sat_mixing_ratio(P, T)
+    ws = sat_mixing_ratio(P, T)
     
     # Numerator and denominator for the pseudo-adiabatic lapse rate
     num = 1.0 + (Lv * ws) / (_RD * T)
@@ -446,7 +446,7 @@ def _dlnT_dlnP(P, T):
     return (_RD / _CPD) * (num / denom)
 
 @nb.njit(fastmath=True)
-def _single_column_parcel_profile(p_col, t_col, td_col):
+def single_column_parcel_profile(p_col, t_col, td_col):
     """Computes parcel temperature [K] and mixing ratio [kg/kg] along pseudo-adiabat."""
     nz = len(p_col)
     if nz == 0:
@@ -456,8 +456,8 @@ def _single_column_parcel_profile(p_col, t_col, td_col):
     t0 = t_col[0]
     td0 = td_col[0]
 
-    p_lcl, t_lcl = _calc_lcl(p0, t0, td0)
-    w0 = _sat_mixing_ratio(p0, td0)
+    p_lcl, t_lcl = calc_lcl(p0, t0, td0)
+    w0 = sat_mixing_ratio(p0, td0)
     P_ref = 100000.0  # Reference pressure for potential temperature [Pa]
     theta0 = t0 * (P_ref / p0) ** (_RD / _CPD)
 
@@ -484,25 +484,25 @@ def _single_column_parcel_profile(p_col, t_col, td_col):
             n_sub = 5
             dlnp = np.log(p_k / p_curr) / n_sub
             for _ in range(n_sub):
-                k1 = _dlnT_dlnP(p_curr, t_curr) * t_curr
+                k1 = dlnT_dlnP(p_curr, t_curr) * t_curr
                 p_half = p_curr * np.exp(0.5 * dlnp)
                 t_half1 = t_curr + 0.5 * dlnp * k1
-                k2 = _dlnT_dlnP(p_half, t_half1) * t_half1
+                k2 = dlnT_dlnP(p_half, t_half1) * t_half1
                 t_half2 = t_curr + 0.5 * dlnp * k2
-                k3 = _dlnT_dlnP(p_half, t_half2) * t_half2
+                k3 = dlnT_dlnP(p_half, t_half2) * t_half2
                 p_next = p_curr * np.exp(dlnp)
                 t_end = t_curr + dlnp * k3
-                k4 = _dlnT_dlnP(p_next, t_end) * t_end
+                k4 = dlnT_dlnP(p_next, t_end) * t_end
                 t_curr += (dlnp / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
                 p_curr = p_next
 
             t_parcel[k] = t_curr
-            w_parcel[k] = _sat_mixing_ratio(p_k, t_curr)
+            w_parcel[k] = sat_mixing_ratio(p_k, t_curr)
 
     return t_parcel, w_parcel
 
 @nb.njit(parallel=True, fastmath=True)
-def _parallel_parcel_profile(P_flat, T_flat, Td_flat):
+def parallel_parcel_profile(P_flat, T_flat, Td_flat):
     n_cols = P_flat.shape[0]
     nz = P_flat.shape[1]
     t_parcel_out = np.empty((n_cols, nz))
@@ -523,7 +523,7 @@ def _parallel_parcel_profile(P_flat, T_flat, Td_flat):
             t_v = t_v[::-1]
             td_v = td_v[::-1]
             reversed_prof = True
-        t_p, _ = _single_column_parcel_profile(p_v, t_v, td_v)
+        t_p, _ = single_column_parcel_profile(p_v, t_v, td_v)
         if reversed_prof:
             t_p = t_p[::-1]
         idx = 0
@@ -536,14 +536,14 @@ def _parallel_parcel_profile(P_flat, T_flat, Td_flat):
     return t_parcel_out
 
 @nb.njit(fastmath=True)
-def _single_column_cape_cin(p_col, t_col, td_col):
+def single_column_cape_cin(p_col, t_col, td_col):
     """Computes surface-based CAPE & CIN for a single vertical column."""
     nz = len(p_col)
     if nz < 3:
         return 0.0, 0.0
 
     # Parcel ascent profiles
-    t_parcel, w_parcel = _single_column_parcel_profile(p_col, t_col, td_col)
+    t_parcel, w_parcel = single_column_parcel_profile(p_col, t_col, td_col)
 
     # Virtual temperature differences: y = Tv_parcel - Tv_env
     y = np.empty(nz)
@@ -551,7 +551,7 @@ def _single_column_cape_cin(p_col, t_col, td_col):
         # Tv = T * (1 + 0.608 * w), where 0.608 = (1 - epsilon) / epsilon
         tv_coeff = 0.608
         tv_p = t_parcel[k] * (1.0 + tv_coeff * w_parcel[k])
-        w_e = _sat_mixing_ratio(p_col[k], td_col[k])
+        w_e = sat_mixing_ratio(p_col[k], td_col[k])
         tv_e = t_col[k] * (1.0 + tv_coeff * w_e)
         y[k] = tv_p - tv_e
 
@@ -616,7 +616,7 @@ def _single_column_cape_cin(p_col, t_col, td_col):
     return cape, cin
 
 @nb.njit(parallel=True, fastmath=True)
-def _parallel_cape_cin(P_flat, T_flat, Td_flat):
+def parallel_cape_cin(P_flat, T_flat, Td_flat):
     """Parallel loop over all sounding columns using all available CPU cores."""
     n_cols = P_flat.shape[0]
     cape_out = np.empty(n_cols)
@@ -642,14 +642,14 @@ def _parallel_cape_cin(P_flat, T_flat, Td_flat):
             t_v = t_v[::-1]
             td_v = td_v[::-1]
 
-        c, cin = _single_column_cape_cin(p_v, t_v, td_v)
+        c, cin = single_column_cape_cin(p_v, t_v, td_v)
         cape_out[i] = c
         cin_out[i] = cin
 
     return cape_out, cin_out
 
 @nb.njit(fastmath=True)
-def _single_column_lfc(p_col, t_col, td_col, z_col, t_parcel_col, interpolate):
+def single_column_lfc(p_col, t_col, td_col, z_col, t_parcel_col, interpolate):
     """Computes LFC pressure [Pa], temperature [K], and altitude [m] for a single vertical column."""
     nz = len(p_col)
     if nz < 3:
@@ -657,7 +657,7 @@ def _single_column_lfc(p_col, t_col, td_col, z_col, t_parcel_col, interpolate):
 
     # 1. Parcel temperature profile along pseudo-adiabat
     if len(t_parcel_col) == 0:
-        t_parcel, _ = _single_column_parcel_profile(p_col, t_col, td_col)
+        t_parcel, _ = single_column_parcel_profile(p_col, t_col, td_col)
     else:
         t_parcel = t_parcel_col
 
@@ -666,7 +666,7 @@ def _single_column_lfc(p_col, t_col, td_col, z_col, t_parcel_col, interpolate):
 
     # 2. Lifting Condensation Level (LCL)
     # A lifted parcel must reach saturation (LCL) before free moist convection can begin.
-    p_lcl, t_lcl = _calc_lcl(p_col[0], t_col[0], td_col[0])
+    p_lcl, t_lcl = calc_lcl(p_col[0], t_col[0], td_col[0])
 
     # Find the first discrete level at or above LCL (p_col decreases monotonically from surface upward)
     k_lcl = 0
@@ -763,7 +763,7 @@ def _single_column_lfc(p_col, t_col, td_col, z_col, t_parcel_col, interpolate):
     return p_lfc, t_lfc, z_lfc
 
 @nb.njit(parallel=True, fastmath=True)
-def _parallel_lfc(P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate):
+def parallel_lfc(P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate):
     """Parallel loop over all sounding columns using all available CPU cores."""
     n_cols = P_flat.shape[0]
     p_lfc_out = np.empty(n_cols)
@@ -803,7 +803,7 @@ def _parallel_lfc(P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate):
             if has_tp:
                 tp_v = tp_v[::-1]
 
-        p_res, t_res, z_res = _single_column_lfc(p_v, t_v, td_v, z_v, tp_v, interpolate)
+        p_res, t_res, z_res = single_column_lfc(p_v, t_v, td_v, z_v, tp_v, interpolate)
         p_lfc_out[i] = p_res
         t_lfc_out[i] = t_res
         z_lfc_out[i] = z_res
@@ -811,7 +811,7 @@ def _parallel_lfc(P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate):
     return p_lfc_out, t_lfc_out, z_lfc_out
 
 
-def _parcel_profile(dim_z: str,
+def parcel_profile(dim_z: str,
                     P: xr.DataArray,
                     T: xr.DataArray,
                     Td: xr.DataArray,
@@ -840,7 +840,7 @@ def _parcel_profile(dim_z: str,
         T_flat = np.ascontiguousarray(T_trans.reshape(n_cols, nz), dtype=np.float64)
         P_flat = np.ascontiguousarray(P_trans.reshape(n_cols, nz), dtype=np.float64)
         Td_flat = np.ascontiguousarray(Td_trans.reshape(n_cols, nz), dtype=np.float64)
-        t_parcel_flat = _parallel_parcel_profile(P_flat, T_flat, Td_flat)
+        t_parcel_flat = parallel_parcel_profile(P_flat, T_flat, Td_flat)
         if len(target_shape) == 0:
             T_PARCEL = xr.DataArray(t_parcel_flat[0, :], coords={dim_z: T.coords[dim_z]}, dims=[dim_z])
         else:
@@ -854,11 +854,11 @@ def _parcel_profile(dim_z: str,
             print(f"Parcel Profile... Done\t({end_time - start_time:.2f}s)")
         return T_PARCEL.round(3)
     except Exception:
-        print(f"_parcel_profile failed\n{traceback.format_exc()}")
+        print(f"parcel_profile failed\n{traceback.format_exc()}")
         return
 
 
-def _dewpoint_temperature(P: xr.DataArray,
+def dewpoint_temperature(P: xr.DataArray,
                           QV: xr.DataArray,
                           verbose: bool = True):
     """
@@ -904,11 +904,11 @@ def _dewpoint_temperature(P: xr.DataArray,
         
         return Td.round(3)
     except Exception:
-        print(f"_dewpoint_temperature failed\n{traceback.format_exc()}")
+        print(f"dewpoint_temperature failed\n{traceback.format_exc()}")
         return
 
 
-def _lcl(P: xr.DataArray,
+def lcl(P: xr.DataArray,
          T: xr.DataArray,
          Td: xr.DataArray,
          z: xr.DataArray,
@@ -999,11 +999,11 @@ def _lcl(P: xr.DataArray,
             
         return P_lcl.round(3), T_lcl.round(3), z_lcl.round(3)
     except Exception:
-        print(f"_lcl failed\n{traceback.format_exc()}")
+        print(f"lcl failed\n{traceback.format_exc()}")
         return
 
 
-def _lfc(P: xr.DataArray,
+def lfc(P: xr.DataArray,
          T: xr.DataArray,
          Td: xr.DataArray,
          z: xr.DataArray,
@@ -1033,7 +1033,7 @@ def _lfc(P: xr.DataArray,
         If True, linearly interpolates LFC altitude, pressure, and temperature at zero buoyancy.
         If False, uses the discrete grid level immediately where the parcel becomes buoyant above LCL.
     T_parcel : xr.DataArray, optional
-        Precomputed parcel temperature profile [K] from _parcel_profile.
+        Precomputed parcel temperature profile [K] from parcel_profile.
         If None, computed automatically.
     verbose : bool, default=True
         If True print details.
@@ -1088,7 +1088,7 @@ def _lfc(P: xr.DataArray,
         else:
             T_parcel_flat = np.empty((0, 0), dtype=np.float64)
 
-        p_lfc_flat, t_lfc_flat, z_lfc_flat = _parallel_lfc(
+        p_lfc_flat, t_lfc_flat, z_lfc_flat = parallel_lfc(
             P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate
         )
 
@@ -1116,11 +1116,11 @@ def _lfc(P: xr.DataArray,
 
         return P_LFC.round(3), T_LFC.round(3), z_LFC.round(3)
     except Exception:
-        print(f"_lfc failed\n{traceback.format_exc()}")
+        print(f"lfc failed\n{traceback.format_exc()}")
         return
 
 
-def _cape_cin(dim_z: str,
+def cape_cin(dim_z: str,
               P: xr.DataArray,
               T: xr.DataArray,
               Td: xr.DataArray,
@@ -1190,7 +1190,7 @@ def _cape_cin(dim_z: str,
         # ---------------------------------------------------------------------
         # 3. High-Speed Parallel Computation (Numba)
         # ---------------------------------------------------------------------
-        cape_flat, cin_flat = _parallel_cape_cin(P_flat, T_flat, Td_flat)
+        cape_flat, cin_flat = parallel_cape_cin(P_flat, T_flat, Td_flat)
                 
         # ---------------------------------------------------------------------
         # 4. Reconstruct output into xarray.DataArray
@@ -1221,5 +1221,5 @@ def _cape_cin(dim_z: str,
         
         return CAPE.round(3), CIN.round(3)
     except Exception:
-        print(f"_cape_cin failed\n{traceback.format_exc()}")
+        print(f"cape_cin failed\n{traceback.format_exc()}")
         return
