@@ -976,7 +976,7 @@ def _map_transect(
 #-----------------------------------------------------------------------------
 # Interactive complete plot functions (map + contour, optional)
 #-----------------------------------------------------------------------------
-def _show_map(
+def show_map(
         dim_x: str,
         dim_y: str,
         dim_z: str,
@@ -985,6 +985,7 @@ def _show_map(
         variable: str,
         xdata: xr.DataArray,
         ydata: xr.DataArray,
+        zdata: xr.DataArray | None = None,
         altitude_index: int = 0,
         time_index: int = 0,
         cmap: str = "coolwarm",
@@ -1023,13 +1024,46 @@ def _show_map(
         map_crs = ccrs.PlateCarree(),
         data_crs = ccrs.PlateCarree(),
         gridlabel_kw: dict | None = None,
+        transect_show: bool = False,
+        transect_axis: str = "x",
+        transect_fixed_dim: str | None = None,
+        transect_dim1_index: int = 0,
+        transect_dim2_index: int = 0,
+        transect_line_kw: dict | None = None,
+        zlim: tuple[float, float] | None = None,
+        zlim_transect: tuple[float, float] | None = None,
+        cmap_transect: str = "coolwarm",
+        discrete_cmap_transect: bool = False,
+        num_colors_transect: int = 10,
+        fix_cbar_transect: bool = False,
+        vmin_transect: float | None = None,
+        vmax_transect: float | None = None,
+        pcolor_transect_kw: dict | None = None,
+        cbar_transect_kw: dict | None = None,
+        cbarlabel_transect_kw: dict | None = None,
+        cbarticks_transect_kw: dict | None = None,
+        title_transect_kw: dict | None = None,
+        xlabel_transect_kw: dict | None = None,
+        ylabel_transect_kw: dict | None = None,
+        xticks_transect_kw: dict | None = None,
+        yticks_transect_kw: dict | None = None,
+        aspect_transect: str = "auto",
     ):
     try:
         contour1_kw = {"colors": "blue", "linewidths": 2, **(contour1_kw or {})}
         contour2_kw = {"colors": "green", "linewidths": 2, **(contour2_kw or {})}
         mask_kw = {"colors": "black", "linewidths": 2, **(mask_kw or {})}
         title_kw = {**(title_kw or {})}
+        xlabel_kw = {**(xlabel_kw or {})}
+        ylabel_kw = {**(ylabel_kw or {})}
         data = dataset[variable]
+
+        if zlim_transect is not None:
+            zlim = zlim_transect
+
+        if zdata is None:
+            if dim_z in dataset.coords or dim_z in dataset.dims:
+                zdata = dataset[dim_z]
         
         if len(data.dims) < 3:
             data = _make_xarray_plottable(
@@ -1053,6 +1087,7 @@ def _show_map(
         
         if dim_time in data.dims:
             times = data[dim_time].values
+            data_at_time = data.isel({dim_time: time_index})
             data_at_time_altitude = data_at_altitude.isel({dim_time: time_index})
             t_val = times[time_index]
             # Case 1: datetime64
@@ -1071,6 +1106,7 @@ def _show_map(
             else:
                 title += f"time index = {time_index}\n"
         else:
+            data_at_time = data
             data_at_time_altitude = data_at_altitude
 
         # Colorbar scale (from entire simulation min to max or only current snapshot)
@@ -1079,7 +1115,7 @@ def _show_map(
         else:
             vmin, vmax = None, None
         
-        # Add contour name to title is selected
+        # Add contour name to title if selected
         if contour1_show:
             contour1 = dataset[contour1_name]
             if dim_time in contour1.dims:
@@ -1097,66 +1133,253 @@ def _show_map(
         if title_kw.get("label") is None:
             title_kw["label"] = title
         
-        # Plot
-        fig, ax, cbar = _map(
-            x = xdata,
-            y = ydata, 
-            data = data_at_time_altitude,
-            cmap = cmap,
-            discrete_cmap = discrete_cmap, 
-            num_colors = num_colors, 
-            vmin = vmin,
-            vmax = vmax,
-            xlim = xlim,
-            ylim = ylim,
-            figsize = figsize,
-            dpi = dpi,
-            aspect = aspect,
-            pcolor_kw = pcolor_kw,
-            cbar_kw = cbar_kw,
-            cbarlabel_kw = cbarlabel_kw,
-            cbarticks_kw = cbarticks_kw,
-            title_kw = title_kw,
-            xlabel_kw = xlabel_kw,
-            ylabel_kw = ylabel_kw,
-            xticks_kw = xticks_kw,
-            yticks_kw = yticks_kw,
-            project = project,
-            map_crs = map_crs,
-            data_crs = data_crs,
-            gridlabel_kw = gridlabel_kw,
+        if not transect_show:
+            # Plot single map
+            fig, ax, cbar = _map(
+                x = xdata,
+                y = ydata, 
+                data = data_at_time_altitude,
+                cmap = cmap,
+                discrete_cmap = discrete_cmap, 
+                num_colors = num_colors, 
+                vmin = vmin,
+                vmax = vmax,
+                xlim = xlim,
+                ylim = ylim,
+                figsize = figsize,
+                dpi = dpi,
+                aspect = aspect,
+                pcolor_kw = pcolor_kw,
+                cbar_kw = cbar_kw,
+                cbarlabel_kw = cbarlabel_kw,
+                cbarticks_kw = cbarticks_kw,
+                title_kw = title_kw,
+                xlabel_kw = xlabel_kw,
+                ylabel_kw = ylabel_kw,
+                xticks_kw = xticks_kw,
+                yticks_kw = yticks_kw,
+                project = project,
+                map_crs = map_crs,
+                data_crs = data_crs,
+                gridlabel_kw = gridlabel_kw,
             )
-        
-        cbar.set_label(units)
-        
-        # Add contours
-        if contour1_show:
-            if contour1_label:
-                contour1 = contour1
+            
+            cbar.set_label(units)
+            
+            # Add contours
+            if contour1_show:
+                if contour1_label:
+                    c1_data = contour1
+                else:
+                    c1_data = contour1 > 0
+                ax.contour(xdata, ydata, c1_data, **contour1_kw)
+            
+            if contour2_show:
+                if contour2_label:
+                    c2_data = contour2
+                else:
+                    c2_data = contour2 > 0
+                ax.contour(xdata, ydata, c2_data, **contour2_kw)
+            
+            if mask_show:
+                mask = data_at_time_altitude >= mask_threshold
+                ax.contour(xdata, ydata, mask, **mask_kw)
+            
+            if output:
+                return fig, ax, cbar
             else:
-                contour1 = contour1 > 0
-            ax.contour(xdata, ydata, contour1, **contour1_kw)
-        
-        if contour2_show:
-            if contour2_label:
-                contour2 = contour2
-            else:
-                contour2 = contour2 > 0
-            ax.contour(xdata, ydata, contour2, **contour2_kw)
-        
-        if mask_show:
-            mask = data_at_time_altitude >= mask_threshold
-            ax.contour(xdata, ydata, mask, **mask_kw)
-        
-        if output:
-            return fig, ax, cbar
+                return None
         else:
-            return None
+            # Plot map (ax1) + transect (ax2)
+            fig = plt.figure(figsize=figsize, dpi=dpi)
+            if project:
+                ax1 = fig.add_subplot(1, 2, 1, projection=map_crs)
+            else:
+                ax1 = fig.add_subplot(1, 2, 1)
+            ax2 = fig.add_subplot(1, 2, 2)
+
+            fig, ax1, cbar1 = _map(
+                x = xdata,
+                y = ydata, 
+                data = data_at_time_altitude,
+                fig = fig,
+                ax = ax1,
+                cmap = cmap,
+                discrete_cmap = discrete_cmap, 
+                num_colors = num_colors, 
+                vmin = vmin,
+                vmax = vmax,
+                xlim = xlim,
+                ylim = ylim,
+                figsize = figsize,
+                dpi = dpi,
+                aspect = aspect,
+                pcolor_kw = pcolor_kw,
+                cbar_kw = cbar_kw,
+                cbarlabel_kw = cbarlabel_kw,
+                cbarticks_kw = cbarticks_kw,
+                title_kw = title_kw,
+                xlabel_kw = xlabel_kw,
+                ylabel_kw = ylabel_kw,
+                xticks_kw = xticks_kw,
+                yticks_kw = yticks_kw,
+                project = project,
+                map_crs = map_crs,
+                data_crs = data_crs,
+                gridlabel_kw = gridlabel_kw,
+            )
+            cbar1.set_label(units)
+
+            # Add contours to ax1
+            if contour1_show:
+                if contour1_label:
+                    c1_data = contour1
+                else:
+                    c1_data = contour1 > 0
+                ax1.contour(xdata, ydata, c1_data, **contour1_kw)
+            
+            if contour2_show:
+                if contour2_label:
+                    c2_data = contour2
+                else:
+                    c2_data = contour2 > 0
+                ax1.contour(xdata, ydata, c2_data, **contour2_kw)
+            
+            if mask_show:
+                mask = data_at_time_altitude >= mask_threshold
+                ax1.contour(xdata, ydata, mask, **mask_kw)
+
+            # Determine fixed dimension for transect
+            if transect_fixed_dim is not None:
+                if transect_fixed_dim in [dim_x, "x", "dim1"]:
+                    fixed_dim = "x"
+                else:
+                    fixed_dim = "y"
+            else:
+                if transect_axis in [dim_y, "y", "dim2"]:
+                    fixed_dim = "x"
+                else:
+                    fixed_dim = "y"
+
+            # Draw transect cut on ax1
+            line_kw = {"c": "green", "linewidth": 3, "linestyle": "-", **(transect_line_kw or {})}
+            if project:
+                line_kw["transform"] = data_crs
+
+            dim1_idx = max(0, min(transect_dim1_index, len(xdata) - 1))
+            dim2_idx = max(0, min(transect_dim2_index, len(ydata) - 1))
+
+            if fixed_dim == "x":
+                x_fixed = xdata.values[dim1_idx]
+                y_start, y_end = ydata.values[0], ydata.values[-1]
+                ax1.plot([x_fixed, x_fixed], [y_start, y_end], **line_kw)
+            else:
+                y_fixed = ydata.values[dim2_idx]
+                x_start, x_end = xdata.values[0], xdata.values[-1]
+                ax1.plot([x_start, x_end], [y_fixed, y_fixed], **line_kw)
+
+            # Transect colormap and bounds
+            c_cmap_transect = cmap_transect
+            if discrete_cmap_transect:
+                c_cmap_transect = _create_discrete_colormap(cmap=c_cmap_transect, num_colors=num_colors_transect)
+
+            vmin2 = vmin_transect if fix_cbar_transect else None
+            vmax2 = vmax_transect if fix_cbar_transect else None
+
+            # Plot transect on ax2
+            if dim_z in data_at_time.dims:
+                tz = zdata if zdata is not None else dataset[dim_z]
+                if fixed_dim == "x":
+                    tmap = data_at_time.isel({dim_x: dim1_idx})
+                    tx = ydata
+                    tx_label = ylabel_kw.get("ylabel") or dim_y
+                    fixed_desc = f"{dim_x} = {x_fixed:.2f}" if np.issubdtype(xdata.dtype, np.number) else f"{dim_x} #{dim1_idx}"
+                    if ylim is not None:
+                        ax2.set_xlim(ylim)
+                else:
+                    tmap = data_at_time.isel({dim_y: dim2_idx})
+                    tx = xdata
+                    tx_label = xlabel_kw.get("xlabel") or dim_x
+                    fixed_desc = f"{dim_y} = {y_fixed:.2f}" if np.issubdtype(ydata.dtype, np.number) else f"{dim_y} #{dim2_idx}"
+                    if xlim is not None:
+                        ax2.set_xlim(xlim)
+
+                pcol2_defaults = {
+                    "cmap": c_cmap_transect,
+                    "vmin": vmin2,
+                    "vmax": vmax2,
+                    "shading": "auto",
+                    **(pcolor_transect_kw or {})
+                }
+                sc2 = ax2.pcolormesh(tx, tz, tmap, **pcol2_defaults)
+
+                cbar2_defaults = {"ax": ax2, **(cbar_transect_kw or {})}
+                cbar2 = fig.colorbar(sc2, **cbar2_defaults)
+                cbarlabel2 = {"label": units, "fontsize": 15, **(cbarlabel_transect_kw or {})}
+                cbar2.set_label(**cbarlabel2)
+                if cbarticks_transect_kw:
+                    cbar2.ax.tick_params(**cbarticks_transect_kw)
+
+                title2_text = f"Transect ({fixed_desc})\n{variable}"
+                t2_kw = {"label": title2_text, "fontsize": 20, **(title_transect_kw or {})}
+                ax2.set_title(**t2_kw)
+
+                xl2_kw = {"xlabel": tx_label, "fontsize": 15, **(xlabel_transect_kw or {})}
+                ax2.set_xlabel(**xl2_kw)
+
+                z_unit = tz.attrs.get("units", "m") if hasattr(tz, "attrs") else "m"
+                yl2_kw = {"ylabel": f"{dim_z} [{z_unit}]", "fontsize": 15, **(ylabel_transect_kw or {})}
+                ax2.set_ylabel(**yl2_kw)
+
+                if xticks_transect_kw:
+                    ax2.tick_params("x", **xticks_transect_kw)
+                if yticks_transect_kw:
+                    ax2.tick_params("y", **yticks_transect_kw)
+
+                if zlim is not None:
+                    ax2.set_ylim(zlim)
+
+                ax2.set_aspect(aspect_transect)
+            else:
+                # 2D field without vertical dimension
+                if fixed_dim == "x":
+                    tmap = data_at_time.isel({dim_x: dim1_idx})
+                    tx = ydata
+                    tx_label = ylabel_kw.get("ylabel") or dim_y
+                    fixed_desc = f"{dim_x} = {x_fixed:.2f}" if np.issubdtype(xdata.dtype, np.number) else f"{dim_x} #{dim1_idx}"
+                    if ylim is not None:
+                        ax2.set_xlim(ylim)
+                else:
+                    tmap = data_at_time.isel({dim_y: dim2_idx})
+                    tx = xdata
+                    tx_label = xlabel_kw.get("xlabel") or dim_x
+                    fixed_desc = f"{dim_y} = {y_fixed:.2f}" if np.issubdtype(ydata.dtype, np.number) else f"{dim_y} #{dim2_idx}"
+                    if xlim is not None:
+                        ax2.set_xlim(xlim)
+
+                ax2.plot(tx, tmap.values, color="black", linewidth=2)
+                ax2.set_title(f"Transect ({fixed_desc})\n{variable}", fontsize=20)
+                ax2.set_xlabel(tx_label, fontsize=15)
+                ax2.set_ylabel(f"{variable} [{units}]", fontsize=15)
+                ax2.grid(True)
+                if zlim is not None:
+                    ax2.set_ylim(zlim)
+                cbar2 = None
+
+            try:
+                fig.tight_layout()
+            except Exception:
+                pass
+
+            if output:
+                return fig, (ax1, ax2), (cbar1, cbar2)
+            else:
+                return None
     except Exception:
-        print(f"_show_map failed\n{traceback.format_exc()}")
+        print(f"show_map failed\n{traceback.format_exc()}")
         return None
 
-def _show_map_save(
+def show_map_save(
         dim_x: str, 
         dim_y: str, 
         dim_z: str,
@@ -1165,6 +1388,7 @@ def _show_map_save(
         variable: str,
         xdata: xr.DataArray,
         ydata: xr.DataArray,
+        zdata: xr.DataArray | None = None,
         altitude_index: int = 0,
         time_index: int = 0,
         cmap: str = "coolwarm",
@@ -1175,7 +1399,7 @@ def _show_map_save(
         contour1_show: bool = False,
         contour1_label: bool = False,
         contour2_name: str | None = None, 
-        contour2_show: bool = False,
+        contour2_show: bool = False, 
         contour2_label: bool = False, 
         mask_show: bool = False,
         mask_threshold: float = 0, 
@@ -1204,6 +1428,30 @@ def _show_map_save(
         gridlabel_kw: dict | None = None,
         path: str = "",
         check_if_exist: bool = True,
+        transect_show: bool = False,
+        transect_axis: str = "x",
+        transect_fixed_dim: str | None = None,
+        transect_dim1_index: int = 0,
+        transect_dim2_index: int = 0,
+        transect_line_kw: dict | None = None,
+        zlim: tuple[float, float] | None = None,
+        zlim_transect: tuple[float, float] | None = None,
+        cmap_transect: str = "coolwarm",
+        discrete_cmap_transect: bool = False,
+        num_colors_transect: int = 10,
+        fix_cbar_transect: bool = False,
+        vmin_transect: float | None = None,
+        vmax_transect: float | None = None,
+        pcolor_transect_kw: dict | None = None,
+        cbar_transect_kw: dict | None = None,
+        cbarlabel_transect_kw: dict | None = None,
+        cbarticks_transect_kw: dict | None = None,
+        title_transect_kw: dict | None = None,
+        xlabel_transect_kw: dict | None = None,
+        ylabel_transect_kw: dict | None = None,
+        xticks_transect_kw: dict | None = None,
+        yticks_transect_kw: dict | None = None,
+        aspect_transect: str = "auto",
     ) -> None:
     try:
         filename = path + dataset[variable].name.strip()
@@ -1211,17 +1459,20 @@ def _show_map_save(
             filename = filename + f"_{contour1_name}"
         if contour2_show:
             filename = filename + f"_{contour2_name}"
+        if transect_show:
+            filename = filename + f"_transect"
         filename = Path(filename)
 
-        fig, ax, cbar = _show_map(
+        res = show_map(
             dim_x = dim_x, 
             dim_y = dim_y, 
             dim_z = dim_z, 
             dim_time = dim_time, 
             dataset = dataset, 
             variable = variable,
-            xdata = xdata,
+            xdata = xdata, 
             ydata = ydata,
+            zdata = zdata,
             altitude_index = altitude_index, 
             time_index = time_index,
             cmap = cmap, 
@@ -1229,7 +1480,7 @@ def _show_map_save(
             num_colors = num_colors, 
             fix_cbar = fix_cbar, 
             contour1_name = contour1_name, 
-            contour1_show = contour1_show,
+            contour1_show = contour1_show, 
             contour1_label = contour1_label, 
             contour2_name = contour2_name, 
             contour2_show = contour2_show, 
@@ -1260,23 +1511,49 @@ def _show_map_save(
             map_crs = map_crs,
             data_crs = data_crs,
             gridlabel_kw = gridlabel_kw,
+            transect_show = transect_show,
+            transect_axis = transect_axis,
+            transect_fixed_dim = transect_fixed_dim,
+            transect_dim1_index = transect_dim1_index,
+            transect_dim2_index = transect_dim2_index,
+            transect_line_kw = transect_line_kw,
+            zlim = zlim,
+            zlim_transect = zlim_transect,
+            cmap_transect = cmap_transect,
+            discrete_cmap_transect = discrete_cmap_transect,
+            num_colors_transect = num_colors_transect,
+            fix_cbar_transect = fix_cbar_transect,
+            vmin_transect = vmin_transect,
+            vmax_transect = vmax_transect,
+            pcolor_transect_kw = pcolor_transect_kw,
+            cbar_transect_kw = cbar_transect_kw,
+            cbarlabel_transect_kw = cbarlabel_transect_kw,
+            cbarticks_transect_kw = cbarticks_transect_kw,
+            title_transect_kw = title_transect_kw,
+            xlabel_transect_kw = xlabel_transect_kw,
+            ylabel_transect_kw = ylabel_transect_kw,
+            xticks_transect_kw = xticks_transect_kw,
+            yticks_transect_kw = yticks_transect_kw,
+            aspect_transect = aspect_transect,
         )
-        # Save image in /plot folder
-        if check_if_exist:
-            filename = _check_filename(filepath=filename, extension=".png")
-        else:
-            filename = filename.with_suffix(".png")
-            
-        plt.savefig(filename, dpi=dpi, bbox_inches="tight")
-        plt.close(fig)
-        print(f"Image saved as {filename}")
+        if res is not None:
+            fig = res[0]
+            # Save image in /plot folder
+            if check_if_exist:
+                filename = _check_filename(filepath=filename, extension=".png")
+            else:
+                filename = filename.with_suffix(".png")
+                
+            fig.savefig(filename, dpi=dpi, bbox_inches="tight")
+            plt.close(fig)
+            print(f"Image saved as {filename}")
         
         return None
     except Exception:
-        print(f"_show_map_save failed\n{traceback.format_exc()}")
+        print(f"show_map_save failed\n{traceback.format_exc()}")
         return None
 
-def _show_map_interactive_Jupyter(
+def show_map_interactive_Jupyter(
         dim_x: str, 
         dim_y: str, 
         dim_z: str, 
@@ -1284,6 +1561,7 @@ def _show_map_interactive_Jupyter(
         dataset: xr.Dataset,
         xdata: xr.DataArray, 
         ydata: xr.DataArray,
+        zdata: xr.DataArray | None = None,
         figsize: tuple = (20, 15),
         dpi: int = 100,
         aspect: str = "equal",
@@ -1305,8 +1583,23 @@ def _show_map_interactive_Jupyter(
         gridlabel_kw: dict | None = None,
         path: str = "",
         check_if_exist: bool = True,
+        transect_line_kw: dict | None = None,
+        pcolor_transect_kw: dict | None = None,
+        cbar_transect_kw: dict | None = None,
+        cbarlabel_transect_kw: dict | None = None,
+        cbarticks_transect_kw: dict | None = None,
+        title_transect_kw: dict | None = None,
+        xlabel_transect_kw: dict | None = None,
+        ylabel_transect_kw: dict | None = None,
+        xticks_transect_kw: dict | None = None,
+        yticks_transect_kw: dict | None = None,
+        aspect_transect: str = "auto",
     ) -> None:
     try:
+        if zdata is None:
+            if dim_z in dataset.coords or dim_z in dataset.dims:
+                zdata = dataset[dim_z]
+
         contour_option = []
         for var in list(dataset.data_vars.keys()):
             if "long_name" in dataset[var].attrs and "mask" in dataset[var].attrs["long_name"]:
@@ -1433,12 +1726,13 @@ def _show_map_interactive_Jupyter(
             value=False, description='xlim',
             layout=widgets.Layout(width='90px', margin='0 1px 0 0')
         )
-        xmin = xdata.min().item()
-        xmax = xdata.max().item()
+        xmin = float(xdata.min().item())
+        xmax = float(xdata.max().item())
+        x_step = 0.1 if (xmax - xmin) < 100 else 1.0
         xlim1_slider = widgets.BoundedFloatText(
                 min = xmin,
                 max = xmax,
-                step = 0.1,
+                step = x_step,
                 value = xmin,
                 description = "xmin",
                 style={'description_width': '35px'},
@@ -1447,7 +1741,7 @@ def _show_map_interactive_Jupyter(
         xlim2_slider = widgets.BoundedFloatText(
                 min = xmin,
                 max = xmax,
-                step = 0.1,
+                step = x_step,
                 value = xmax,
                 description = "xmax",
                 style={'description_width': '35px'},
@@ -1458,12 +1752,13 @@ def _show_map_interactive_Jupyter(
             value=False, description='ylim',
             layout=widgets.Layout(width='90px', margin='0 1px 0 0')
         )
-        ymin = ydata.min().item()
-        ymax = ydata.max().item()
+        ymin = float(ydata.min().item())
+        ymax = float(ydata.max().item())
+        y_step = 0.1 if (ymax - ymin) < 100 else 1.0
         ylim1_slider = widgets.BoundedFloatText(
                 min = ymin,
                 max = ymax,
-                step = 0.1,
+                step = y_step,
                 value = ymin,
                 description = "ymin",
                 style={'description_width': '35px'},
@@ -1472,12 +1767,46 @@ def _show_map_interactive_Jupyter(
         ylim2_slider = widgets.BoundedFloatText(
                 min = ymin,
                 max = ymax,
-                step = 0.1,
+                step = y_step,
                 value = ymax,
                 description = "ymax",
                 style={'description_width': '35px'},
                 layout = widgets.Layout(width='90px', margin='0 1px 0 0')
             )
+        # zlim slider (for transect vertical axis)
+        zlim_toggle = widgets.ToggleButton(
+            value=False, description='zlim',
+            layout=widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
+        if zdata is not None:
+            zmin = float(zdata.min().item())
+            zmax = float(zdata.max().item())
+        elif dim_z in dataset.dims or dim_z in dataset.coords:
+            zmin = float(dataset[dim_z].min().item())
+            zmax = float(dataset[dim_z].max().item())
+        else:
+            zmin, zmax = 0.0, 10000.0
+
+        z_step = 0.1 if (zmax - zmin) < 100 else 10.0
+        zlim1_slider = widgets.BoundedFloatText(
+            min = zmin,
+            max = zmax,
+            step = z_step,
+            value = zmin,
+            description = "zmin",
+            style={'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
+        zlim2_slider = widgets.BoundedFloatText(
+            min = zmin,
+            max = zmax,
+            step = z_step,
+            value = zmax,
+            description = "zmax",
+            style={'description_width': '35px'},
+            layout = widgets.Layout(width='90px', margin='0 1px 0 0')
+        )
+
         # Show contour widget
         contour_checkbox1 = widgets.ToggleButton(
             value = False,
@@ -1531,6 +1860,92 @@ def _show_map_interactive_Jupyter(
             description = "Save Plot",
             layout = widgets.Layout(width='140px', margin='0 1px 0 0')
         )
+
+        # =========================
+        #    TRANSECT WIDGETS
+        # =========================
+        transect_checkbox = widgets.ToggleButton(
+            value = False,
+            description = 'Transect',
+            button_style = '',
+            icon = 'check',
+            layout = widgets.Layout(width='140px', margin='0 1px 0 0')
+        )
+
+        fix_dim_checkbox = widgets.ToggleButton(
+            value = False,
+            description = f'Fix {dim_y}',
+            button_style = '',
+            icon = 'check',
+            layout = widgets.Layout(width='140px', margin='0 1px 0 0')
+        )
+
+        def on_fix_dim_change(change):
+            if change['new']:
+                fix_dim_checkbox.description = f'Fix {dim_x}'
+            else:
+                fix_dim_checkbox.description = f'Fix {dim_y}'
+
+        fix_dim_checkbox.observe(on_fix_dim_change, names='value')
+
+        dim1_max = len(xdata) - 1 if hasattr(xdata, '__len__') else 0
+        dim2_max = len(ydata) - 1 if hasattr(ydata, '__len__') else 0
+
+        dim1_slider = widgets.BoundedIntText(
+            min = 0,
+            max = max(0, dim1_max),
+            step = 1 if dim1_max > 0 else 0,
+            value = max(0, dim1_max // 2),
+            description = dim_x,
+            style = {'description_width': '50px'},
+            layout = widgets.Layout(width='140px', margin='0 1px 0 0')
+        )
+
+        dim2_slider = widgets.BoundedIntText(
+            min = 0,
+            max = max(0, dim2_max),
+            step = 1 if dim2_max > 0 else 0,
+            value = max(0, dim2_max // 2),
+            description = dim_y,
+            style = {'description_width': '50px'},
+            layout = widgets.Layout(width='140px', margin='0 1px 0 0')
+        )
+
+        # Transect Colorbar widgets
+        fix_cbar_transect_checkbox = widgets.ToggleButton(
+            value = False,
+            description = "Fix cbar (T)",
+            button_style = '',
+            icon = 'check',
+            layout = widgets.Layout(width='140px', margin='0 1px 0 0')
+        )
+
+        cmap_transect_text = widgets.Text(
+            value = "coolwarm",
+            description = "cmap (T)",
+            style = {'description_width': '60px'},
+            layout = widgets.Layout(width='140px', margin='0 1px 0 0')
+        )
+
+        vmin_transect_slider = widgets.BoundedFloatText(
+            min = -1000000,
+            max = 1000000,
+            step = 0.1,
+            value = 0,
+            description = "vmin (T)",
+            style = {'description_width': '55px'},
+            layout = widgets.Layout(width='140px', margin='0 1px 0 0')
+        )
+
+        vmax_transect_slider = widgets.BoundedFloatText(
+            min = -1000000,
+            max = 1000000,
+            step = 0.1,
+            value = 0,
+            description = "vmax (T)",
+            style = {'description_width': '55px'},
+            layout = widgets.Layout(width='140px', margin='0 1px 0 0')
+        )
         
         # Organize widgets side by side using HBox
         vbox1 = widgets.VBox([variable_dropdown, altitude_slider, time_slider])
@@ -1541,12 +1956,19 @@ def _show_map_interactive_Jupyter(
         vbox6 = widgets.VBox([save_button, mask_checkbox, mask_slider])
         vbox7 = widgets.VBox([xlim_toggle, xlim1_slider, xlim2_slider])
         vbox8 = widgets.VBox([ylim_toggle, ylim1_slider, ylim2_slider])
-        # Group all widgets together
-        controls_vbox = widgets.HBox([vbox1, vbox2, vbox3, vbox4, vbox5, vbox6, vbox7, vbox8])
+        vbox9 = widgets.VBox([zlim_toggle, zlim1_slider, zlim2_slider])
+        vbox10 = widgets.VBox([transect_checkbox, fix_dim_checkbox, dim1_slider, dim2_slider])
+        vbox11 = widgets.VBox([fix_cbar_transect_checkbox, cmap_transect_text, vmax_transect_slider, vmin_transect_slider])
+
+        # Group all widgets together with wrapping layout
+        controls_vbox = widgets.HBox(
+            [vbox1, vbox2, vbox3, vbox4, vbox5, vbox6, vbox7, vbox8, vbox9, vbox10, vbox11],
+            layout=widgets.Layout(flex_wrap='wrap')
+        )
         
-        # Fun to save current image when button is pressed
+        # Function to save current image when button is pressed
         def on_save_button_clicked(b):
-            _show_map_save(
+            show_map_save(
                 dim_x = dim_x, 
                 dim_y = dim_y, 
                 dim_z = dim_z, 
@@ -1555,6 +1977,7 @@ def _show_map_interactive_Jupyter(
                 variable = variable_dropdown.value,
                 xdata = xdata, 
                 ydata = ydata,
+                zdata = zdata,
                 altitude_index = altitude_slider.value, 
                 time_index = time_slider.value,
                 cmap = cmap_dropdown.value,
@@ -1594,13 +2017,33 @@ def _show_map_interactive_Jupyter(
                 gridlabel_kw = gridlabel_kw,
                 path = path,
                 check_if_exist = check_if_exist,
+                transect_show = transect_checkbox.value,
+                transect_fixed_dim = dim_x if fix_dim_checkbox.value else dim_y,
+                transect_dim1_index = dim1_slider.value,
+                transect_dim2_index = dim2_slider.value,
+                transect_line_kw = transect_line_kw,
+                zlim = (zlim1_slider.value, zlim2_slider.value) if zlim_toggle.value else None,
+                cmap_transect = cmap_transect_text.value,
+                fix_cbar_transect = fix_cbar_transect_checkbox.value,
+                vmin_transect = vmin_transect_slider.value,
+                vmax_transect = vmax_transect_slider.value,
+                pcolor_transect_kw = pcolor_transect_kw,
+                cbar_transect_kw = cbar_transect_kw,
+                cbarlabel_transect_kw = cbarlabel_transect_kw,
+                cbarticks_transect_kw = cbarticks_transect_kw,
+                title_transect_kw = title_transect_kw,
+                xlabel_transect_kw = xlabel_transect_kw,
+                ylabel_transect_kw = ylabel_transect_kw,
+                xticks_transect_kw = xticks_transect_kw,
+                yticks_transect_kw = yticks_transect_kw,
+                aspect_transect = aspect_transect,
             )
                     
         # Link button to the save function
         save_button.on_click(on_save_button_clicked)
         
-        def _show_map_wrapper(**kw):
-            _show_map(
+        def show_map_wrapper(**kw):
+            show_map(
                 dim_x           = dim_x, 
                 dim_y           = dim_y, 
                 dim_z           = dim_z, 
@@ -1609,6 +2052,7 @@ def _show_map_interactive_Jupyter(
                 variable        = kw["variable"],
                 xdata           = xdata, 
                 ydata           = ydata,
+                zdata           = zdata,
                 altitude_index  = kw["altitude_index"],
                 time_index      = kw["time_index"],
                 cmap            = kw["cmap"], 
@@ -1646,11 +2090,31 @@ def _show_map_interactive_Jupyter(
                 data_crs        = data_crs,
                 gridlabel_kw    = gridlabel_kw, 
                 output          = False,
+                transect_show   = kw["transect_show"],
+                transect_fixed_dim = dim_x if kw["fix_dim"] else dim_y,
+                transect_dim1_index = kw["dim1_index"],
+                transect_dim2_index = kw["dim2_index"],
+                transect_line_kw = transect_line_kw,
+                zlim            = (kw["zlim1"], kw["zlim2"]) if zlim_toggle.value else None,
+                cmap_transect   = kw["cmap_transect"],
+                fix_cbar_transect = kw["fix_cbar_transect"],
+                vmin_transect   = kw["vmin_transect"],
+                vmax_transect   = kw["vmax_transect"],
+                pcolor_transect_kw = pcolor_transect_kw,
+                cbar_transect_kw = cbar_transect_kw,
+                cbarlabel_transect_kw = cbarlabel_transect_kw,
+                cbarticks_transect_kw = cbarticks_transect_kw,
+                title_transect_kw = title_transect_kw,
+                xlabel_transect_kw = xlabel_transect_kw,
+                ylabel_transect_kw = ylabel_transect_kw,
+                xticks_transect_kw = xticks_transect_kw,
+                yticks_transect_kw = yticks_transect_kw,
+                aspect_transect = aspect_transect,
             )
 
         # Create interactive plot without displaying widgets twice
         interactive_plot = widgets.interactive(
-            _show_map_wrapper,
+            show_map_wrapper,
             variable        = variable_dropdown,
             altitude_index  = altitude_slider,
             time_index      = time_slider,
@@ -1672,6 +2136,16 @@ def _show_map_interactive_Jupyter(
             xlim2           = xlim2_slider,
             ylim1           = ylim1_slider,
             ylim2           = ylim2_slider,
+            zlim1           = zlim1_slider,
+            zlim2           = zlim2_slider,
+            transect_show   = transect_checkbox,
+            fix_dim         = fix_dim_checkbox,
+            dim1_index      = dim1_slider,
+            dim2_index      = dim2_slider,
+            fix_cbar_transect = fix_cbar_transect_checkbox,
+            cmap_transect   = cmap_transect_text,
+            vmin_transect   = vmin_transect_slider,
+            vmax_transect   = vmax_transect_slider,
         )
         
         # Display all widgets in a clean layout
