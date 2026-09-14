@@ -7,49 +7,52 @@ import time as timeit
 from PyConv import util
 
 
-def compute_cell_area(x, y, edge):
+def compute_cell_area(
+    x: xr.DataArray | np.ndarray,
+    y: xr.DataArray | np.ndarray,
+    xgrid_position: str = "edge",
+    ygrid_position: str = "edge"
+) -> np.ndarray:
     """
-    Compute 2D cell area array for a non-uniform grid.
+    Compute 2D cell area array for a uniform or non-uniform grid.
     
     Parameters
     ----------
-    x : 1D array of cell centers or edges in x [m]
+    x : xr.DataArray or np.ndarray
+        1D coordinate array along x [m].
     
-    y : 1D array of cell centers or edges in y [m]
+    y : xr.DataArray or np.ndarray
+        1D coordinate array along y [m].
     
-    edge : str
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    xgrid_position : str, default "edge"
+        "midpoint" if x represents cell centers (edges are reconstructed).
+        "edge" if x represents cell interfaces.
+    
+    ygrid_position : str, default "edge"
+        "midpoint" if y represents cell centers (edges are reconstructed).
+        "edge" if y represents cell interfaces.
     
     Returns
     -------
-    cell_area : 2D array (ny, nx) [m²]
+    cell_area : np.ndarray, shape (ny, nx)
+        2D array of cell areas [m²].
     """
-    if edge:
-        x_edges = x
-        y_edges = y
-    else:
-        x_edges = np.concatenate([[x[0] - (x[1]-x[0])/2],
-                                (x[1:] + x[:-1]) / 2,
-                                [x[-1] + (x[-1]-x[-2])/2]])
-        y_edges = np.concatenate([[y[0] - (y[1]-y[0])/2],
-                                (y[1:] + y[:-1]) / 2,
-                                [y[-1] + (y[-1]-y[-2])/2]])
-    
-    dx = np.diff(x_edges)  # (nx,)
-    dy = np.diff(y_edges)  # (ny,)
-    
-    cell_area = dy[:, np.newaxis] * dx[np.newaxis, :]  # (ny, nx)
-    return cell_area
+    return util.compute_cell_area(
+        x=x,
+        y=y,
+        xgrid_position=xgrid_position,
+        ygrid_position=ygrid_position
+    )
 
 
 def updraft(
         mask_updraft: np.ndarray,
-        x: np.ndarray | None=None,
-        y: np.ndarray | None=None,
+        x: np.ndarray | None = None,
+        y: np.ndarray | None = None,
         merge: bool = False,
         periodic: bool = False,
-        edge: bool = False,
+        xgrid_position: str = "edge",
+        ygrid_position: str = "edge",
     ):
     """
     Convert updraft mask into labeled objects in a periodic (x,y) domain.
@@ -73,9 +76,11 @@ def updraft(
     periodic : bool, default False
         Set to True if periodic array.
     
-    edge : bool, default False
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    xgrid_position : str, default "edge"
+        "midpoint" if x represents cell centers; "edge" if x represents cell interfaces.
+
+    ygrid_position : str, default "edge"
+        "midpoint" if y represents cell centers; "edge" if y represents cell interfaces.
 
     Returns
     ------- 
@@ -84,6 +89,9 @@ def updraft(
     
     nUP : int
         Total detected updrafts
+    
+    dUP : float
+        Total updrafts detected per m2.
     
     sUPtot : float
         Total updrafts area [m² or px]
@@ -123,7 +131,7 @@ def updraft(
             domain_area = float((dx * dy).item())
             
             dUP = nUP / domain_area
-            cell_area = compute_cell_area(x, y, edge)
+            cell_area = compute_cell_area(x, y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
             sUP = np.array([cell_area[UP == lbl].sum() for lbl in labels])
         else:
             domain_area = float(mask_updraft.size)  # total pixels
@@ -153,7 +161,8 @@ def updraft_alltimes(
         QI: xr.DataArray | None = None,
         periodic: bool = False,
         merge: bool = False,
-        edge: bool = False,
+        xgrid_position: str = "edge",
+        ygrid_position: str = "edge",
         verbose: bool = True,
         progress_bar: bool = True, 
         test: bool = False):
@@ -205,9 +214,11 @@ def updraft_alltimes(
     merge : bool
         Set to True to merge adjacent objects.
     
-    edge : bool
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    xgrid_position : str, default "edge"
+        "midpoint" if x represents cell centers; "edge" if x represents cell interfaces.
+
+    ygrid_position : str, default "edge"
+        "midpoint" if y represents cell centers; "edge" if y represents cell interfaces.
         
     verbose : bool, default True
         If True print details.
@@ -348,7 +359,8 @@ def updraft_alltimes(
                  y = y.values,
                  periodic = periodic, 
                  merge = merge,
-                 edge = edge
+                 xgrid_position = xgrid_position,
+                 ygrid_position = ygrid_position
                  )
             if verbose and progress_bar:
                     pbar.update(1)

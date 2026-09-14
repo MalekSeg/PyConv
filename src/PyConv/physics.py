@@ -57,9 +57,10 @@ def density(T: xr.DataArray,
         
 
 def precipitable_water(dim_z: str,
-                        QV: xr.DataArray,
-                        rho: xr.DataArray,
-                        verbose = True):
+                       QV: xr.DataArray,
+                       rho: xr.DataArray,
+                       zgrid_position: str = "midpoint",
+                       verbose = True):
     """
     Computes PW [kg/m2 or mm] at each location based on the variable "QV" [kg water/kg air]
     and air density [kg/m3] (Source : SAM).
@@ -71,8 +72,13 @@ def precipitable_water(dim_z: str,
     
     QV : xr.DataArray
         Water Vapor mixing ratio [kg/kg].
+
     rho : xr.DataArray
         Density [kg/m3].
+
+    zgrid_position : str, default "midpoint"
+        "midpoint" if z represents cell centers; "edge" if z represents cell interfaces.
+
     verbose : bool, optional
         If True print details.
     
@@ -88,7 +94,7 @@ def precipitable_water(dim_z: str,
         
         # Get dz, rho & mixed ratio of interest
         z = QV[dim_z]
-        dz = util.dz(z)
+        dz = util.dz(z, zgrid_position=zgrid_position)
         # sum through colomn "z" = integral through "z"
         PW = (QV * rho * dz).sum(dim=dim_z)
         
@@ -138,6 +144,7 @@ def sigma_PW(PW: xr.DataArray,
 def liquid_water_path(dim_z: str,
                       QC: xr.DataArray,
                       rho: xr.DataArray, 
+                      zgrid_position: str = "midpoint",
                       verbose = True):
     """
     Computes LWP [kg/m2 or mm] at each location based on the variable "QC" [kg water/kg air]
@@ -153,6 +160,10 @@ def liquid_water_path(dim_z: str,
     
     rho : xr.DataArray
         Density [kg/m3].
+
+    zgrid_position : str, default "midpoint"
+        "midpoint" if z represents cell centers; "edge" if z represents cell interfaces.
+
     verbose : bool, optional
         If True print details.
     
@@ -168,7 +179,7 @@ def liquid_water_path(dim_z: str,
         
         # Get dz, rho & mixed ratio of interest
         z = QC[dim_z]
-        dz = util.dz(z)
+        dz = util.dz(z, zgrid_position=zgrid_position)
         # sum through colomn "z" = integral through "z"
         LWP = (QC * rho * dz).sum(dim=dim_z)
         
@@ -190,6 +201,7 @@ def liquid_water_path(dim_z: str,
 def ice_water_path(dim_z: str,
                     QI: xr.DataArray, 
                     rho: xr.DataArray,
+                    zgrid_position: str = "midpoint",
                     verbose = True):
     """
     Computes IWP [kg/m2 or mm] at each location based on the variable "QI" [kg water/kg air]
@@ -205,6 +217,10 @@ def ice_water_path(dim_z: str,
     
     rho : xr.DataArray
         Density [kg/m3]
+
+    zgrid_position : str, default "midpoint"
+        "midpoint" if z represents cell centers; "edge" if z represents cell interfaces.
+
     verbose : bool, optional
         If True print details.
     
@@ -220,7 +236,7 @@ def ice_water_path(dim_z: str,
         
         # Get dz, rho & mixed ratio of interest
         z = QI[dim_z]
-        dz = util.dz(z)
+        dz = util.dz(z, zgrid_position=zgrid_position)
         # sum through colomn "z" = integral through "z"
         IWP = (QI * rho * dz).sum(dim=dim_z)
         

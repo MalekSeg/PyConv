@@ -945,7 +945,7 @@ def map_transect(
 
         sc2 = ax2.pcolormesh( tx, tz, tmap, **pcolor_defaults2)
         cbar2 = fig.colorbar(sc2, ax=ax2, **cbar_kw)
-        cbar1.set_label(**cbarlabel_kw)
+        cbar2.set_label(**cbarlabel_kw)
         ax2.set_xlabel(xlabel2, **xlabel_kw)
         ax2.set_ylabel(ylabel2, **ylabel_kw)
         ax2.set_title(title2, **title_kw)
@@ -2615,8 +2615,10 @@ def panel(
             "zip will stop at the shortest"
         )
 
-    if common_kw.get("title_kw", {}).get("label") is None:
-        common_kw.setdefault("title_kw", {})["label"] = build_title(
+    if (common_kw.get("title_kw") or {}).get("label") is None:
+        if common_kw.get("title_kw") is None:
+            common_kw["title_kw"] = {}
+        common_kw["title_kw"]["label"] = build_title(
             data=data, dim_time=dim_time, 
             it=it, dim_z=dim_z, iz=iz,
             contours=contours, subtitles=subtitles,
@@ -2637,7 +2639,7 @@ def panel(
 
     for c, c_kw in zip(contours, contours_kw):
         c_it = safe_slice(arr=c, it=it, dim_time=dim_time, dim_z=dim_z, iz=iz)
-        fig, ax = contour(
+        fig, ax, _ = contour(
             x = x, 
             y = y, 
             contour = c_it if contour_label else c_it>0,
@@ -2777,13 +2779,22 @@ def animate(
             imageio.imwrite(file, frames, fps=fps, **kw)
             print(f"Saved: {file}")
 
+        def save_mp4():
+            for codec in ["libx264", "libopenh264", "h264", "mpeg4"]:
+                try:
+                    save_output(".mp4", plugin="pyav", codec=codec)
+                    return
+                except Exception:
+                    continue
+            save_output(".mp4")
+
         if output_fmt == "gif":
             save_output(".gif")
         elif output_fmt == "mp4":
-            save_output(".mp4", plugin="pyav", codec="libopenh264")
+            save_mp4()
         else:
             save_output(".gif")
-            save_output(".mp4", plugin="pyav", codec="libopenh264")
+            save_mp4()
 
         return None
     except Exception:

@@ -13,40 +13,42 @@ from PyConv import util, physics
 #                               DETECTION
 ##############################################################################
 
-def compute_cell_area(x, y, edge):
+def compute_cell_area(
+    x: xr.DataArray | np.ndarray,
+    y: xr.DataArray | np.ndarray,
+    xgrid_position: str = "edge",
+    ygrid_position: str = "edge"
+) -> np.ndarray:
     """
-    Compute 2D cell area array for a non-uniform grid.
+    Compute 2D cell area array for a uniform or non-uniform grid.
     
     Parameters
     ----------
-    x : 1D array of cell centers or edges in x [m]
+    x : xr.DataArray or np.ndarray
+        1D coordinate array along x [m].
     
-    y : 1D array of cell centers or edges in y [m]
+    y : xr.DataArray or np.ndarray
+        1D coordinate array along y [m].
     
-    edge : str
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    xgrid_position : str, default "edge"
+        "midpoint" if x represents cell centers (edges are reconstructed).
+        "edge" if x represents cell interfaces.
+    
+    ygrid_position : str, default "edge"
+        "midpoint" if y represents cell centers (edges are reconstructed).
+        "edge" if y represents cell interfaces.
     
     Returns
     -------
-    cell_area : 2D array (ny, nx) [m²]
+    cell_area : np.ndarray, shape (ny, nx)
+        2D array of cell areas [m²].
     """
-    if edge:
-        x_edges = x
-        y_edges = y
-    else:
-        x_edges = np.concatenate([[x[0] - (x[1]-x[0])/2],
-                                (x[1:] + x[:-1]) / 2,
-                                [x[-1] + (x[-1]-x[-2])/2]])
-        y_edges = np.concatenate([[y[0] - (y[1]-y[0])/2],
-                                (y[1:] + y[:-1]) / 2,
-                                [y[-1] + (y[-1]-y[-2])/2]])
-    
-    dx = np.diff(x_edges)  # (nx,)
-    dy = np.diff(y_edges)  # (ny,)
-    
-    cell_area = dy[:, np.newaxis] * dx[np.newaxis, :]  # (ny, nx)
-    return cell_area
+    return util.compute_cell_area(
+        x=x,
+        y=y,
+        xgrid_position=xgrid_position,
+        ygrid_position=ygrid_position
+    )
 
 
 def density(
@@ -218,6 +220,7 @@ def theta_v_tilde(
         rho: xr.DataArray, 
         theta_v: xr.DataArray, 
         zmax: float = 3e3, 
+        zgrid_position: str = "midpoint",
         verbose: bool = True
     ):
     """
@@ -238,6 +241,9 @@ def theta_v_tilde(
     zmax : float, default = 3000
         Maximum altitude [m] to which we integrate.
     
+    zgrid_position : str, default "midpoint"
+        "midpoint" if z represents cell centers; "edge" if z represents cell interfaces.
+
     verbose : bool, default True
         If True print details.
     
@@ -252,13 +258,13 @@ def theta_v_tilde(
             print("Virtual potential temperature mass weigthed average...", end="\r")
         
         z = rho[dim_z]
-        dz = util.dz(z)
+        dz = util.dz(z, zgrid_position=zgrid_position)
 
         # Clamp zmax to the actual z range
         zmax = min(zmax, float(z[-1].values)) # In case zmax > z.max()
 
         # We only compute between z0 and zmax to save computing time
-        zmax_i = abs(z - zmax).argmin(dim=dim_z).item()
+        zmax_i = util.find_nearest_index(z, zmax, dim=dim_z)
         
         # Get density [kg/m2] and virtual potential temperature [K] 
         rho = rho.isel({dim_z: slice(None, zmax_i)})
@@ -655,8 +661,8 @@ def interp_z2D(
         z = variable[dim_z]
 
         # Clip z_interp to valid z range (handles cases where hmix = zmax > z[-1])
-        z_interp = z_interp.clip(min=float(z[0].values), max=float(z[-1].values))
-        if (z_interp < z[0]).any() or (z_interp > z[-1]).any():
+        z_interp = np.clip(z_interp, float(z[0].values), float(z[-1].values))
+        if np.any(z_interp < float(z[0].values)) or np.any(z_interp > float(z[-1].values)):
             raise ValueError(f"Certain z_interp values are out of the interval"+
                              f"[{z[0]}; {z[-1]}]")
         
@@ -988,6 +994,7 @@ def UV_mix(
         rho: xr.DataArray, 
         hmix: xr.DataArray, 
         interpolate: bool = True, 
+        zgrid_position: str = "midpoint",
         verbose: bool = True
     ):
     """
@@ -1015,6 +1022,9 @@ def UV_mix(
     interpolate : bool, default True
         If True, interpolates U and V before averaging. Default is True.
     
+    zgrid_position : str, default "midpoint"
+        "midpoint" if z represents cell centers; "edge" if z represents cell interfaces.
+
     verbose : bool, default True
         If True print details.
     
@@ -1032,7 +1042,7 @@ def UV_mix(
             print(f"Umix, Vmix (interpolate {interpolate})...", end="\r")
         
         z = U[dim_z]
-        dz = util.dz(z)
+        dz = util.dz(z, zgrid_position=zgrid_position)
         dz_3d = dz.broadcast_like(U) # Broadcast to match U dims
 
         # Build vertical mask (x,y,z)
@@ -1115,6 +1125,7 @@ def UV_mix_alltimes(
         rho: xr.DataArray, 
         hmix: xr.DataArray, 
         interpolate: bool = True,
+        zgrid_position: str = "midpoint",
         verbose: bool = True,
         progress_bar: bool = True
     ):
@@ -1152,6 +1163,9 @@ def UV_mix_alltimes(
     interpolate : bool, optional
         If True, interpolates U and V before averaging. Default is True.
     
+    zgrid_position : str, default "midpoint"
+        "midpoint" if z represents cell centers; "edge" if z represents cell interfaces.
+
     verbose : bool, default True
         If True print details.
     
@@ -1202,6 +1216,7 @@ def UV_mix_alltimes(
                  rho = rho.isel({dim_time: t}),
                  hmix= hmix.isel({dim_time: t}),
                  interpolate=interpolate,
+                 zgrid_position=zgrid_position,
                  verbose=False)
             if verbose and progress_bar:
                 pbar.update(1)
@@ -1463,6 +1478,7 @@ def hadv_thtv_mix(
         Vmix: xr.DataArray, 
         theta_v_mix: xr.DataArray, 
         periodic: bool, 
+        grid_staggered: bool = True,
         test: bool = False, 
         verbose: bool = True
     ):
@@ -1491,6 +1507,9 @@ def hadv_thtv_mix(
 
     periodic : bool
         Set to True if periodic domain.
+
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
     
     test : bool, optional
         If True, returns additional variables for testing/debugging. Default is False.
@@ -1511,50 +1530,46 @@ def hadv_thtv_mix(
         x = theta_v_mix[dim_x]
         y = theta_v_mix[dim_y]
         
+        if grid_staggered:
+            if periodic:
+                U_center = 0.5 * (Umix + Umix.roll({dim_x: -1}, roll_coords=False))
+                V_center = 0.5 * (Vmix + Vmix.roll({dim_y: -1}, roll_coords=False))
+            else:
+                U_center = 0.5 * (Umix + Umix.shift({dim_x: -1}))
+                V_center = 0.5 * (Vmix + Vmix.shift({dim_y: -1}))
+                U_center[{dim_x: -1}] = Umix[{dim_x: -1}]
+                V_center[{dim_y: -1}] = Vmix[{dim_y: -1}]
+        else:
+            U_center = Umix
+            V_center = Vmix
+
         if periodic:
             dtht_dy, dtht_dx = differentiate_yx_periodic_linear(
-                                        variable = theta_v_mix.values,
-                                        y = y.values,
-                                        x = x.values
-                                        )
+                variable = theta_v_mix.values,
+                y = y.values,
+                x = x.values
+            )
             dtheta_dy = xr.DataArray(dtht_dy, dims=theta_v_mix.dims, coords=theta_v_mix.coords)
             dtheta_dx = xr.DataArray(dtht_dx, dims=theta_v_mix.dims, coords=theta_v_mix.coords)
-            hadv_thtv_mix = - (Umix * dtheta_dx + Vmix * dtheta_dy)
-
-            # adv_x_np, adv_y_np = hadv_flux_yx_periodic(
-            #                             theta = theta_v_mix.values,
-            #                             U = Umix.values,
-            #                             V = Vmix.values,
-            #                             y = y.values,
-            #                             x = x.values
-            #                             )
-            # adv_x = xr.DataArray(adv_x_np, dims=theta_v_mix.dims, coords=theta_v_mix.coords)
-            # adv_y = xr.DataArray(adv_y_np, dims=theta_v_mix.dims, coords=theta_v_mix.coords)
-
-            # hadv_thtv_mix = adv_x + adv_y
+            hadv_thtv_mix = U_center * dtheta_dx + V_center * dtheta_dy
         else:
             dtheta_dx = theta_v_mix.differentiate(dim_x)
             dtheta_dy = theta_v_mix.differentiate(dim_y)
-            # dtheta_dy, dtheta_dx = differentiate_yx_linear(
-            #                             variable = theta_v_mix.values,
-            #                             y = y.values, 
-            #                             x = x.values)
-            
-            # Horizontal advection term
-            hadv_thtv_mix = - (Umix * dtheta_dx + Vmix * dtheta_dy)
+            hadv_thtv_mix = U_center * dtheta_dx + V_center * dtheta_dy
         
-        hadv_thtv_mix.attrs = {"long_name" : f"Horizontal advection of theta_v_mix"
-                                   , "units" : "K/s",}
+        hadv_thtv_mix.attrs = {
+            "long_name": "Horizontal advection of theta_v_mix",
+            "units": "K/s",
+        }
         hadv_thtv_mix = hadv_thtv_mix.rename("hadv_thtv_mix")
         
         if verbose:
             end_time = timeit.time()
-            print(f"Horizontal advection of theta_v_mix... Done "+
-                f"\t({end_time - start_time:.2f}s)")
+            print(f"Horizontal advection of theta_v_mix... Done "
+                  f"\t({end_time - start_time:.2f}s)")
         
         if test:
             return dtheta_dx, dtheta_dy, hadv_thtv_mix
-            # return adv_x, adv_y, hadv_thtv_mix
         else:
             return hadv_thtv_mix
     except Exception:
@@ -1570,6 +1585,7 @@ def hadv_thtv_mix_alltimes(
         Vmix: xr.DataArray, 
         theta_v_mix: xr.DataArray, 
         periodic: bool,
+        grid_staggered: bool = True,
         verbose: bool = True,
         progress_bar: bool = True
     ):
@@ -1601,6 +1617,9 @@ def hadv_thtv_mix_alltimes(
 
     periodic : bool
         Set to True if periodic domain.
+
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
     
     verbose : bool, default True
         If True print details.
@@ -1642,6 +1661,7 @@ def hadv_thtv_mix_alltimes(
                 Vmix = Vmix.isel({dim_time: t}),
                 theta_v_mix = theta_v_mix.isel({dim_time: t}),
                 periodic = periodic,
+                grid_staggered = grid_staggered,
                 test = False,
                 verbose = False
             )
@@ -1671,6 +1691,8 @@ def divUV_mix(
     rho: xr.DataArray,
     hmix: xr.DataArray,
     interpolate: bool = True,
+    grid_staggered: bool = True,
+    zgrid_position: str = "midpoint",
     verbose: bool = True,
     ):
     """
@@ -1704,6 +1726,12 @@ def divUV_mix(
     interpolate : bool, default True
         If True, interpolates the value at hmix before averaging.
         Default is True.
+
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
     
     verbose : bool, default True
         If True print details.
@@ -1722,10 +1750,15 @@ def divUV_mix(
             print(f"divUV_mix (interpolate {interpolate})...", end="\r")
         
         z = U[dim_z]
-        dz = util.dz(z)
+        dz = util.dz(z, zgrid_position=zgrid_position)
         dz_3d = dz.broadcast_like(U) # Broadcast to match U dims
 
-        divUV = (U.differentiate(dim_x) + V.differentiate(dim_y))
+        if grid_staggered:
+            dx = float(np.abs(U[dim_x][1] - U[dim_x][0]).item())
+            dy = float(np.abs(V[dim_y][1] - V[dim_y][0]).item())
+            divUV = (U - U.roll({dim_x: 1}, roll_coords=False)) / dx + (V - V.roll({dim_y: 1}, roll_coords=False)) / dy
+        else:
+            divUV = (U.differentiate(dim_x) + V.differentiate(dim_y))
 
         # Build vertical mask (x,y,z)
         mask = z <= hmix
@@ -1808,6 +1841,8 @@ def divUV_mix_alltimes(
         rho: xr.DataArray,
         hmix: xr.DataArray,
         interpolate: bool = True,
+        grid_staggered: bool = True,
+        zgrid_position: str = "midpoint",
         verbose: bool = True,
         progress_bar: bool = True
     ):
@@ -1842,6 +1877,12 @@ def divUV_mix_alltimes(
     interpolate : bool, default True
         If True, interpolates the value at hmix before averaging.
         Default is True.
+
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
     
     verbose : bool, default True
         If True print details.
@@ -1902,8 +1943,10 @@ def divUV_mix_alltimes(
                 V = V.isel({dim_time: t}),
                 rho = rho.isel({dim_time: t}),
                 hmix = hmix.isel({dim_time: t}),
-                interpolate=interpolate,
-                verbose=False,
+                interpolate = interpolate,
+                grid_staggered = grid_staggered,
+                zgrid_position = zgrid_position,
+                verbose = False,
                 )
             if verbose and progress_bar:
                 pbar.update(1)
@@ -1931,7 +1974,8 @@ def GUST(
     divUV_mix_threshold     : float | None = None, 
     merge                   : bool | None = True,
     periodic                : bool | None = False,
-    edge                    : bool | None = False, 
+    xgrid_position          : str = "edge",
+    ygrid_position          : str = "edge",
     verbose                 : bool | None = True,
     progress_bar            : bool | None = True,
     plot                    : bool | None = False,
@@ -1940,7 +1984,7 @@ def GUST(
     Detect gust fronts based on Rochetin et al. (2021) 
     2 options:
     
-    - hadv_thtv_mix < hadv_thtv_mix_threshold
+    - hadv_thtv_mix > hadv_thtv_mix_threshold
     - If divUV_mix and divUV_mix_threshold given:
         - | hadv_thtv_mix | > hadv_thtv_mix_threshold
         -     divUV_mix < divUV_mix_threshold
@@ -1971,9 +2015,11 @@ def GUST(
     periodic : bool, default False
         Set to True if periodic array.
     
-    edge : bool, default False
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    xgrid_position : str, default "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default "edge"
+        Grid position for y ('edge' or 'midpoint').
 
     verbose : bool, default True
         If True print details.
@@ -2039,7 +2085,7 @@ def GUST(
                 fig.tight_layout()
                 plt.show()
         else:
-            GUST_mask = hadv_thtv_mix < hadv_thtv_mix_threshold
+            GUST_mask = hadv_thtv_mix > hadv_thtv_mix_threshold
 
             if plot:
                 fig, ax = plt.subplots(1,2,figsize=(25,10))
@@ -2049,7 +2095,7 @@ def GUST(
                 ax1.pcolormesh(np.ma.masked_where(GUST_mask, np.ones_like(GUST_mask)), 
                 cmap="gray", vmin=0, vmax=1, alpha=0.5)
                 cbar1 = fig.colorbar(sc1, ax=ax1, label="K/s")
-                ax1.set_title(f"advection thtv_mix & < {hadv_thtv_mix_threshold}")
+                ax1.set_title(f"advection thtv_mix & > {hadv_thtv_mix_threshold}")
                 ax2.pcolormesh(GUST_mask > 0)
                 ax2.set_title("GUST")
                 fig.tight_layout()
@@ -2086,12 +2132,10 @@ def GUST(
         # =========================
         #           Area
         # =========================
-        dy = abs(y[-1] - y[0])
-        dx = abs(x[-1] - x[0])
-        domain_area = float((dx * dy).item())
+        cell_area = compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
+        domain_area = float(cell_area.sum())
         
         dGUST = nGUST / domain_area
-        cell_area = compute_cell_area(x=x, y=y, edge=edge)
         sGUST = np.array([cell_area[GUST == lbl].sum() for lbl in labels])
 
         sGUSTtot = float(sGUST.sum()) if nGUST > 0 else 0.0
@@ -2144,7 +2188,7 @@ def GUST(
 
 
 def GUST_alltimes(
-    dim_x                   :str, 
+    dim_x                   : str, 
     dim_y                   : str, 
     dim_time                : str, 
     hadv_thtv_mix           : xr.DataArray, 
@@ -2153,7 +2197,8 @@ def GUST_alltimes(
     divUV_mix_threshold     : float | None = None, 
     merge                   : bool | None = True,
     periodic                : bool | None = False,
-    edge                    : bool | None = False, 
+    xgrid_position          : str = "edge",
+    ygrid_position          : str = "edge",
     verbose                 : bool | None = True,
     progress_bar            : bool | None = True
     ):
@@ -2161,7 +2206,7 @@ def GUST_alltimes(
     Detect gust fronts based on Rochetin et al. (2021) 
     2 options:
     
-    - hadv_thtv_mix < hadv_thtv_mix_threshold
+    - hadv_thtv_mix > hadv_thtv_mix_threshold
     - If divUV and divUV_mix_threshold given:
         - | hadv_thtv_mix | > hadv_thtv_mix_threshold
         -     divergence < divUV_mix_threshold
@@ -2189,18 +2234,17 @@ def GUST_alltimes(
     divUV_mix_threshold : float
         Threshold value used to detect gusts based on divergence [/s].
     
-    merge : bool, default False
+    merge : bool, default True
         Set to True to merge adjacent objects.
         
     periodic : bool, default False
         Set to True if periodic array.
     
-    edge : bool, default False
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
-    
-    hadv_thtv_mix_threshold : float, default -1e-3
-        Threshold on horizontal advection of theta_v_mix to detect gust fronts.
+    xgrid_position : str, default "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default "edge"
+        Grid position for y ('edge' or 'midpoint').
     
     verbose : bool, default True
         If True print details.
@@ -2317,7 +2361,8 @@ def GUST_alltimes(
                 divUV_mix_threshold = divUV_mix_threshold if divUV_mix is not None else None,
                 merge = merge,
                 periodic = periodic,
-                edge = edge,
+                xgrid_position = xgrid_position,
+                ygrid_position = ygrid_position,
                 verbose = False,
                 )
             if verbose and progress_bar:
@@ -2523,7 +2568,8 @@ def COLD(
         theta_v_mix: xr.DataArray | None = None,
         gust_percentile: float = 0.25,
         periodic: bool = False,
-        edge: bool = False,
+        xgrid_position: str = "edge",
+        ygrid_position: str = "edge",
         verbose: bool = True,
     ):
     """
@@ -2570,9 +2616,11 @@ def COLD(
     periodic : bool, default False
         Set to True if periodic array.
     
-    edge : bool, default False
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    xgrid_position : str, default "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default "edge"
+        Grid position for y ('edge' or 'midpoint').
     
     verbose : bool, default True
         If True print details.
@@ -2657,12 +2705,10 @@ def COLD(
         # =========================
         #           Area
         # =========================
-        dy = abs(y[-1] - y[0])
-        dx = abs(x[-1] - x[0])
-        domain_area = float((dx * dy).item())
+        cell_area = compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
+        domain_area = float(cell_area.sum())
         
         dCOLD = nCOLD / domain_area
-        cell_area = compute_cell_area(x=x, y=y, edge=edge)
         sCOLD = np.array([cell_area[COLD == lbl].sum() for lbl in labels])
 
         sCOLDtot = float(sCOLD.sum()) if nCOLD > 0 else 0.0
@@ -2725,7 +2771,8 @@ def COLD_alltimes(
         theta_v_mix: xr.DataArray,
         gust_percentile = 0.25, 
         periodic: bool = False,
-        edge: bool = False,
+        xgrid_position: str = "edge",
+        ygrid_position: str = "edge",
         verbose: bool = True,
         progress_bar: bool = True
     ):
@@ -2772,9 +2819,11 @@ def COLD_alltimes(
     periodic : bool, default False
         Set to True if periodic array.
     
-    edge : bool, default False
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    xgrid_position : str, default "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default "edge"
+        Grid position for y ('edge' or 'midpoint').
 
     verbose : bool, default True
         If True print details.
@@ -2835,8 +2884,7 @@ def COLD_alltimes(
             dims = (dim_time),
             coords = {dim_time: time},
             name = "dCOLD",
-            attrs = {"long_name": "Cold pools spatial density",
-                    "units":"m2"}
+            attrs = {"long_name": "Cold pools spatial density", "units": "/km2"}
         )
         sCOLDtot = xr.DataArray(
             data = np.zeros((len(time)), dtype=float),
@@ -2879,7 +2927,8 @@ def COLD_alltimes(
                 theta_v_mix = theta_v_mix.isel({dim_time: t}),
                 gust_percentile = gust_percentile,
                 periodic = periodic,
-                edge = edge,
+                xgrid_position = xgrid_position,
+                ygrid_position = ygrid_position,
                 verbose = False,
                 )
             if verbose and progress_bar:
@@ -3242,7 +3291,8 @@ def DENS(
         hcp: xr.DataArray,
         filter_hcp: bool = False,
         periodic: bool = False,
-        edge: bool = False,
+        xgrid_position: str = "edge",
+        ygrid_position: str = "edge",
         verbose: bool = True
     ):
     """
@@ -3256,14 +3306,17 @@ def DENS(
     
     Parameters
     ----------
+    dim_x : str
+        Name of the x dimension.    
+    
+    dim_y : str
+        Name of the y dimension.
+
     GUST : xr.DataArray, shape(y, x)
         Labeled gust front labeled mask.
     
     COLD : xr.DataArray, shape(y, x)
         Labeled cold pool labeled mask.
-    
-    filter_hcp : bool, default False
-        If True, filters out density currents where dstrat(mean) < dmix(mean).
     
     hmix : xr.DataArray, shape(y, x)
         Mixed layer height [m].
@@ -3274,13 +3327,18 @@ def DENS(
         is equal to the virtual potential temperature mass-weighted average 
         in the environment mixed layer "theta_v_env_mix"
         Mandatory if filter is set to True.
-    
+
+    filter_hcp : bool, default False
+        If True, filters out density currents where dstrat(mean) < dmix(mean).
+
     periodic : bool, default False
         Set to True if periodic domain.
 
-    edge : bool, default False
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    xgrid_position : str, default "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default "edge"
+        Grid position for y ('edge' or 'midpoint').
     
     verbose : bool, default True
         If True print details.
@@ -3373,12 +3431,10 @@ def DENS(
         # =========================
         #           Area
         # =========================
-        dy = abs(y[-1] - y[0])
-        dx = abs(x[-1] - x[0])
-        domain_area = float((dx * dy).item())
+        cell_area = compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
+        domain_area = float(cell_area.sum())
         
         dDENS = nDENS / domain_area
-        cell_area = compute_cell_area(x=x, y=y, edge=edge)
         sDENS = np.array([cell_area[DENS == lbl].sum() for lbl in labels])
 
         sDENStot = float(sDENS.sum()) if nDENS > 0 else 0.0
@@ -3440,7 +3496,8 @@ def DENS_alltimes(
         hcp: xr.DataArray,
         filter_hcp: bool = False,
         periodic: bool = False,
-        edge: bool = False,
+        xgrid_position: str = "edge",
+        ygrid_position: str = "edge",
         verbose: bool = True,
         progress_bar: bool = True
     ):
@@ -3460,9 +3517,6 @@ def DENS_alltimes(
     
     dim_y : str
         Name of the y dimension.
-
-    dim_z : str
-        Name of the z dimension.
 
     dim_time : str
         Name of the time dimension.
@@ -3493,18 +3547,17 @@ def DENS_alltimes(
     periodic : bool, default False
         Set to True if periodic domain.
 
-    edge : bool, default False
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    xgrid_position : str, default "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default "edge"
+        Grid position for y ('edge' or 'midpoint').
 
     verbose : bool, default True
         If True print details.
     
     progress_bar : bool, default True
         If True and verbose True print progress_bar.
-    
-    test : bool, default False
-        If True, returns additional variables for testing/debugging.
     
     Returns
     -------
@@ -3600,7 +3653,8 @@ def DENS_alltimes(
                  hcp = hcp.isel({dim_time: t}),
                  filter_hcp = filter_hcp,
                  periodic = periodic,
-                 edge = edge,
+                 xgrid_position = xgrid_position,
+                 ygrid_position = ygrid_position,
                  verbose = False,
                  )
             if verbose and progress_bar:
@@ -3985,6 +4039,7 @@ def UVscl(
         V: xr.DataArray,
         hcp: xr.DataArray,
         DENS: xr.DataArray,
+        zgrid_position: str = "midpoint",
         verbose: bool = True
     ):
     """
@@ -4014,6 +4069,9 @@ def UVscl(
     DENS : xr.DataArray (y, x)
         Density currents mask.
 
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
+
     verbose : bool, default True
         If True print details.
 
@@ -4035,7 +4093,7 @@ def UVscl(
             return None, None
 
         z = U[dim_z]
-        dz = util.dz(z)
+        dz = util.dz(z, zgrid_position=zgrid_position)
         
         # Average density current top height.
         hcp_avg = hcp.where(DENS).mean(dim=[dim_x, dim_y])
@@ -4086,6 +4144,7 @@ def UVscl_alltimes(
         V: xr.DataArray,
         hcp: xr.DataArray,
         DENS: xr.DataArray,
+        zgrid_position: str = "midpoint",
         verbose: bool = True,
         progress_bar: bool = True
     ):
@@ -4118,6 +4177,9 @@ def UVscl_alltimes(
 
     DENS : xr.DataArray (time, y, x)
         Density currents mask.
+
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
     
     verbose : bool, default True
         If True print details.
@@ -4178,6 +4240,7 @@ def UVscl_alltimes(
                  V = V.isel({dim_time: t}),
                  hcp = hcp.isel({dim_time: t}),
                  DENS = DENS.isel({dim_time: t}),
+                 zgrid_position = zgrid_position,
                  verbose = False
                  )
             if verbose and progress_bar:
@@ -4206,6 +4269,7 @@ def UVsteer(
         V: xr.DataArray,
         Pmin: float = 60000,
         Pmax: float = 85000,
+        zgrid_position: str = "midpoint",
         verbose = True
     ):
     """
@@ -4238,6 +4302,9 @@ def UVsteer(
     Pmax : float, default 85000
         Steering level lower pressure boundary [Pa].
 
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
+
     verbose : bool, default True
         If True print details.
         
@@ -4255,7 +4322,7 @@ def UVsteer(
             print("Usteer...", end="\r")
         
         z = U[dim_z]
-        dz = util.dz(z)
+        dz = util.dz(z, zgrid_position=zgrid_position)
         dz_4d = dz.broadcast_like(U)   # expand dz to 4D
         
         mask = (P <= Pmax) & (P >= Pmin)
@@ -4308,6 +4375,7 @@ def UVsteer_alltimes(
         V: xr.DataArray,
         Pmin: float = 60000,
         Pmax: float = 85000,
+        zgrid_position: str = "midpoint",
         verbose: bool = True,
         progress_bar: bool = True
     ):
@@ -4344,6 +4412,9 @@ def UVsteer_alltimes(
         
     Pmax : float, default 85000
         Steering level lower pressure boundary [Pa].
+
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
     
     verbose : bool, default True
         If True print details.
@@ -4407,6 +4478,7 @@ def UVsteer_alltimes(
                  V = V.isel({dim_time: t}),
                  Pmin = Pmin,
                  Pmax = Pmax,
+                 zgrid_position = zgrid_position,
                  verbose = False
                  )
             if verbose and progress_bar:
@@ -4435,6 +4507,7 @@ def WAPE(
         hcp: float,
         g: float = 9.81,
         interpolate: bool = False,
+        zgrid_position: str = "midpoint",
         verbose: bool = True
     ):
     """
@@ -4466,6 +4539,9 @@ def WAPE(
     interpolate : bool, default False
         If True, interpolates values.
 
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
+
     verbose : bool, default True
         If True print details.
 
@@ -4484,7 +4560,7 @@ def WAPE(
             return None
 
         z = theta_v[dim_z]
-        dz = util.dz(z)
+        dz = util.dz(z, zgrid_position=zgrid_position)
         thtv_w = theta_v.where(DENS)
         
         # Find indices of z > hcp (y,x)
@@ -4563,6 +4639,7 @@ def WAPE_alltimes(
         hcp: float,
         g: float = 9.81,
         interpolate: bool = False,
+        zgrid_position: str = "midpoint",
         verbose: bool = True,
         progress_bar: bool = True
     ):
@@ -4597,6 +4674,9 @@ def WAPE_alltimes(
 
     interpolate : bool, default False
         If True, interpolates values.
+
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
 
     verbose : bool, default True
         If True print details.
@@ -4639,7 +4719,8 @@ def WAPE_alltimes(
                 DENS = DENS.isel({dim_time: t}),
                 hcp = hcp.isel({dim_time: t}),
                 g = g,
-                interpolate=interpolate,
+                interpolate = interpolate,
+                zgrid_position = zgrid_position,
                 verbose = False
                 )
             if verbose and progress_bar:
@@ -5539,23 +5620,27 @@ def launch_algorithm(
     threshold_hmix: float = 0.2,
     zmax_hcp: float = 0,
     gust_by_convergence: bool = False,
-    hadv_thtv_mix_threshold: float = -1e-3,
+    hadv_thtv_mix_threshold: float = 1e-3,
     divUV_mix_threshold: float = -2e-3,
     gust_percentile: float = 0.25,
     cp_hmix_threshold: float = 400,
     method_advanced: bool = True,
     merge: bool = True,
     periodic: bool = False,
-    edge: bool = False,
+    grid_staggered: bool = True,
+    xgrid_position: str = "edge",
+    ygrid_position: str = "edge",
+    zgrid_position: str = "midpoint",
     interpolate: bool = True,
     filter_hcp: bool = True,
     verbose: bool = True,
-    plot:   bool | None = False,
+    progress_bar: bool = True,
+    plot: bool = False
     ):
     """
-    Launches cold pool detection algorithm.
-    Saves all variables in a dataset.
-
+    Cold Pool algorithm (based on Rochetin et al. 2021).
+    Detects cold pools, gust fronts, and their environmental state.
+    
     Parameters
     ----------
     dim_x : str
@@ -5566,50 +5651,44 @@ def launch_algorithm(
 
     dim_z : str
         Name of the z dimension.
-    
-    T : xr.DataArray
+
+    T : xr.DataArray, shape (z,y,x)
         Temperature [K].
     
-    P : xr.DataArray
+    P : xr.DataArray, shape (z,y,x)
         Pressure [Pa].
     
-    U : xr.DataArray
-        X wind component [m/s].
-
-    V : xr.DataArray
-        Y wind component [m/s].
-
-    QV : xr.DataArray
+    U : xr.DataArray, shape (z,y,x)
+        Zonal wind component [m/s].
+    
+    V : xr.DataArray, shape (z,y,x)
+        Meridional wind component [m/s].
+    
+    QV : xr.DataArray, shape (z,y,x)
         Water vapor mixing ratio [kg/kg].
     
-    U_anomaly : xr.DataArray, optional
-        X wind component [m/s] offset by the forced
-        wind shear profile. For the DENS detection method
-        if the wind is forced it can lead to errors, this
-        input makes it possible to work in that case. The
-        detection method will use this wind field instead of U
-        to detect gust fronts if given.
-
-    P0 : float, default 1e5
-        Standard pressure [Pa]
+    U_anomaly : xr.DataArray, shape (z,y,x), optional
+        Zonal wind component anomaly [m/s].
     
-    Rd : float, default = 289
-        Dry air constant [J/K].
-
+    P0 : float, default = 1e5
+        Reference pressure [Pa].
+    
+    Rd : float, default = 287
+        Dry air gas constant [J/kg/K].
+    
     Cp : float, default = 1006
         Dry air specific heat capacity [J/kg/K].
     
-    zmax_hmix : float, default = 3000
-        Maximum altitude for the computing of theta_v_mix.
-        Default hmix value if not found. 
+    zmax_hmix : float, default = 5e3
+        Maximum altitude to search for hmix [m].
     
     threshold_hmix : float, default = 0.2
-        Threshold to detect hmix (cf Touzé-Peffier et al. 2022).
-
+        Threshold above minimum of virtual potential temperature [K] to define hmix.
+    
     zmax_hcp : float, default = 0
-        if hcp not found, default to this value.
-
-    gust_by_convergence : bool, default True
+        Maximum altitude to search for hcp [m].
+    
+    gust_by_convergence : bool, default = False
         If True detect gust by threshold on absolute
         value of horizontal advection of θv mass-weighted 
         average in the mixed layer and by a threshold on convergence.
@@ -5617,8 +5696,8 @@ def launch_algorithm(
         of θv mass-weighted average in the mixed layer
         (cf Rochetin et al. 2021).
 
-    hadv_thtv_mix_threshold : float, default = -1e-3
-        Threshold to detect gust as h_adv < h_adv_threshold
+    hadv_thtv_mix_threshold : float, default = 1e-3
+        Threshold to detect gust as h_adv > h_adv_threshold
         (cf Rochetin et al. 2021).
 
     divUV_mix_threshold : float, default = 0
@@ -5646,9 +5725,17 @@ def launch_algorithm(
     periodic : bool, default False
         Set to True if periodic array.
     
-    edge : bool, default False
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+
+    xgrid_position : str, default "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default "edge"
+        Grid position for y ('edge' or 'midpoint').
+
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
 
     interpolate : bool, default = True
         Set to True to interpolate vertical values as hmix, theta_v_mix.
@@ -5691,6 +5778,7 @@ def launch_algorithm(
         rho = rho,
         theta_v = theta_v,
         zmax = zmax_hmix,
+        zgrid_position = zgrid_position,
         verbose = verbose
         )
     hmix_val = hmix(
@@ -5709,6 +5797,7 @@ def launch_algorithm(
         rho = rho, 
         hmix = hmix_val, 
         interpolate = interpolate,
+        zgrid_position = zgrid_position,
         verbose = verbose
         )
     U_at_hmix, V_at_hmix = UV_at_hmix(
@@ -5733,6 +5822,7 @@ def launch_algorithm(
         Vmix = Vmix,
         theta_v_mix = theta_v_mix_val,
         periodic = periodic, 
+        grid_staggered = grid_staggered,
         test = False,
         verbose = verbose
     )
@@ -5745,6 +5835,8 @@ def launch_algorithm(
         rho = rho,
         hmix = hmix_val,
         interpolate = interpolate,
+        grid_staggered = grid_staggered,
+        zgrid_position = zgrid_position,
         verbose = verbose,
     )
     (GUST_val, nGUST, dGUST,sGUSTtot, sGUSTavg, sGUSTstd) = GUST(
@@ -5756,7 +5848,8 @@ def launch_algorithm(
         divUV_mix_threshold = divUV_mix_threshold if gust_by_convergence else None,
         merge = merge,
         periodic = periodic,
-        edge = edge,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
         verbose = verbose,
         plot = plot,
     )
@@ -5778,7 +5871,8 @@ def launch_algorithm(
         theta_v_mix = theta_v_mix_val,
         gust_percentile = gust_percentile,
         periodic = periodic,
-        edge = edge,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
         verbose = verbose,
     )
     hcp_val = hcp(
@@ -5803,7 +5897,8 @@ def launch_algorithm(
         hcp = hcp_val, 
         filter_hcp = filter_hcp,
         periodic = periodic,
-        edge = edge,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
         verbose = verbose,
     )
     OUT_val = OUT(
@@ -5850,14 +5945,17 @@ def launch_algorithm_alltimes(
     threshold_hmix: float | None = 0.2,
     zmax_hcp: float | None = 0,
     gust_by_convergence: bool = False,
-    hadv_thtv_mix_threshold: float = -1e-3,
+    hadv_thtv_mix_threshold: float = 1e-3,
     divUV_mix_threshold: float = -2e-3,
     gust_percentile: float | None = 0.25,
     cp_hmix_threshold: float | None = 400,
     method_advanced: bool | None = True,
     merge: bool | None = True,
     periodic: bool | None = False,
-    edge: bool | None = False,
+    grid_staggered: bool = True,
+    xgrid_position: str = "edge",
+    ygrid_position: str = "edge",
+    zgrid_position: str = "midpoint",
     interpolate: bool | None = True,
     filter_hcp: bool | None = True,
     verbose: bool | None = True,
@@ -5931,8 +6029,8 @@ def launch_algorithm_alltimes(
         of θv mass-weighted average in the mixed layer
         (cf Rochetin et al. 2021).
 
-    hadv_thtv_mix_threshold : float, default = -1e-3
-        Threshold to detect gust as h_adv < h_adv_threshold
+    hadv_thtv_mix_threshold : float, default = 1e-3
+        Threshold to detect gust as h_adv > h_adv_threshold
         (cf Rochetin et al. 2021).
 
     divUV_mix_threshold : float, default = 0
@@ -5960,9 +6058,17 @@ def launch_algorithm_alltimes(
     periodic : bool, default False
         Set to True if periodic array.
     
-    edge : bool, default False
-        False if x/y are cell centers (edges inferred by midpoints)
-        True  if x/y are cell edges (no approximation)
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+
+    xgrid_position : str, default "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default "edge"
+        Grid position for y ('edge' or 'midpoint').
+
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
 
     interpolate : bool, default = True
         Set to True to interpolate vertical values as hmix, theta_v_mix.
@@ -6008,6 +6114,7 @@ def launch_algorithm_alltimes(
         rho = rho,
         theta_v = theta_v, 
         zmax = zmax_hmix,
+        zgrid_position = zgrid_position,
         verbose = verbose
     )
     hmix = hmix_alltimes(
@@ -6036,15 +6143,16 @@ def launch_algorithm_alltimes(
         progress_bar = progress_bar
     )
     Umix, Vmix = UV_mix_alltimes(
-        dim_x = dim_x,
-        dim_y = dim_y,
-        dim_z = dim_z,
+        dim_x = dim_x, 
+        dim_y = dim_y, 
+        dim_z = dim_z, 
         dim_time = dim_time, 
         U=U_anomaly if (U_anomaly is not None and not gust_by_convergence) else U,
         V = V,
         rho = rho,
         hmix = hmix, 
         interpolate = interpolate,
+        zgrid_position = zgrid_position,
         verbose = verbose,
         progress_bar = progress_bar
     )
@@ -6067,6 +6175,7 @@ def launch_algorithm_alltimes(
         Vmix = Vmix,
         theta_v_mix = theta_v_mix,
         periodic = periodic,
+        grid_staggered = grid_staggered,
         verbose = verbose,
         progress_bar = progress_bar
     )
@@ -6080,6 +6189,8 @@ def launch_algorithm_alltimes(
         rho = rho,
         hmix = hmix,
         interpolate = interpolate,
+        grid_staggered = grid_staggered,
+        zgrid_position = zgrid_position,
         verbose = verbose,
         progress_bar = progress_bar,
     )
@@ -6093,7 +6204,8 @@ def launch_algorithm_alltimes(
         divUV_mix_threshold = divUV_mix_threshold if gust_by_convergence else None,
         merge = merge,
         periodic = periodic,
-        edge = edge,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
         verbose = verbose,
         progress_bar = progress_bar
     )
@@ -6118,7 +6230,8 @@ def launch_algorithm_alltimes(
         GUST = GUST,
         gust_percentile = gust_percentile,
         periodic = periodic,
-        edge = edge,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
         verbose = verbose,
         progress_bar = progress_bar
     )
@@ -6148,7 +6261,8 @@ def launch_algorithm_alltimes(
         hcp = hcp,
         filter_hcp = filter_hcp,
         periodic = periodic,
-        edge = edge,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
         verbose = verbose,
         progress_bar = progress_bar
     )
@@ -6192,6 +6306,7 @@ def fields(
     Pmin_steer: float = 60000,
     Pmax_steer: float = 90000,
     interpolate: bool = True,
+    zgrid_position: str = "midpoint",
     verbose: bool = True
     ):
     """
@@ -6250,6 +6365,9 @@ def fields(
 
     interpolate : bool, default = True
         Set to True to interpolate vertical values as theta_v_mix.
+
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
     
     verbose : bool, default True
         If True print details.
@@ -6269,6 +6387,7 @@ def fields(
         hcp = hcp.mean(dim=[dim_y, dim_x]),
         g = g,
         interpolate = interpolate,
+        zgrid_position = zgrid_position,
         verbose = verbose
     )
     Cstar_val = Cstar(
@@ -6286,11 +6405,12 @@ def fields(
     Uscl, Vscl = UVscl(
         dim_x = dim_x, 
         dim_y = dim_y, 
-        dim_z = dim_z,
+        dim_z = dim_z, 
         U = U,
         V = V,
         hcp = hcp, 
         DENS = DENS, 
+        zgrid_position = zgrid_position,
         verbose = verbose
     )
     Usteer, Vsteer = UVsteer(
@@ -6302,6 +6422,7 @@ def fields(
         V = V,
         Pmin = Pmin_steer,
         Pmax = Pmax_steer,
+        zgrid_position = zgrid_position,
         verbose = verbose
     )
     WGUSTmean, WGUSTmax = WGUST(
@@ -6365,6 +6486,7 @@ def fields_alltimes(
     Pmin_steer : float = 60000,
     Pmax_steer: float = 90000,
     interpolate: bool = True,
+    zgrid_position: str = "midpoint",
     verbose: bool = True,
     progress_bar: bool = True
     ):
@@ -6427,6 +6549,9 @@ def fields_alltimes(
 
     interpolate : bool, default = True
         Set to True to interpolate vertical values as theta_v_mix.
+
+    zgrid_position : str, default "midpoint"
+        Vertical grid position ('midpoint' or 'edge').
     
     verbose : bool, default True
         If True print details.
@@ -6450,6 +6575,7 @@ def fields_alltimes(
         hcp = hcp.mean(dim=[dim_y, dim_x]),
         g = g,
         interpolate = interpolate,
+        zgrid_position = zgrid_position,
         verbose = verbose,
         progress_bar = progress_bar,
     )
@@ -6469,6 +6595,7 @@ def fields_alltimes(
         V = V,
         hcp = hcp, 
         DENS = DENS,
+        zgrid_position = zgrid_position,
         verbose = verbose,
         progress_bar = progress_bar,
     )
@@ -6482,6 +6609,7 @@ def fields_alltimes(
         V = V,
         Pmin = Pmin_steer,
         Pmax = Pmax_steer,
+        zgrid_position = zgrid_position,
         verbose = verbose,
         progress_bar = progress_bar,
     )

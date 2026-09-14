@@ -981,8 +981,63 @@ def wlift(
         zshear: float = 1000,
         shear_threshold: float = 1,
         nx: int = 2,
+        xgrid_position: str = "edge",
+        zgrid_position: str = "midpoint",
         verbose: bool = True,
         ):
+    """
+    Compute cold pool lifting velocity and characteristics from composites.
+
+    Parameters
+    ----------
+    dim_x : str
+        Dimension name for x.
+
+    dim_z : str
+        Dimension name for z.
+
+    x : xr.DataArray
+        Coordinate array for x.
+
+    z : xr.DataArray
+        Coordinate array for z.
+
+    U_profile : xr.DataArray
+        Vertical profile of horizontal wind speed.
+
+    comp_u : xr.DataArray
+        Composite zonal velocity.
+
+    comp_v : xr.DataArray
+        Composite meridional velocity.
+
+    comp_w : xr.DataArray
+        Composite vertical velocity.
+
+    comp_hcp : xr.DataArray
+        Composite cold pool height.
+
+    zwlift : float, optional
+        Height at which lifting is evaluated. If None, uses max of comp_hcp.
+
+    zshear : float, default: 1000
+        Height up to which vertical wind shear is computed (m).
+
+    shear_threshold : float, default: 1
+        Shear threshold to distinguish shear vs density current regime (m/s / km).
+
+    nx : int, default: 2
+        Number of grid points in x over which to average lifting properties.
+
+    xgrid_position : str, default: "edge"
+        Coordinate position for x ("edge" or "midpoint").
+
+    zgrid_position : str, default: "midpoint"
+        Coordinate position for z ("edge" or "midpoint").
+
+    verbose : bool, default: True
+        Whether to print informational messages.
+    """
 
     # --- Parameter validation ---
     for da, da_name in [
@@ -1029,8 +1084,8 @@ def wlift(
     profile = U_profile.isel({dim_z: slice(0, izshear)})
     shear   = profile.differentiate(dim_z).mean() * 1e3
 
-    dx = util.dz(x, add_0=False)[0]
-    dz = util.dz(z)
+    dx = util.dz(x, zgrid_position=xgrid_position)[0]
+    dz = util.dz(z, zgrid_position=zgrid_position)
     x_width = nx * dx
 
     if zwlift is None:
@@ -1042,7 +1097,7 @@ def wlift(
             zwlift = None
 
     if zwlift is not None and not np.isnan(zwlift):
-        raw_i_zwlift = int(np.argmin(np.abs(z - zwlift).values))
+        raw_i_zwlift = int(util.find_nearest_index(z, zwlift, dim=dim_z))
         if raw_i_zwlift >= len(dz):
             if verbose:
                 print(f"Warning (wlift): i_zwlift ({raw_i_zwlift}) >= len(dz) ({len(dz)}), clamped to {len(dz) - 1}")

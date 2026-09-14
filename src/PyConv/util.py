@@ -184,7 +184,14 @@ def merge_labels(labels):
     try:
         # High-performance Numba implementation
         labels_np = np.asarray(labels)
-        return numba_merge_labels_nb(labels_np)
+        if labels_np.ndim == 2:
+            return numba_merge_labels_nb(labels_np)
+        elif labels_np.ndim == 3:
+            out = np.empty_like(labels_np)
+            for t in range(labels_np.shape[0]):
+                out[t] = numba_merge_labels_nb(labels_np[t])
+            return out
+        return labels_np
 
         # =====================================================================
         # ANCIENT CODE (Kept for reference)
@@ -262,7 +269,14 @@ def merge_labels_periodic(labels):
     try:
         # High-performance Numba implementation
         labels_np = np.asarray(labels)
-        return numba_merge_labels_periodic_nb(labels_np)
+        if labels_np.ndim == 2:
+            return numba_merge_labels_periodic_nb(labels_np)
+        elif labels_np.ndim == 3:
+            out = np.empty_like(labels_np)
+            for t in range(labels_np.shape[0]):
+                out[t] = numba_merge_labels_periodic_nb(labels_np[t])
+            return out
+        return labels_np
 
         # =====================================================================
         # ANCIENT CODE (Kept for reference)
@@ -404,49 +418,183 @@ def create_discrete_colormap(cmap="coolwarm", num_colors=10):
         return LinearSegmentedColormap.from_list(f"{cmap}_discrete", colors, N=num_colors)
 
 
-def dz(z: xr.DataArray, add_0: bool = True, units: str = ""):
+def dz(
+    z: xr.DataArray | np.ndarray,
+    zgrid_position: str = "midpoint",
+    z_bottom: float | None = 0.0,
+    units: str = ""
+) -> xr.DataArray | np.ndarray:
     """
-    Compute height difference between each altitude, accounting for the first layer z0 != 0.
+    Compute vertical layer thicknesses (dz).
 
     Parameters
     ----------
-    z : xr.DataArray shape(z)
+    z : xr.DataArray or np.ndarray
         Altitude values.
-    
-    add_0 : bool, default True
-        If True and array first value isn't 0 then concatenate the 0 value.
 
-    units : str
-        Set dz.attrs.units to "units" if not given in z.attrs
-    
+    zgrid_position : str, default "midpoint"
+        "midpoint" if z represents cell centers (layer interfaces are reconstructed).
+        "edge" if z represents cell interfaces (layer thicknesses are computed via diff).
+
+    z_bottom : float or None, default 0.0
+        Surface altitude of the ground for the lowest cell interface when zgrid_position is "midpoint".
+        If None or if z[0] < z_bottom, extrapolated from first layer spacing.
+
+    units : str, default ""
+        Default units for dz.attrs if not present in z.attrs.
+
     Returns
     -------
-    dz : xr.DataArray, shape(z)
-        Height difference between each altitude, accounting for the first layer z0 =/= 0
+    dz : xr.DataArray or np.ndarray
+        Layer thicknesses matching layer count.
     """
-    if isinstance(z, xr.DataArray):
-        dz_tmp = z.diff(dim=z.name)
+    is_xr = isinstance(z, xr.DataArray)
+    z_vals = z.values if is_xr else np.asarray(z)
 
-        if (z[0] != 0) and (add_0 is True):
-            dz_vals = np.concatenate(([0.0], dz_tmp.values))
+    if zgrid_position == "edge":
+        # z already defines layer interfaces (N+1 points -> N layers)
+        dz_vals = np.diff(z_vals)
+    elif zgrid_position == "midpoint":
+        # z defines layer centers (N points -> N layers)
+        # Reconstruct layer interfaces between centers
+        if len(z_vals) == 1:
+            dz_vals = np.array([2.0 * z_vals[0]]) if z_bottom == 0.0 else np.array([z_vals[0]])
         else:
-            dz_vals = dz_tmp
+            if z_bottom is not None and z_vals[0] >= z_bottom:
+                z_bot = z_bottom
+            else:
+                z_bot = z_vals[0] - (z_vals[1] - z_vals[0]) / 2.0
 
+            z_edges = np.concatenate([
+                [z_bot],
+                (z_vals[1:] + z_vals[:-1]) / 2.0,
+                [z_vals[-1] + (z_vals[-1] - z_vals[-2]) / 2.0]
+            ])
+            dz_vals = np.diff(z_edges)
+    else:
+        raise ValueError(f"Unknown zgrid_position '{zgrid_position}'. Expected 'midpoint' or 'edge'.")
+
+    dz_vals = np.round(dz_vals, 3)
+
+    if is_xr:
         return xr.DataArray(
             data    = dz_vals,
             dims    = z.dims,
+            coords  = z.coords if len(dz_vals) == len(z_vals) else None,
             attrs   = {"units": z.attrs.get("units", units)},
             name    = "dz",
-        ).round(3)
+        )
 
-    z = np.asarray(z)
-    dz_tmp = np.diff(z)
+    return dz_vals
 
-    if (z[0] != 0) and (add_0 is True):
-        dz_vals = np.concatenate(([0.0], dz_tmp))
+
+def compute_cell_area(
+    x: xr.DataArray | np.ndarray,
+    y: xr.DataArray | np.ndarray,
+    xgrid_position: str = "edge",
+    ygrid_position: str = "edge"
+) -> np.ndarray:
+    """
+    Compute 2D grid cell area array for a uniform or non-uniform grid.
+
+    Parameters
+    ----------
+    x : xr.DataArray or np.ndarray
+        1D coordinate array along x [m].
+
+    y : xr.DataArray or np.ndarray
+        1D coordinate array along y [m].
+
+    xgrid_position : str, default "edge"
+        "midpoint" if x represents cell centers (edges are reconstructed).
+        "edge" if x represents cell interfaces.
+
+    ygrid_position : str, default "edge"
+        "midpoint" if y represents cell centers (edges are reconstructed).
+        "edge" if y represents cell interfaces.
+
+    Returns
+    -------
+    cell_area : np.ndarray, shape (ny, nx)
+        2D array of cell areas [m²].
+    """
+    x_vals = x.values if isinstance(x, xr.DataArray) else np.asarray(x)
+    y_vals = y.values if isinstance(y, xr.DataArray) else np.asarray(y)
+
+    # Compute dx along x
+    if xgrid_position == "edge":
+        if len(x_vals) <= 1:
+            dx = np.asarray(x_vals)
+        else:
+            diff_x = np.diff(x_vals)
+            dx = np.append(diff_x, diff_x[-1])
+    elif xgrid_position == "midpoint":
+        if len(x_vals) <= 1:
+            dx = np.asarray(x_vals)
+        else:
+            x_edges = np.concatenate([
+                [x_vals[0] - (x_vals[1] - x_vals[0]) / 2.0],
+                (x_vals[1:] + x_vals[:-1]) / 2.0,
+                [x_vals[-1] + (x_vals[-1] - x_vals[-2]) / 2.0]
+            ])
+            dx = np.diff(x_edges)
     else:
-        dz_vals = dz_tmp
+        raise ValueError(f"Unknown xgrid_position '{xgrid_position}'. Expected 'midpoint' or 'edge'.")
 
-    return np.round(dz_vals, 3)
+    # Compute dy along y
+    if ygrid_position == "edge":
+        if len(y_vals) <= 1:
+            dy = np.asarray(y_vals)
+        else:
+            diff_y = np.diff(y_vals)
+            dy = np.append(diff_y, diff_y[-1])
+    elif ygrid_position == "midpoint":
+        if len(y_vals) <= 1:
+            dy = np.asarray(y_vals)
+        else:
+            y_edges = np.concatenate([
+                [y_vals[0] - (y_vals[1] - y_vals[0]) / 2.0],
+                (y_vals[1:] + y_vals[:-1]) / 2.0,
+                [y_vals[-1] + (y_vals[-1] - y_vals[-2]) / 2.0]
+            ])
+            dy = np.diff(y_edges)
+    else:
+        raise ValueError(f"Unknown ygrid_position '{ygrid_position}'. Expected 'midpoint' or 'edge'.")
+
+    return dy[:, np.newaxis] * dx[np.newaxis, :]  # (ny, nx)
+
+
+def find_nearest_index(
+    coord: xr.DataArray | np.ndarray,
+    target: float,
+    dim: str | None = None
+) -> int:
+    """
+    Find the index of the nearest value in a coordinate array.
+    Uses xarray argmin with dim if available, otherwise falls back to numpy.
+
+    Parameters
+    ----------
+    coord : xr.DataArray or np.ndarray
+        1D coordinate array.
+
+    target : float
+        Target value to find closest index for.
+
+    dim : str or None, default None
+        Dimension name if coord is an xr.DataArray with named dimension.
+        If None or not in coord.dims, falls back to numpy.argmin directly.
+
+    Returns
+    -------
+    idx : int
+        Index of the closest value.
+    """
+    if isinstance(coord, xr.DataArray) and dim is not None and dim in coord.dims:
+        return int(np.abs(coord - target).argmin(dim=dim).item())
+
+    vals = coord.values if isinstance(coord, xr.DataArray) else np.asarray(coord)
+    return int(np.argmin(np.abs(vals - target)))
+
 
 
