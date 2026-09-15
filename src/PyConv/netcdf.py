@@ -655,3 +655,109 @@ def open_choice(
         )
 
     return ds, filename
+
+
+def unstagger_cgrid(
+    da: xr.DataArray,
+    dim: str,
+    target_coord: xr.DataArray | np.ndarray | None = None,
+    target_dim: str | None = None,
+    periodic: bool = False,
+) -> xr.DataArray:
+    """
+    Unstagger a C-grid variable from cell faces to cell centers.
+
+    On an Arakawa C-grid, vector components (U, V, W) are defined on cell
+    faces rather than cell centers. This function projects face values onto
+    cell centers via 2-point midpoint arithmetic averaging:
+        center[i] = 0.5 * (face[i] + face[i+1])
+
+    Parameters
+    ----------
+    da : xr.DataArray
+        Input DataArray defined on cell faces along dimension `dim`.
+
+    dim : str
+        Name of the staggered dimension in `da` to unstagger.
+
+    target_coord : xr.DataArray or np.ndarray, optional
+        1D coordinate values corresponding to the target cell centers.
+        If provided, assigned as the coordinate along the unstaggered dimension.
+
+    target_dim : str, optional
+        Target dimension name for the unstaggered variable (e.g., 'x', 'y', 'z').
+        If not specified and `target_coord` is an xr.DataArray, defaults to
+        `target_coord.name` or `target_coord.dims[0]`. Otherwise remains `dim`.
+
+    periodic : bool, default False
+        Whether the domain is periodic along dimension `dim`.
+        If True, circular roll is used: face[N] = face[0].
+        If False, boundary value is held at the domain edge.
+
+    Returns
+    -------
+    unstaggered : xr.DataArray
+        DataArray with values interpolated to cell centers, with preserved
+        attributes and name.
+    """
+    # =========================
+    #      INPUT VALIDATION
+    # =========================
+    if dim not in da.dims:
+        raise ValueError(f"Dimension '{dim}' not found in DataArray dimensions: {da.dims}")
+
+    # =========================
+    #    MIDPOINT AVERAGING
+    # =========================
+    n_face = da.sizes[dim]
+
+    # Case 1: Face array has length N + 1 and target centers have length N
+    if target_coord is not None and len(target_coord) == n_face - 1:
+        # Left and right faces of each cell
+        da_left = da.isel({dim: slice(0, -1)})
+        da_right = da.isel({dim: slice(1, None)})
+        # Average to cell centers
+        unstaggered_vals = 0.5 * (da_left.values + da_right.values)
+        unstaggered = da_left.copy(data=unstaggered_vals)
+
+    # Case 2: Face array has length N with periodic boundary conditions
+    elif periodic:
+        # Circular roll to get face[i+1] with face[N] = face[0]
+        unstaggered = 0.5 * (da + da.roll({dim: -1}, roll_coords=False))
+
+    # Case 3: Face array has length N with non-periodic boundary conditions
+    else:
+        # Shift left to get face[i+1]; last cell holds boundary value
+        da_next = da.shift({dim: -1})
+        da_next[{dim: -1}] = da[{dim: -1}]
+        unstaggered = 0.5 * (da + da_next)
+
+    # =========================
+    #    COORDINATES & DIMS
+    # =========================
+    # Determine target dimension name
+    if target_dim is None and target_coord is not None:
+        if isinstance(target_coord, xr.DataArray):
+            target_dim = target_coord.name if target_coord.name is not None else target_coord.dims[0]
+
+    # Rename dimension if target dimension differs from current dimension
+    if target_dim is not None and target_dim != dim:
+        if dim in unstaggered.dims:
+            unstaggered = unstaggered.rename({dim: target_dim})
+        dim_name = target_dim
+    else:
+        dim_name = dim
+
+    # Assign target coordinates if provided
+    if target_coord is not None:
+        coord_vals = target_coord.values if isinstance(target_coord, xr.DataArray) else target_coord
+        unstaggered = unstaggered.assign_coords({dim_name: coord_vals})
+
+    # =========================
+    #    PRESERVE METADATA
+    # =========================
+    unstaggered.name = da.name
+    unstaggered.attrs = da.attrs.copy()
+
+    return unstaggered
+
