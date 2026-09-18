@@ -11,6 +11,7 @@ from matplotlib.figure import Figure
 from matplotlib.axes import Axes
 from collections import defaultdict
 import traceback
+from PyConv import util
 
 
 def load_sim_csv(
@@ -37,6 +38,8 @@ def load_sim_csv(
                                 ...
                                 }
     """
+    util.check_type(directory, (str, os.PathLike), "directory")
+    util.check_type(csv_keywords, (list, tuple, set), "csv_keywords")
     data_dict = {}
     
     for fname in os.listdir(directory):
@@ -96,6 +99,10 @@ def group_sim_csv(
           ...
         }
     """
+    util.check_type(csvdata, dict, "csvdata")
+    util.check_type(csv_keywords, (list, tuple, set), "csv_keywords")
+    if n_values is not None:
+        util.check_type(n_values, (int, np.integer), "n_values")
     grouped = defaultdict(dict)
 
     for full_key, df in csvdata.items():
@@ -149,6 +156,7 @@ def plot_stat(
     figsize: tuple = (20, 15),
     annotate: bool = False,
     annotate_kw: dict | None = None,
+    annotate_sim: list | None = None,
     plot_kw: dict | None = None,
     title_kw: dict | None = None,
     xlabel_kw: dict | None = None,
@@ -284,8 +292,16 @@ def plot_stat(
         (fig, ax, cbar) if colorbar is True, otherwise (fig, ax).
     """
     # =========================
-    #      kw HANDLING 
+    #      VALIDATION & kw HANDLING 
     # =========================
+    util.check_type(csvdata, dict, "csvdata")
+    util.check_type(x_var, str, "x_var")
+    util.check_type(y_var, str, "y_var")
+    if legend1_config is not None:
+        util.check_type(legend1_config, dict, "legend1_config")
+    if legend2_config is not None:
+        util.check_type(legend2_config, dict, "legend2_config")
+
     use_colorbar = colorbar or (cbar is True)
     xscale = 1.0 if xscale is None else xscale
     yscale = 1.0 if yscale is None else yscale
@@ -990,6 +1006,11 @@ def stats_plot_dict(
     Figure or None
         Matplotlib Figure object, or None if failed.
     """
+    util.check_type(csvdata, dict, "csvdata")
+    util.check_type(xconfig, dict, "xconfig")
+    util.check_type(yconfig, dict, "yconfig")
+    if legend_config is not None:
+        util.check_type(legend_config, dict, "legend_config")
     try:
         legend_config = legend_config or {}
         legend_handles = {}
@@ -1139,6 +1160,10 @@ def extract_category_data(
     categories : dict
         Category configuration dictionary.
     """
+    util.check_type(csvdata, dict, "csvdata")
+    util.check_type(var, str, "var")
+    if categories is not None:
+        util.check_type(categories, dict, "categories")
     config = squall_manual_config or ldg_config or legend_config or {}
 
     if categories is None:
@@ -1294,6 +1319,10 @@ def stats_pdf(
     tuple
         (fig, ax, cbar) Matplotlib Figure, Axes, and colorbar (None).
     """
+    util.check_type(csvdata, dict, "csvdata")
+    util.check_type(var, str, "var")
+    if categories is not None:
+        util.check_type(categories, dict, "categories")
     category_data, categories = extract_category_data(
         csvdata=csvdata,
         var=var,

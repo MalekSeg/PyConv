@@ -12,45 +12,6 @@ from PyConv import util, physics
 ##############################################################################
 #                               DETECTION
 ##############################################################################
-
-def compute_cell_area(
-    x: xr.DataArray | np.ndarray,
-    y: xr.DataArray | np.ndarray,
-    xgrid_position: str = "edge",
-    ygrid_position: str = "edge"
-) -> np.ndarray:
-    """
-    Compute 2D cell area array for a uniform or non-uniform grid.
-    
-    Parameters
-    ----------
-    x : xr.DataArray or np.ndarray
-        1D coordinate array along x [m].
-    
-    y : xr.DataArray or np.ndarray
-        1D coordinate array along y [m].
-    
-    xgrid_position : str, default "edge"
-        "midpoint" if x represents cell centers (edges are reconstructed).
-        "edge" if x represents cell interfaces.
-    
-    ygrid_position : str, default "edge"
-        "midpoint" if y represents cell centers (edges are reconstructed).
-        "edge" if y represents cell interfaces.
-    
-    Returns
-    -------
-    cell_area : np.ndarray, shape (ny, nx)
-        2D array of cell areas [m²].
-    """
-    return util.compute_cell_area(
-        x=x,
-        y=y,
-        xgrid_position=xgrid_position,
-        ygrid_position=ygrid_position
-    )
-
-
 def density(
         T: xr.DataArray, 
         P: xr.DataArray,
@@ -80,6 +41,9 @@ def density(
         rho : xr.DataArray, shape(t,z,y,x)
             Density [kg/m3]
         """
+        util.check_dataarray(T, "T")
+        util.check_dataarray(P, "P")
+        util.check_positive(Rd, "Rd")
         try:
             if verbose:
                 start_time = timeit.time()
@@ -141,6 +105,11 @@ def potential_temperature(
     theta : xr.DataArray
         Potential temperature [K].
     """
+    util.check_dataarray(T, "T")
+    util.check_dataarray(P, "P")
+    util.check_positive(P0, "P0")
+    util.check_positive(Rd, "Rd")
+    util.check_positive(Cp, "Cp")
     try:
         if verbose:
             start_time = timeit.time()
@@ -191,6 +160,8 @@ def virtual_potential_temperature(
     theta_v : xr.DataArray
         Virtual potential temperature [K].
     """
+    util.check_dataarray(QV, "QV")
+    util.check_dataarray(theta, "theta")
     try:
         if verbose:
             start_time = timeit.time()
@@ -252,6 +223,11 @@ def theta_v_tilde(
     theta_v_tilde : xr.DataArray, shape(z, y, x)
         Virtual potential temperature mass-weighted average
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(rho, "rho", required_dims=[dim_z])
+    util.check_dataarray(theta_v, "theta_v", required_dims=[dim_z])
+    util.check_positive(zmax, "zmax")
+    util.check_option(zgrid_position, ["midpoint", "edge"], "zgrid_position")
     try:
         if verbose:
             start_time = timeit.time()
@@ -326,6 +302,10 @@ def hmix_interpolate(
     hmix : xr.DataArray, shape(y, x)
         Mixed-layer height [m].
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(theta_v, "theta_v", required_dims=[dim_z])
+    util.check_dataarray(threshold_theta_v, "threshold_theta_v")
+    util.check_positive(zmax, "zmax")
     try:
         z = theta_v[dim_z]
 
@@ -416,6 +396,10 @@ def hmix(
     hmix : xr.DataArray, shape (t,x,y)
         Mixed layer height in meters.
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(theta_v, "theta_v", required_dims=[dim_z])
+    util.check_dataarray(theta_v_tilde, "theta_v_tilde")
+    util.check_positive(zmax, "zmax")
     try:
         z = theta_v[dim_z]
         
@@ -525,6 +509,10 @@ def hmix_alltimes(
     hmix : xr.DataArray, shape (t,x,y)
         Mixed layer height in meters.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataarray(theta_v, "theta_v", required_dims=[dim_time, dim_z])
+    util.check_dataarray(theta_v_tilde, "theta_v_tilde", required_dims=[dim_time])
+    util.check_positive(zmax, "zmax")
     try:
         x = theta_v[dim_x]
         y = theta_v[dim_y]
@@ -603,15 +591,18 @@ def interp_z1D(
     interp_var : xr.DataArray, shape(y, x)
         Interpolated values of the variable at the specified altitude.
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(variable, "variable", required_dims=[dim_z])
+    util.check_type(z_interp, (int, float, np.number), "z_interp")
     try:
         z = variable[dim_z]
 
-        if z_interp < z[0] or z_interp > z[-1]:
-            raise ValueError(f"z_interp={z_interp} est hors de l'intervalle"+
-                             f"[{z[1].item()}, {z[-1].item()}]")
+        z_interp = float(np.clip(z_interp, float(z[0].values), float(z[-1].values)))
         
         # Find [zlower; zupper] indexes around z_interp
-        z_index_upper = (z >= z_interp).argmax(dim=dim_z)  # First z >= z_interp
+        z_index_upper = int((z >= z_interp).argmax(dim=dim_z).item())  # First z >= z_interp
+        if z_index_upper == 0:
+            return variable.isel({dim_z: 0})
         z_index_lower = z_index_upper - 1  # First lower z 
         
         # Select variable and z values corresponding
@@ -657,19 +648,18 @@ def interp_z2D(
         Interpolated values of the variable at the given altitude 
         at each (y, x) point.
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(variable, "variable", required_dims=[dim_z])
+    util.check_dataarray(z_interp, "z_interp")
     try:
         z = variable[dim_z]
 
         # Clip z_interp to valid z range (handles cases where hmix = zmax > z[-1])
         z_interp = np.clip(z_interp, float(z[0].values), float(z[-1].values))
-        if np.any(z_interp < float(z[0].values)) or np.any(z_interp > float(z[-1].values)):
-            raise ValueError(f"Certain z_interp values are out of the interval"+
-                             f"[{z[0]}; {z[-1]}]")
         
         # Find [zlower; zupper] indexes around z_interp
         z_index_upper = (z >= z_interp).argmax(dim=dim_z)  # First index z >= altitude
-        z_index_lower = z_index_upper - 1  # First lower z index 
-        # z_index_lower = (z_index_upper - 1).clip(min=0)  # First lower z index 
+        z_index_lower = (z_index_upper - 1).clip(min=0)  # First lower z index 
         
         # Select variable and z values corresponding
         z_upper = z.isel({dim_z: z_index_upper})
@@ -677,8 +667,14 @@ def interp_z2D(
         var_upper = variable.isel({dim_z: z_index_upper})
         var_lower = variable.isel({dim_z: z_index_lower})
         
+        denom = (z_upper - z_lower)
+        denom_safe = xr.where(denom == 0, 1.0, denom)
         # Linear interpolation: var_interp = var_low + (z_interp - z1) * (var_up - var_low) / (zup - zlow) 
-        interp_var = var_lower + (z_interp - z_lower) * (var_upper - var_lower) / (z_upper - z_lower)
+        interp_var = xr.where(
+            z_index_upper == 0,
+            var_upper,
+            var_lower + (z_interp - z_lower) * (var_upper - var_lower) / denom_safe
+        )
         
         return interp_var
     except Exception:
@@ -717,6 +713,9 @@ def differentiate_yx_linear(
     dvar_dx : np.ndarray, shape(y, x)
         Partial derivative of the variable with respect to x.
     """
+    util.check_ndarray(variable, "variable", ndim=2)
+    util.check_ndarray(y, "y", ndim=1)
+    util.check_ndarray(x, "x", ndim=1)
     # Check dimensions
     assert variable.shape == (len(y), len(x)), "The shape of 'variable' must match the lengths of 'y' and 'x'."
     dvar_dy = np.empty_like(variable, dtype=float)
@@ -773,6 +772,9 @@ def differentiate_yx_periodic_linear(
     dvar_dx : np.ndarray, shape(y, x)
         Partial derivative of the variable with respect to x.
     """
+    util.check_ndarray(variable, "variable", ndim=2)
+    util.check_ndarray(y, "y", ndim=1)
+    util.check_ndarray(x, "x", ndim=1)
     # Check dimensions
     assert variable.shape == (len(y), len(x)), "The shape of 'variable' must match the lengths of 'y' and 'x'."
     dvar_dy = np.empty_like(variable, dtype=float)
@@ -836,6 +838,10 @@ def UV_at_hmix(
     V_at_hmix : xr.DataArray
         Y-wind component at hmix.
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(hmix, "hmix")
+    util.check_dataarray(U, "U", required_dims=[dim_z])
+    util.check_dataarray(V, "V", required_dims=[dim_z])
     try:
         if verbose:
                 start_time = timeit.time()
@@ -932,6 +938,10 @@ def UV_at_hmix_alltimes(
     V_at_hmix : xr.DataArray, shape (t,x,y)
         Y-wind component at hmix.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataarray(hmix, "hmix", required_dims=[dim_time])
+    util.check_dataarray(U, "U", required_dims=[dim_time, dim_z])
+    util.check_dataarray(V, "V", required_dims=[dim_time, dim_z])
     try:
         x = U[dim_x]
         y = U[dim_y]
@@ -1036,6 +1046,12 @@ def UV_mix(
     Vmix : xr.DataArray, shape (x,y)
         Mass-weighted average Y-wind component between z0 and hmix.
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(U, "U", required_dims=[dim_z])
+    util.check_dataarray(V, "V", required_dims=[dim_z])
+    util.check_dataarray(rho, "rho", required_dims=[dim_z])
+    util.check_dataarray(hmix, "hmix")
+    util.check_option(zgrid_position, ["midpoint", "edge"], "zgrid_position")
     try:
         if verbose:
             start_time = timeit.time()
@@ -1180,6 +1196,12 @@ def UV_mix_alltimes(
     Vmix : xr.DataArray, shape (t,x,y)
         Mass-weighted average Y-wind component between z0 and hmix.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataarray(U, "U", required_dims=[dim_time, dim_z])
+    util.check_dataarray(V, "V", required_dims=[dim_time, dim_z])
+    util.check_dataarray(rho, "rho", required_dims=[dim_time, dim_z])
+    util.check_dataarray(hmix, "hmix", required_dims=[dim_time])
+    util.check_option(zgrid_position, ["midpoint", "edge"], "zgrid_position")
     try:
         x = U[dim_x]
         y = U[dim_y]
@@ -1270,6 +1292,9 @@ def theta_v_mix(
     theta_v_mix : xr.DataArray
         Mass-weighted average virtual potential temperature in the mixed layer.
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(hmix, "hmix")
+    util.check_dataarray(theta_v_tilde, "theta_v_tilde", required_dims=[dim_z])
     try:
         if verbose:
             start_time = timeit.time()
@@ -1349,12 +1374,15 @@ def theta_v_mix_alltimes(
     
     progress_bar : bool, default True
         If True and verbose True print progress_bar.
-
+    
     Returns
     -------
     theta_v_mix : xr.DataArray, shape (t,x,y)
         Mass-weighted average virtual potential temperature in the mixed layer.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataarray(hmix, "hmix", required_dims=[dim_time])
+    util.check_dataarray(theta_v_tilde, "theta_v_tilde", required_dims=[dim_time, dim_z])
     try:
         x = hmix[dim_x]
         y = hmix[dim_y]
@@ -1441,6 +1469,11 @@ def hadv_flux_yx_periodic(
         Advection contribution from each direction (already includes the leading minus sign,
         so hadv = adv_x + adv_y).
     """
+    util.check_ndarray(theta, "theta", ndim=2)
+    util.check_ndarray(U, "U", ndim=2)
+    util.check_ndarray(V, "V", ndim=2)
+    util.check_ndarray(y, "y", ndim=1)
+    util.check_ndarray(x, "x", ndim=1)
     dy = y[1] - y[0]
     dx = x[1] - x[0]
 
@@ -1522,6 +1555,10 @@ def hadv_thtv_mix(
     hadv_thtv_mix : xr.DataArray
         Horizontal advection of θv_mix, in K/s.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
+    util.check_dataarray(Umix, "Umix", required_dims=[dim_y, dim_x])
+    util.check_dataarray(Vmix, "Vmix", required_dims=[dim_y, dim_x])
+    util.check_dataarray(theta_v_mix, "theta_v_mix", required_dims=[dim_y, dim_x])
     try:
         if verbose:
             start_time = timeit.time()
@@ -1632,6 +1669,10 @@ def hadv_thtv_mix_alltimes(
     h_adv_theta_v_mix : xr.DataArray, shape (t,x,y)
         Horizontal advection of θv_mix, in K/s.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
+    util.check_dataarray(Umix, "Umix", required_dims=[dim_time, dim_y, dim_x])
+    util.check_dataarray(Vmix, "Vmix", required_dims=[dim_time, dim_y, dim_x])
+    util.check_dataarray(theta_v_mix, "theta_v_mix", required_dims=[dim_time, dim_y, dim_x])
     try:
         x = theta_v_mix[dim_x]
         y = theta_v_mix[dim_y]
@@ -1744,6 +1785,12 @@ def divUV_mix(
     divUV_mix : xr.DataArray, shape (x,y)
         Mass-weighted average horizontal wind divergence in hmix.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"))
+    util.check_dataarray(U, "U", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(V, "V", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(rho, "rho", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(hmix, "hmix", required_dims=[dim_y, dim_x])
+    util.check_option(zgrid_position, ["midpoint", "edge"], "zgrid_position")
     try:
         if verbose:
             start_time = timeit.time()
@@ -1898,6 +1945,12 @@ def divUV_mix_alltimes(
     divUV_mix : xr.DataArray, shape (x,y,time)
         Mass-weighted average horizontal wind divergence in hmix.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataarray(U, "U", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(V, "V", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(rho, "rho", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(hmix, "hmix", required_dims=[dim_time, dim_y, dim_x])
+    util.check_option(zgrid_position, ["midpoint", "edge"], "zgrid_position")
     try:
         x = U[dim_x]
         y = U[dim_y]
@@ -2044,6 +2097,12 @@ def GUST(
     sUPstd : float
         Std of area / updraft [m²]
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
+    util.check_dataarray(hadv_thtv_mix, "hadv_thtv_mix", required_dims=[dim_y, dim_x])
+    if divUV_mix is not None:
+        util.check_dataarray(divUV_mix, "divUV_mix", required_dims=[dim_y, dim_x])
+    util.check_option(xgrid_position, ["edge", "midpoint"], "xgrid_position")
+    util.check_option(ygrid_position, ["edge", "midpoint"], "ygrid_position")
     try:
         if verbose:
             start_time = timeit.time()
@@ -2119,7 +2178,7 @@ def GUST(
             coords = hadv_thtv_mix.coords,
             name = "GUST",
             attrs = {
-                "long_name": "Gusts labeled mask ",
+                "long_name": "Gusts labeled mask",
                 "units": "",
                 "hadv_threshold": f"{hadv_thtv_mix_threshold} K/s"
             }
@@ -2132,7 +2191,7 @@ def GUST(
         # =========================
         #           Area
         # =========================
-        cell_area = compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
+        cell_area = util.compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
         domain_area = float(cell_area.sum())
         
         dGUST = nGUST / domain_area
@@ -2272,6 +2331,12 @@ def GUST_alltimes(
     sGUSTstd : xr.DataArray, shape(t)
         Std of area / GUST [m²]
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
+    util.check_dataarray(hadv_thtv_mix, "hadv_thtv_mix", required_dims=[dim_time, dim_y, dim_x])
+    if divUV_mix is not None:
+        util.check_dataarray(divUV_mix, "divUV_mix", required_dims=[dim_time, dim_y, dim_x])
+    util.check_option(xgrid_position, ["edge", "midpoint"], "xgrid_position")
+    util.check_option(ygrid_position, ["edge", "midpoint"], "ygrid_position")
     try:
         x = hadv_thtv_mix[dim_x]
         y = hadv_thtv_mix[dim_y]
@@ -2422,12 +2487,19 @@ def ENV(
     ENV : xr.DataArray, 2D
         Environment mask, identifying the region within the thresholds.
     """
+    util.check_dim_names([dim_x, dim_y], ["dim_x", "dim_y"])
+    util.check_dataarray(theta_v_mix, "theta_v_mix")
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
             print("ENV...", end="\r")
 
-        if bool((GUST == 0).all()):
+        if (isinstance(GUST, (int, float)) and GUST == 0) or bool((GUST == 0).all()):
             print("GUST mask is empty, no object to compute (ENV), returns (0)")
             return 0
         
@@ -2511,6 +2583,14 @@ def ENV_alltimes(
     ENV : xr.DataArray, shape (t,x,y)
         Environment mask, identifying the region within the thresholds, at each timetep.
     """
+    util.check_dim_names([dim_x, dim_y, dim_time], ["dim_x", "dim_y", "dim_time"])
+    util.check_dataarray(theta_v_mix, "theta_v_mix")
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         x = theta_v_mix[dim_x]
         y = theta_v_mix[dim_y]
@@ -2533,10 +2613,11 @@ def ENV_alltimes(
             )
         
         for t in range(len(time)):
+            GUST_t = GUST.isel({dim_time: t}) if isinstance(GUST, xr.DataArray) else GUST
             ENV_da[{dim_time: t}] = ENV(
                 dim_x = dim_x,
                 dim_y = dim_y,
-                GUST = GUST.isel({dim_time: t}),
+                GUST = GUST_t,
                 theta_v_mix = theta_v_mix.isel({dim_time: t}),
                 gust_percentile = gust_percentile,
                 verbose = False
@@ -2645,14 +2726,29 @@ def COLD(
     sCOLDstd : float
         Std of area / COLD [m²]
     """
+    util.check_dim_names([dim_x, dim_y], ["dim_x", "dim_y"])
+    util.check_type(method_advanced, "method_advanced", bool)
+    util.check_type(periodic, "periodic", bool)
+    util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
+    util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+    if method_advanced:
+        if not (isinstance(GUST, (int, float)) and GUST == 0):
+            util.check_dataarray(GUST, "GUST")
+        util.check_dataarray(theta_v_mix, "theta_v_mix")
+        util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
+    else:
+        util.check_dataarray(hmix, "hmix")
+        util.check_type(hmix_threshold, "hmix_threshold", (int, float))
+
     try:
         if verbose:
             start_time = timeit.time()
             print("COLD...", end="\r")
 
         if method_advanced:
-            if bool((GUST == 0).all()):
-                print("GUST mask is empty, no object to compute (COLD), returns (0)")
+            if (isinstance(GUST, (int, float)) and GUST == 0) or bool((GUST == 0).all()):
+                print("GUST mask is empty, no object to compute (COLD), returns (0, 0, 0, 0, 0, 0)")
                 return 0, 0, 0, 0, 0, 0
             # =========================
             #          Objects
@@ -2687,11 +2783,12 @@ def COLD(
         if periodic:
             COLD = util.merge_labels_periodic(COLD)
         
+        ref_da = GUST if (GUST is not None and isinstance(GUST, xr.DataArray)) else (theta_v_mix if theta_v_mix is not None else hmix)
         # xr.DataArray
         COLD = xr.DataArray(
             data    = COLD,
-            dims    = GUST.dims,
-            coords  = GUST.coords,
+            dims    = ref_da.dims,
+            coords  = ref_da.coords,
             name    = f"COLD",
             attrs   = {"long_name": "Cold pools masks",
                        "units":""}
@@ -2705,7 +2802,7 @@ def COLD(
         # =========================
         #           Area
         # =========================
-        cell_area = compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
+        cell_area = util.compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
         domain_area = float(cell_area.sum())
         
         dCOLD = nCOLD / domain_area
@@ -2851,10 +2948,27 @@ def COLD_alltimes(
     sCOLDstd : xr.DataArray, shape(t)
         Std of area / COLD [m²]
     """
+    util.check_dim_names([dim_x, dim_y, dim_time], ["dim_x", "dim_y", "dim_time"])
+    util.check_type(method_advanced, "method_advanced", bool)
+    util.check_type(periodic, "periodic", bool)
+    util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
+    util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+    if method_advanced:
+        if not (isinstance(GUST, (int, float)) and GUST == 0):
+            util.check_dataarray(GUST, "GUST")
+        util.check_dataarray(theta_v_mix, "theta_v_mix")
+        util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
+    else:
+        util.check_dataarray(hmix, "hmix")
+        util.check_type(hmix_threshold, "hmix_threshold", (int, float))
+
     try:
-        x = theta_v_mix[dim_x]
-        y = theta_v_mix[dim_y]
-        time = theta_v_mix[dim_time]
+        ref_da = theta_v_mix if theta_v_mix is not None else hmix
+        x = ref_da[dim_x]
+        y = ref_da[dim_y]
+        time = ref_da[dim_time]
         
         if verbose:
             if progress_bar:
@@ -2911,6 +3025,9 @@ def COLD_alltimes(
                      "units": "m2"}
         )
         for t in range(len(time)):
+            hmix_t = hmix.isel({dim_time: t}) if isinstance(hmix, xr.DataArray) else hmix
+            GUST_t = GUST.isel({dim_time: t}) if isinstance(GUST, xr.DataArray) else GUST
+            thtv_t = theta_v_mix.isel({dim_time: t}) if isinstance(theta_v_mix, xr.DataArray) else theta_v_mix
             # Get Density current mask & number on current timetep
             (COLD_da[{dim_time: t}], 
             nCOLD[{dim_time: t}],
@@ -2921,10 +3038,10 @@ def COLD_alltimes(
                 dim_x = dim_x,
                 dim_y = dim_y,
                 method_advanced = method_advanced,
-                hmix = hmix.isel({dim_time: t}),
+                hmix = hmix_t,
                 hmix_threshold = hmix_threshold,
-                GUST = GUST.isel({dim_time: t}),
-                theta_v_mix = theta_v_mix.isel({dim_time: t}),
+                GUST = GUST_t,
+                theta_v_mix = thtv_t,
                 gust_percentile = gust_percentile,
                 periodic = periodic,
                 xgrid_position = xgrid_position,
@@ -2993,8 +3110,19 @@ def hcp_interpolate(
     hcp : xr.DataArray, shape(y, x)
         Interpolated height of the environment average mixed layer [m].
     """
+    util.check_dim_names([dim_z], ["dim_z"])
+    util.check_type(zmax, "zmax", (int, float, xr.DataArray))
+    util.check_dataarray(theta_v, "theta_v")
+    util.check_type(threshold_theta_v, "threshold_theta_v", (int, float, xr.DataArray))
+    if not (isinstance(COLD, (int, float)) and COLD == 0):
+        util.check_dataarray(COLD, "COLD")
+    util.check_dataarray(hmix, "hmix")
+    util.check_type(test, "test", bool)
+
     try:
-        if COLD.dtype != bool:
+        if isinstance(COLD, (int, float)) and COLD == 0:
+            COLD = xr.zeros_like(hmix, dtype=bool)
+        elif COLD.dtype != bool:
             COLD = COLD > 0
         
         z = theta_v[dim_z]
@@ -3102,6 +3230,18 @@ def hcp(
         Density current upper limit, corresponding to the height above ground where
         theta_v equals theta_v_mix averaged in the ENV region at each timetep.
     """
+    util.check_dim_names([dim_x, dim_y, dim_z], ["dim_x", "dim_y", "dim_z"])
+    util.check_dataarray(hmix, "hmix")
+    util.check_dataarray(theta_v, "theta_v")
+    util.check_dataarray(theta_v_mix, "theta_v_mix")
+    if not (isinstance(ENV, (int, float)) and ENV == 0):
+        util.check_dataarray(ENV, "ENV")
+    if not (isinstance(COLD, (int, float)) and COLD == 0):
+        util.check_dataarray(COLD, "COLD")
+    util.check_type(zmax, "zmax", (int, float))
+    util.check_type(interpolate, "interpolate", bool)
+    util.check_type(verbose, "verbose", bool)
+
     try:
         z = theta_v[dim_z]
         
@@ -3109,11 +3249,13 @@ def hcp(
             start_time = timeit.time()
             print(f"hcp (interpolate {interpolate})...", end="\r")
 
-
         # Get theta_v_mix (y,x) in the ENV region
         # Assumed to just be ~COLD in case COLD was not
         # Computed by advanced method but only by hmix
-        COLD_mask = COLD > 0
+        if isinstance(COLD, (int, float)) and COLD == 0:
+            COLD_mask = xr.zeros_like(hmix, dtype=bool)
+        else:
+            COLD_mask = COLD > 0
         ENV_mask = ~COLD_mask
         theta_v_mix_env = theta_v_mix.where(ENV_mask)
         
@@ -3229,6 +3371,19 @@ def hcp_alltimes(
         Density current upper limit, corresponding to the height above ground where
         theta_v equals theta_v_mix averaged in the ENV region at each timetep.
     """
+    util.check_dim_names([dim_x, dim_y, dim_z, dim_time], ["dim_x", "dim_y", "dim_z", "dim_time"])
+    util.check_dataarray(hmix, "hmix")
+    util.check_dataarray(theta_v, "theta_v")
+    util.check_dataarray(theta_v_mix, "theta_v_mix")
+    if not (isinstance(ENV, (int, float)) and ENV == 0):
+        util.check_dataarray(ENV, "ENV")
+    if not (isinstance(COLD, (int, float)) and COLD == 0):
+        util.check_dataarray(COLD, "COLD")
+    util.check_type(zmax, "zmax", (int, float))
+    util.check_type(interpolate, "interpolate", bool)
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         x = theta_v[dim_x]
         y = theta_v[dim_y]
@@ -3252,6 +3407,8 @@ def hcp_alltimes(
                      "units":"m"})
         
         for t in range(len(time)):
+            ENV_t = ENV.isel({dim_time: t}) if isinstance(ENV, xr.DataArray) else ENV
+            COLD_t = COLD.isel({dim_time: t}) if isinstance(COLD, xr.DataArray) else COLD
             hcp_da[{dim_time: t}] = hcp(
                 dim_x = dim_x,
                 dim_y = dim_y,
@@ -3259,8 +3416,8 @@ def hcp_alltimes(
                 hmix = hmix.isel({dim_time: t}),
                 theta_v = theta_v.isel({dim_time: t}),
                 theta_v_mix = theta_v_mix.isel({dim_time: t}),
-                ENV = ENV.isel({dim_time: t}),
-                COLD = COLD.isel({dim_time: t}),
+                ENV = ENV_t,
+                COLD = COLD_t,
                 zmax = zmax,
                 interpolate = interpolate,
                 verbose = False
@@ -3363,16 +3520,30 @@ def DENS(
     sDENSstd : float
         Std of area / DENS [m²]
     """
+    util.check_dim_names([dim_x, dim_y], ["dim_x", "dim_y"])
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    if not (isinstance(COLD, (int, float)) and COLD == 0):
+        util.check_dataarray(COLD, "COLD")
+    util.check_dataarray(hmix, "hmix")
+    if filter_hcp and hcp is not None:
+        util.check_dataarray(hcp, "hcp")
+    util.check_type(filter_hcp, "filter_hcp", bool)
+    util.check_type(periodic, "periodic", bool)
+    util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
+    util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
             print("DENS...", end="\r")
 
-        if bool((COLD == 0).all()):
-            print("COLD mask is empty, no object to compute (DENS), returns (0)")
+        if (isinstance(COLD, (int, float)) and COLD == 0) or bool((COLD == 0).all()):
+            print("COLD mask is empty, no object to compute (DENS), returns (0, 0, 0, 0, 0, 0)")
             return 0, 0, 0, 0, 0, 0
-        if bool((GUST == 0).all()):
-            print("GUST mask is empty, no object to compute (DENS), returns (0)")
+        if (isinstance(GUST, (int, float)) and GUST == 0) or bool((GUST == 0).all()):
+            print("GUST mask is empty, no object to compute (DENS), returns (0, 0, 0, 0, 0, 0)")
             return 0, 0, 0, 0, 0, 0
         
         x = hmix[dim_x].values
@@ -3431,7 +3602,7 @@ def DENS(
         # =========================
         #           Area
         # =========================
-        cell_area = compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
+        cell_area = util.compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
         domain_area = float(cell_area.sum())
         
         dDENS = nDENS / domain_area
@@ -3573,6 +3744,22 @@ def DENS_alltimes(
     dDENS : xr.DataArray, shape(t)
         Spatial density of density currents at each timetep.
     """
+    util.check_dim_names([dim_x, dim_y, dim_time], ["dim_x", "dim_y", "dim_time"])
+    util.check_dataarray(theta_v_mix, "theta_v_mix")
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    if not (isinstance(COLD, (int, float)) and COLD == 0):
+        util.check_dataarray(COLD, "COLD")
+    util.check_dataarray(hmix, "hmix")
+    if filter_hcp and hcp is not None:
+        util.check_dataarray(hcp, "hcp")
+    util.check_type(filter_hcp, "filter_hcp", bool)
+    util.check_type(periodic, "periodic", bool)
+    util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
+    util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         x = theta_v_mix[dim_x]
         y = theta_v_mix[dim_y]
@@ -3634,11 +3821,18 @@ def DENS_alltimes(
             attrs = {"long_name": "Standard deviation of area per DENS", 
                      "units": "m2"}
         )
-        dstrat = (hcp - hmix)
-        dstrat.attrs = {"long_name": "Stratified layer depth", "units" : "m"}
-        dstrat = dstrat.rename("dstrat")
+        if hcp is not None:
+            dstrat = (hcp - hmix)
+            dstrat.attrs = {"long_name": "Stratified layer depth", "units" : "m"}
+            dstrat = dstrat.rename("dstrat")
+        else:
+            dstrat = None
 
         for t in range(len(time)):
+            GUST_t = GUST.isel({dim_time: t}) if isinstance(GUST, xr.DataArray) else GUST
+            COLD_t = COLD.isel({dim_time: t}) if isinstance(COLD, xr.DataArray) else COLD
+            hmix_t = hmix.isel({dim_time: t}) if isinstance(hmix, xr.DataArray) else hmix
+            hcp_t = hcp.isel({dim_time: t}) if isinstance(hcp, xr.DataArray) else hcp
             (DENS_da[{dim_time: t}],
              nDENS[{dim_time: t}],
              dDENS[{dim_time: t}],
@@ -3647,10 +3841,10 @@ def DENS_alltimes(
              sDENSstd[{dim_time: t}]) = DENS(
                  dim_x = dim_x,
                  dim_y = dim_y,
-                 GUST = GUST.isel({dim_time: t}),
-                 COLD = COLD.isel({dim_time: t}),
-                 hmix = hmix.isel({dim_time: t}),
-                 hcp = hcp.isel({dim_time: t}),
+                 GUST = GUST_t,
+                 COLD = COLD_t,
+                 hmix = hmix_t,
+                 hcp = hcp_t,
                  filter_hcp = filter_hcp,
                  periodic = periodic,
                  xgrid_position = xgrid_position,
@@ -3709,12 +3903,18 @@ def OUT(
     OUT : xr.DataArray, shape(y, x)
         OUT domain mask.
     """
+    util.check_dim_names([dim_x, dim_y], ["dim_x", "dim_y"])
+    util.check_dataarray(theta_v_mix, "theta_v_mix")
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
             print("OUT...", end="\r")
         
-        if bool((GUST == 0).all()):
+        if (isinstance(GUST, (int, float)) and GUST == 0) or bool((GUST == 0).all()):
             print("GUST mask is empty, no object to compute (OUT), returns (0)")
             return 0
         
@@ -3793,6 +3993,13 @@ def OUT_alltimes(
     OUT : xr.DataArray, shape (t,x,y)
         OUT domain mask at each timetep.
     """
+    util.check_dim_names([dim_x, dim_y, dim_time], ["dim_x", "dim_y", "dim_time"])
+    util.check_dataarray(theta_v_mix, "theta_v_mix")
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         x = theta_v_mix[dim_x]
         y = theta_v_mix[dim_y]
@@ -3815,10 +4022,11 @@ def OUT_alltimes(
             )
         
         for t in range(len(time)):
+            GUST_t = GUST.isel({dim_time: t}) if isinstance(GUST, xr.DataArray) else GUST
             OUT_da[{dim_time: t}] = OUT(
                 dim_x = dim_x,
                 dim_y = dim_y,
-                GUST = GUST.isel({dim_time: t}),
+                GUST = GUST_t,
                 theta_v_mix = theta_v_mix.isel({dim_time: t}),
                 verbose = False
                 )
@@ -3880,6 +4088,13 @@ def UV_at_hcp(
     V_at_hcp : xr.DataArray, shape (y, x)
         Y-wind component at cold pool height.
     """
+    util.check_dim_names([dim_z], ["dim_z"])
+    util.check_dataarray(hcp, "hcp")
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    util.check_type(interpolate, "interpolate", bool)
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
                 start_time = timeit.time()
@@ -3976,6 +4191,14 @@ def UV_at_hcp_alltimes(
     V_at_hcp : xr.DataArray, shape (t,x,y)
         Y-wind component at hcp.
     """
+    util.check_dim_names([dim_x, dim_y, dim_z, dim_time], ["dim_x", "dim_y", "dim_z", "dim_time"])
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    util.check_dataarray(hcp, "hcp")
+    util.check_type(interpolate, "interpolate", bool)
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         x = U[dim_x]
         y = U[dim_y]
@@ -4004,10 +4227,11 @@ def UV_at_hcp_alltimes(
         )
         
         for t in range(len(time)):
+            hcp_t = hcp.isel({dim_time: t}) if isinstance(hcp, xr.DataArray) else hcp
             (U_at_hcp[{dim_time: t}],
              V_at_hcp[{dim_time: t}]) = UV_at_hcp(
                  dim_z=dim_z, 
-                 hcp=hcp.isel({dim_time: t}), 
+                 hcp=hcp_t, 
                  U=U.isel({dim_time: t}),
                  V=V.isel({dim_time: t}),
                  interpolate=interpolate,
@@ -4083,12 +4307,22 @@ def UVscl(
     Vscl : xr.DataArray, shape(x,y)
         Y wind averaged on the average DENS height.
     """
+    util.check_dim_names([dim_x, dim_y, dim_z], ["dim_x", "dim_y", "dim_z"])
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    if not (isinstance(hcp, (int, float)) and hcp == 0):
+        util.check_dataarray(hcp, "hcp")
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS")
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
             print("Uscl...", end="\r")
         
-        if bool((DENS == 0).all()):
+        if (isinstance(DENS, (int, float)) and DENS == 0) or (isinstance(hcp, (int, float)) and hcp == 0) or bool((DENS == 0).all()):
             print("DENS mask is empty, no object to compute (Uscl,Vscl), returns (None,None)")
             return None, None
 
@@ -4195,6 +4429,17 @@ def UVscl_alltimes(
     Vscl : xr.DataArray, shape(time, y, x)
         Y wind averaged on the average DENS height.
     """
+    util.check_dim_names([dim_x, dim_y, dim_z, dim_time], ["dim_x", "dim_y", "dim_z", "dim_time"])
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    if not (isinstance(hcp, (int, float)) and hcp == 0):
+        util.check_dataarray(hcp, "hcp")
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS")
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         x = U[dim_x]
         y = U[dim_y]
@@ -4231,18 +4476,22 @@ def UVscl_alltimes(
                     }
         )
         for t in range(len(time)):
-            (Uscl[{dim_time: t}], 
-             Vscl[{dim_time: t}]) = UVscl(
+            hcp_t = hcp.isel({dim_time: t}) if isinstance(hcp, xr.DataArray) else hcp
+            DENS_t = DENS.isel({dim_time: t}) if isinstance(DENS, xr.DataArray) else DENS
+            u_t, v_t = UVscl(
                  dim_x = dim_x,
                  dim_y = dim_y,
                  dim_z = dim_z,
                  U = U.isel({dim_time: t}),
                  V = V.isel({dim_time: t}),
-                 hcp = hcp.isel({dim_time: t}),
-                 DENS = DENS.isel({dim_time: t}),
+                 hcp = hcp_t,
+                 DENS = DENS_t,
                  zgrid_position = zgrid_position,
                  verbose = False
                  )
+            if u_t is not None and v_t is not None:
+                Uscl[{dim_time: t}] = u_t
+                Vscl[{dim_time: t}] = v_t
             if verbose and progress_bar:
                 pbar.update(1)
 
@@ -4316,6 +4565,15 @@ def UVsteer(
     Vsteer : xr.DataArray, shape()
         Y wind averaged from Pmin to Pmax
     """
+    util.check_dim_names([dim_x, dim_y, dim_z], ["dim_x", "dim_y", "dim_z"])
+    util.check_dataarray(P, "P")
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    util.check_positive(Pmin, "Pmin")
+    util.check_positive(Pmax, "Pmax")
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
@@ -4430,6 +4688,16 @@ def UVsteer_alltimes(
     Vsteer : xr.DataArray, shape(time)
         Y wind averaged from average cold pool height to melting point
     """
+    util.check_dim_names([dim_x, dim_y, dim_z, dim_time], ["dim_x", "dim_y", "dim_z", "dim_time"])
+    util.check_dataarray(P, "P")
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    util.check_positive(Pmin, "Pmin")
+    util.check_positive(Pmax, "Pmax")
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         time = U[dim_time]
 
@@ -4550,12 +4818,22 @@ def WAPE(
     WAPE : xr.DataArray
         Wake available potential energy [J/kg].
     """
+    util.check_dim_names([dim_x, dim_y, dim_z], ["dim_x", "dim_y", "dim_z"])
+    util.check_dataarray(theta_v, "theta_v")
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS")
+    util.check_type(hcp, "hcp", (int, float, xr.DataArray))
+    util.check_positive(g, "g")
+    util.check_type(interpolate, "interpolate", bool)
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
             print(f"WAPE (interpolate {interpolate})...", end="\r")
 
-        if bool((DENS == 0).all()):
+        if (isinstance(DENS, (int, float)) and DENS == 0) or bool((DENS == 0).all()):
             print("DENS mask is empty, no object to compute (WAPE), returns (None)")
             return None
 
@@ -4565,15 +4843,21 @@ def WAPE(
         
         # Find indices of z > hcp (y,x)
         z_index = (z >= hcp).argmax(dim = dim_z)
-        zmax = z_index.max().item() # maximum hcp index in the whole (y,x) domain
+        zmax = int(z_index.max().item()) if hasattr(z_index, 'max') else int(z_index) # maximum hcp index in the whole (y,x) domain
 
         if interpolate:
             # Interpolate values at hcp
-            z_at_hcp = z.isel({dim_z: z_index-1}) # closest z value below hcp for every (y,x)
+            z_at_hcp = z.isel({dim_z: max(0, zmax - 1)}) if (not isinstance(z_index, xr.DataArray) or z_index.ndim == 0) else z.isel({dim_z: (z_index - 1).clip(min=0)})
             dz_at_hcp = hcp - z_at_hcp   # dz at hcp for every (y,x)
-            thtv_at_hcp = interp_z2D(dim_z = dim_z,   # thtv at hcp for every (y,x)
-                                      variable = theta_v,
-                                      z_interp = hcp)
+            if isinstance(hcp, (int, float, np.number)) or (isinstance(hcp, xr.DataArray) and hcp.ndim == 0):
+                hcp_scalar = float(hcp.item() if hasattr(hcp, 'item') else hcp)
+                thtv_at_hcp = interp_z1D(dim_z = dim_z,
+                                          variable = theta_v,
+                                          z_interp = hcp_scalar)
+            else:
+                thtv_at_hcp = interp_z2D(dim_z = dim_z,   # thtv at hcp for every (y,x)
+                                          variable = theta_v,
+                                          z_interp = hcp)
             thtv_w_at_hcp = thtv_at_hcp.where(DENS)   # Inside wake region only
             
             # Values between z0 and closest z below hcp
@@ -4593,9 +4877,10 @@ def WAPE(
             dtht_v_hcp = (thtv_w_at_hcp_avg - thtv_at_hcp_avg) / thtv_at_hcp_avg
 
             # We sum until the first z value below hcp then add the interpolated value at hcp
+            dz_at_hcp_avg = dz_at_hcp.mean(dim=[dim_y, dim_x], skipna=True) if (isinstance(dz_at_hcp, xr.DataArray) and dz_at_hcp.ndim > 0) else dz_at_hcp
             dthtv_dz = (
-                (dtht_v * dz_sliced).cumsum(dim=dim_z).isel({dim_z: zmax-1})
-                + (dtht_v_hcp * dz_at_hcp)
+                (dtht_v * dz_sliced).sum(dim=dim_z)
+                + (dtht_v_hcp * dz_at_hcp_avg)
                 )
         else:
             # Values between z0 and closest z above or equal to hcp
@@ -4611,7 +4896,7 @@ def WAPE(
             dtht_v = (thtv_w_avg - thtv_avg) / thtv_avg
 
             # We sum until the first z value above or equal to hcp
-            dthtv_dz = (dtht_v * dz_sliced).cumsum(dim=dim_z).isel({dim_z: zmax})
+            dthtv_dz = (dtht_v * dz_sliced).sum(dim=dim_z)
         
         WAPE = - g * dthtv_dz
         WAPE = WAPE.rename("WAPE")
@@ -4689,6 +4974,17 @@ def WAPE_alltimes(
     WAPE : xr.DataArray (time,y,x)
         Wake available potential energy [J/kg].
     """
+    util.check_dim_names([dim_x, dim_y, dim_z, dim_time], ["dim_x", "dim_y", "dim_z", "dim_time"])
+    util.check_dataarray(theta_v, "theta_v")
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS")
+    util.check_type(hcp, "hcp", (int, float, xr.DataArray))
+    util.check_positive(g, "g")
+    util.check_type(interpolate, "interpolate", bool)
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         time = theta_v[dim_time]
         if verbose:
@@ -4711,18 +5007,22 @@ def WAPE_alltimes(
             }
         )
         for t in range(len(time)):
-            WAPE_da[{dim_time: t}] = WAPE(
+            DENS_t = DENS.isel({dim_time: t}) if isinstance(DENS, xr.DataArray) else DENS
+            hcp_t = hcp.isel({dim_time: t}) if isinstance(hcp, xr.DataArray) else hcp
+            w_t = WAPE(
                 dim_x = dim_x,
                 dim_y = dim_y,
                 dim_z = dim_z,
                 theta_v = theta_v.isel({dim_time: t}),
-                DENS = DENS.isel({dim_time: t}),
-                hcp = hcp.isel({dim_time: t}),
+                DENS = DENS_t,
+                hcp = hcp_t,
                 g = g,
                 interpolate = interpolate,
                 zgrid_position = zgrid_position,
                 verbose = False
                 )
+            if w_t is not None:
+                WAPE_da[{dim_time: t}] = w_t
             if verbose and progress_bar:
                 pbar.update(1)
 
@@ -4764,6 +5064,12 @@ def Cstar(
     Cstar : xr.DataArray, shape()
         Wake spreading speed [m/s].
     """
+    if WAPE is None:
+        return None
+    util.check_type(WAPE, "WAPE", (int, float, xr.DataArray))
+    util.check_range(kstar, "kstar", 0.0, 1.0)
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
@@ -4817,6 +5123,14 @@ def Cstar_alltimes(
     Cstar : xr.DataArray, shape (time)
         Wake spreading speed [m/s].
     """
+    if WAPE is None:
+        return None
+    util.check_dim_names([dim_time], ["dim_time"])
+    util.check_dataarray(WAPE, "WAPE")
+    util.check_range(kstar, "kstar", 0.0, 1.0)
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         time = WAPE[dim_time]
         if verbose:
@@ -4838,11 +5152,13 @@ def Cstar_alltimes(
                 }
         )
         for t in range(len(time)):
-            Cstar_da[{dim_time: t}] = Cstar(
+            c_t = Cstar(
                 WAPE = WAPE.isel({dim_time: t}),
                 kstar = kstar,
                 verbose = False
                 )
+            if c_t is not None:
+                Cstar_da[{dim_time: t}] = c_t
             if verbose and progress_bar:
                 pbar.update(1)
 
@@ -4892,10 +5208,22 @@ def CDENS(
     CDENS : xr.DataArray
         Wake propagating speed [m/s].
     """
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS")
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
             print(f"CDENS...", end="\r")
+
+        if (isinstance(DENS, (int, float)) and DENS == 0) or (isinstance(GUST, (int, float)) and GUST == 0) or bool((DENS == 0).all()) or bool((GUST == 0).all()):
+            print("GUST or DENS mask is empty, no object to compute (CDENS), returns None")
+            return None
 
         gust_labels = GUST.values
         dens_labels = DENS.values
@@ -4931,23 +5259,6 @@ def CDENS(
             print(f"CDENS... Done "+
                 f"\t({end_time - start_time:.2f}s)")
         
-        # vmax = U.max().item()
-        # vmin = - vmax
-        # fig, ax = plt.subplots(1,2, figsize=(16,8))
-        # ax1, ax2 = ax
-        # sc1 = ax1.pcolor(U, cmap="seismic", vmin=vmin, vmax=vmax)
-        # cbar1 = fig.colorbar(sc1, ax=ax1, label="m/s")
-        # ax1.mask(dens_mask, colors="black")
-        # ax1.mask(gust_mask, colors="green")
-        # ax1.set_title("GUST (green), DENS (black)")
-        # ax2.pcolor(U, cmap="seismic", vmin=vmin, vmax=vmax)
-        # ax2.mask(GUSTifDENS, colors="black")
-        # ax2.set_title("GUSTifDENS")
-        # fig.suptitle(f"CDENS : {CDENS.values:.2f} m/s \n"+
-        #              f"mean(U): {U.mean().values:.2f} m/s")
-        # fig.tight_layout()
-        # plt.show()
-
         return CDENS.round(3)
     except Exception:
         print(f"CDENS failed\n{traceback.format_exc()}")
@@ -4994,6 +5305,16 @@ def CDENS_alltimes(
     CDENS : xr.DataArray, shape(time)
         Wake propagating speed [m/s].
     """
+    util.check_dim_names([dim_time], ["dim_time"])
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS")
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         time = U[dim_time]
         if verbose:
@@ -5015,13 +5336,17 @@ def CDENS_alltimes(
                 }
         )
         for t in range(len(time)):
-            CDENS_da[{dim_time: t}] = CDENS(
+            DENS_t = DENS.isel({dim_time: t}) if isinstance(DENS, xr.DataArray) else DENS
+            GUST_t = GUST.isel({dim_time: t}) if isinstance(GUST, xr.DataArray) else GUST
+            cdens_t = CDENS(
                 U = U.isel({dim_time: t}),
                 V = V.isel({dim_time: t}),
-                DENS = DENS.isel({dim_time: t}),
-                GUST = GUST.isel({dim_time: t}),
+                DENS = DENS_t,
+                GUST = GUST_t,
                 verbose = False
                 )
+            if cdens_t is not None:
+                CDENS_da[{dim_time: t}] = cdens_t
             if verbose and progress_bar:
                 pbar.update(1)
 
@@ -5044,6 +5369,14 @@ def compute_gust_width(
         dim_y: str, 
         GUST: xr.DataArray
     ):
+    util.check_dim_names([dim_x, dim_y], ["dim_x", "dim_y"])
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+
+    if (isinstance(GUST, (int, float)) and GUST == 0) or bool((GUST == 0).all()):
+        width_da = xr.DataArray([], dims="label", coords={"label": []}, name="gust_width", attrs={"units": "m"})
+        return np.nan, width_da
+
     dx = float(GUST[dim_x].diff(dim_x).mean())
     dy = float(GUST[dim_y].diff(dim_y).mean())
     
@@ -5106,6 +5439,12 @@ def compute_gust_width_alltimes(
     dgust : xr.DataArray, shape(time)
         Average gust front width [m].
     """
+    util.check_dim_names([dim_x, dim_y, dim_time], ["dim_x", "dim_y", "dim_time"])
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         time = GUST[dim_time]
         if verbose:
@@ -5127,10 +5466,11 @@ def compute_gust_width_alltimes(
             }
         )
         for t in range(len(time)):
+            GUST_t = GUST.isel({dim_time: t}) if isinstance(GUST, xr.DataArray) else GUST
             mean_width, _ = compute_gust_width(
                 dim_x = dim_x,
                 dim_y = dim_y,
-                GUST = GUST.isel({dim_time: t}),
+                GUST = GUST_t,
             )
             dgust[{dim_time: t}] = mean_width
             if verbose and progress_bar:
@@ -5189,13 +5529,24 @@ def WGUST(
     WGUSTmax : xr.DataArray, shape()
         Maximum vertical wind speed above GUST [m/s].
     """
+    util.check_dim_names([dim_z], ["dim_z"])
+    util.check_dataarray(W, "W")
+    if not (isinstance(hcp, (int, float)) and hcp == 0):
+        util.check_dataarray(hcp, "hcp")
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS")
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(plot, "plot", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
             print(f"WGUST...", end="\r")
         
-        if bool((DENS == 0).all()):
-            print("DENS mask is empty, no object to compute (WGUST), returns (None)")
+        if (isinstance(DENS, (int, float)) and DENS == 0) or (isinstance(GUST, (int, float)) and GUST == 0) or (isinstance(hcp, (int, float)) and hcp == 0) or bool((DENS == 0).all()) or bool((GUST == 0).all()):
+            print("DENS or GUST mask is empty, no object to compute (WGUST), returns (None, None)")
             return None, None
 
         gust_labels = GUST.values
@@ -5338,6 +5689,17 @@ def WGUST_alltimes(
     WGUSTmax : xr.DataArray, shape(time)
         Maximum vertical wind speed above GUST [m/s].
     """
+    util.check_dim_names([dim_z, dim_time], ["dim_z", "dim_time"])
+    util.check_dataarray(W, "W")
+    if not (isinstance(hcp, (int, float)) and hcp == 0):
+        util.check_dataarray(hcp, "hcp")
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS")
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST")
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         time = W[dim_time]
         if verbose:
@@ -5369,15 +5731,20 @@ def WGUST_alltimes(
                 }
         )
         for t in range(len(time)):
-            (WGUSTmean[{dim_time: t}],
-             WGUSTmax[{dim_time: t}]) = WGUST(
+            hcp_t = hcp.isel({dim_time: t}) if isinstance(hcp, xr.DataArray) else hcp
+            DENS_t = DENS.isel({dim_time: t}) if isinstance(DENS, xr.DataArray) else DENS
+            GUST_t = GUST.isel({dim_time: t}) if isinstance(GUST, xr.DataArray) else GUST
+            wmean_t, wmax_t = WGUST(
                 dim_z = dim_z,
                 W = W.isel({dim_time: t}),
-                hcp = hcp.isel({dim_time: t}),
-                DENS = DENS.isel({dim_time: t}),
-                GUST = GUST.isel({dim_time: t}),
+                hcp = hcp_t,
+                DENS = DENS_t,
+                GUST = GUST_t,
                 verbose = False
                 )
+            if wmean_t is not None and wmax_t is not None:
+                WGUSTmean[{dim_time: t}] = wmean_t
+                WGUSTmax[{dim_time: t}] = wmax_t
             if verbose and progress_bar:
                 pbar.update(1)
 
@@ -5402,10 +5769,12 @@ def vorticity(
         U: xr.DataArray,
         V: xr.DataArray,
         W: xr.DataArray,
+        grid_staggered: bool = True,
+        periodic: bool = True,
         verbose: bool = True,
     ):
     """
-    Computes the average vertical wind speed above GUST [m/s].
+    Computes 3D vorticity components (vortx, vorty, vortz).
     
     Parameters
     ----------
@@ -5426,6 +5795,14 @@ def vorticity(
 
     W : xr.DataArray, shape(z, y, x)
         Z wind component [m/s].
+
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+        If True, W is projected from interfaces to midpoints along dim_z,
+        and U, V to cell centers, before taking derivatives.
+
+    periodic : bool, default True
+        Set to True if periodic horizontal domain.
     
     verbose : bool, default True
         If True print details.
@@ -5438,6 +5815,14 @@ def vorticity(
 
     vortz : xr.DataArray, shape(z,y,x)
     """
+    util.check_dim_names([dim_x, dim_y, dim_z], ["dim_x", "dim_y", "dim_z"])
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    util.check_dataarray(W, "W")
+    util.check_type(grid_staggered, "grid_staggered", bool)
+    util.check_type(periodic, "periodic", bool)
+    util.check_type(verbose, "verbose", bool)
+
     try:
         if verbose:
             start_time = timeit.time()
@@ -5446,6 +5831,20 @@ def vorticity(
         U = U.sel({dim_z: slice(None, 2000)})
         V = V.sel({dim_z: slice(None, 2000)})
         W = W.sel({dim_z: slice(None, 2000)})
+
+        if grid_staggered:
+            # W is on interface levels; project to cell midpoints along dim_z
+            w_next = W.shift({dim_z: -1}).fillna(W.isel({dim_z: -1}))
+            W = 0.5 * (W + w_next)
+            # U is on x-faces, V is on y-faces; project to cell centers
+            if periodic:
+                U = 0.5 * (U + U.roll({dim_x: -1}, roll_coords=False))
+                V = 0.5 * (V + V.roll({dim_y: -1}, roll_coords=False))
+            else:
+                u_next = U.shift({dim_x: -1}).fillna(U.isel({dim_x: -1}))
+                v_next = V.shift({dim_y: -1}).fillna(V.isel({dim_y: -1}))
+                U = 0.5 * (U + u_next)
+                V = 0.5 * (V + v_next)
 
         dudy = U.differentiate(coord=dim_y)
         dudz = U.differentiate(coord=dim_z)
@@ -5492,11 +5891,13 @@ def vorticity_alltimes(
         U: xr.DataArray,
         V: xr.DataArray,
         W: xr.DataArray,
+        grid_staggered: bool = True,
+        periodic: bool = True,
         verbose: bool = True,
         progress_bar: bool = True,
     ):
     """
-    Computes the average vertical wind speed above GUST [m/s].
+    Computes 3D vorticity components across all times.
     
     Parameters
     ----------
@@ -5520,6 +5921,12 @@ def vorticity_alltimes(
 
     W : xr.DataArray, shape(time,z,y,x)
         Z wind component [m/s].
+
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+
+    periodic : bool, default True
+        Set to True if periodic horizontal domain.
     
     verbose : bool, default True
         If True print details.
@@ -5535,6 +5942,15 @@ def vorticity_alltimes(
 
     vortz : xr.DataArray, shape(time,z,y,x)
     """
+    util.check_dim_names([dim_x, dim_y, dim_z, dim_time], ["dim_x", "dim_y", "dim_z", "dim_time"])
+    util.check_dataarray(U, "U")
+    util.check_dataarray(V, "V")
+    util.check_dataarray(W, "W")
+    util.check_type(grid_staggered, "grid_staggered", bool)
+    util.check_type(periodic, "periodic", bool)
+    util.check_type(verbose, "verbose", bool)
+    util.check_type(progress_bar, "progress_bar", bool)
+
     try:
         x = U[dim_x]
         y = U[dim_y]
@@ -5582,6 +5998,8 @@ def vorticity_alltimes(
                 U = U.isel({dim_time: t}),
                 V = V.isel({dim_time: t}),
                 W = W.isel({dim_time: t}),
+                grid_staggered = grid_staggered,
+                periodic = periodic,
                 verbose = False
                 )
             if verbose and progress_bar:
@@ -5752,6 +6170,38 @@ def launch_algorithm(
     ds : xr.Dataset
         Dataset containing all variables.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"))
+    if isinstance(P, xr.DataArray) and dim_z in P.dims and (dim_x not in P.dims or dim_y not in P.dims):
+        P, _ = xr.broadcast(P, T)
+    util.check_dataarray(T, "T", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(P, "P", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(U, "U", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(V, "V", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(QV, "QV", required_dims=[dim_z, dim_y, dim_x])
+    if U_anomaly is not None:
+        util.check_dataarray(U_anomaly, "U_anomaly", required_dims=[dim_z, dim_y, dim_x])
+    util.check_positive(P0=P0, Rd=Rd, Cp=Cp)
+    util.check_type(zmax_hmix, (int, float), "zmax_hmix")
+    util.check_type(threshold_hmix, (int, float), "threshold_hmix")
+    util.check_type(zmax_hcp, (int, float), "zmax_hcp")
+    util.check_type(hadv_thtv_mix_threshold, (int, float), "hadv_thtv_mix_threshold")
+    util.check_type(divUV_mix_threshold, (int, float), "divUV_mix_threshold")
+    util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
+    util.check_positive(cp_hmix_threshold=cp_hmix_threshold)
+    util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
+    util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(gust_by_convergence, bool, "gust_by_convergence")
+    util.check_type(method_advanced, bool, "method_advanced")
+    util.check_type(merge, bool, "merge")
+    util.check_type(periodic, bool, "periodic")
+    util.check_type(grid_staggered, bool, "grid_staggered")
+    util.check_type(interpolate, bool, "interpolate")
+    util.check_type(filter_hcp, bool, "filter_hcp")
+    util.check_type(verbose, bool, "verbose")
+    util.check_type(progress_bar, bool, "progress_bar")
+    util.check_type(plot, bool, "plot")
+
     start_time = timeit.time()
 
     rho = density(
@@ -5909,17 +6359,21 @@ def launch_algorithm(
         verbose = verbose
     )
 
-    dstrat = (hcp_val - hmix_val)
-    dstrat.attrs = {"long_name": "Stratified layer depth", "units" : "m"}
-    dstrat = dstrat.rename("dstrat")
-    
-    dataset = xr.merge([
+    if isinstance(hcp_val, xr.DataArray) and isinstance(hmix_val, xr.DataArray):
+        dstrat = (hcp_val - hmix_val)
+        dstrat.attrs = {"long_name": "Stratified layer depth", "units": "m"}
+        dstrat = dstrat.rename("dstrat")
+    else:
+        dstrat = None
+
+    vars_to_merge = [
         rho, theta, theta_v, theta_v_tilde_val, hmix_val, Umix, Vmix, 
         U_at_hmix, V_at_hmix, theta_v_mix_val, h_adv, divUV, divUV_mix_val,
         GUST_val, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
         ENV_val, COLD_val, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd,
         hcp_val, dstrat, OUT_val, DENS_val, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd
-        ], join="outer")
+    ]
+    dataset = xr.merge([v for v in vars_to_merge if isinstance(v, (xr.DataArray, xr.Dataset))], join="outer")
     
     end_time = timeit.time()
     print(f"Total time: ({end_time - start_time:.2f}s)")
@@ -6088,6 +6542,53 @@ def launch_algorithm_alltimes(
     ds : xr.Dataset
         Dataset containing all variables.
     """
+    if P0 is None: P0 = 1e5
+    if Rd is None: Rd = 287
+    if Cp is None: Cp = 1006
+    if zmax_hmix is None: zmax_hmix = 5e3
+    if threshold_hmix is None: threshold_hmix = 0.2
+    if zmax_hcp is None: zmax_hcp = 0
+    if gust_percentile is None: gust_percentile = 0.25
+    if cp_hmix_threshold is None: cp_hmix_threshold = 400
+    if method_advanced is None: method_advanced = True
+    if merge is None: merge = True
+    if periodic is None: periodic = False
+    if interpolate is None: interpolate = True
+    if filter_hcp is None: filter_hcp = True
+    if verbose is None: verbose = True
+    if progress_bar is None: progress_bar = True
+
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    if isinstance(P, xr.DataArray) and dim_z in P.dims and (dim_x not in P.dims or dim_y not in P.dims or dim_time not in P.dims):
+        P, _ = xr.broadcast(P, T)
+    util.check_dataarray(T, "T", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(P, "P", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(U, "U", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(V, "V", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(QV, "QV", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    if U_anomaly is not None:
+        util.check_dataarray(U_anomaly, "U_anomaly", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_positive(P0=P0, Rd=Rd, Cp=Cp)
+    util.check_type(zmax_hmix, (int, float), "zmax_hmix")
+    util.check_type(threshold_hmix, (int, float), "threshold_hmix")
+    util.check_type(zmax_hcp, (int, float), "zmax_hcp")
+    util.check_type(hadv_thtv_mix_threshold, (int, float), "hadv_thtv_mix_threshold")
+    util.check_type(divUV_mix_threshold, (int, float), "divUV_mix_threshold")
+    util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
+    util.check_positive(cp_hmix_threshold=cp_hmix_threshold)
+    util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
+    util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(gust_by_convergence, bool, "gust_by_convergence")
+    util.check_type(method_advanced, bool, "method_advanced")
+    util.check_type(merge, bool, "merge")
+    util.check_type(periodic, bool, "periodic")
+    util.check_type(grid_staggered, bool, "grid_staggered")
+    util.check_type(interpolate, bool, "interpolate")
+    util.check_type(filter_hcp, bool, "filter_hcp")
+    util.check_type(verbose, bool, "verbose")
+    util.check_type(progress_bar, bool, "progress_bar")
+
     start_time = timeit.time()
 
     rho = density(
@@ -6275,14 +6776,16 @@ def launch_algorithm_alltimes(
         verbose = verbose,
         progress_bar = progress_bar
     )
-    dataset = xr.merge([rho, theta, theta_v, theta_v_tilde_val, hmix, Umix, 
-                        Vmix, U_at_hmix, V_at_hmix, theta_v_mix, h_adv,
-                        divUV, divUV_mix, 
-                        GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
-                        COLD, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd,
-                        DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd,
-                        OUT, ENV, hcp, dstrat],
-                        join="outer")
+    vars_to_merge = [
+        rho, theta, theta_v, theta_v_tilde_val, hmix, Umix, 
+        Vmix, U_at_hmix, V_at_hmix, theta_v_mix, h_adv,
+        divUV, divUV_mix, 
+        GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
+        COLD, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd,
+        DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd,
+        OUT, ENV, hcp, dstrat
+    ]
+    dataset = xr.merge([v for v in vars_to_merge if isinstance(v, (xr.DataArray, xr.Dataset))], join="outer")
     
     end_time = timeit.time()
     print(f"Total time: ({end_time - start_time:.2f}s)")
@@ -6307,6 +6810,8 @@ def fields(
     Pmax_steer: float = 90000,
     interpolate: bool = True,
     zgrid_position: str = "midpoint",
+    grid_staggered: bool = True,
+    periodic: bool = True,
     verbose: bool = True
     ):
     """
@@ -6377,14 +6882,37 @@ def fields(
     ds : xr.Dataset
         Dataset containing all variables.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"))
+    util.check_dataarray(P, "P", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(U, "U", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(V, "V", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(W, "W", required_dims=[dim_z, dim_y, dim_x])
+    util.check_dataarray(theta_v, "theta_v", required_dims=[dim_z, dim_y, dim_x])
+    if not (isinstance(hcp, (int, float)) and hcp == 0):
+        util.check_dataarray(hcp, "hcp", required_dims=[dim_y, dim_x])
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST", required_dims=[dim_y, dim_x])
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS", required_dims=[dim_y, dim_x])
+    util.check_positive(g=g, kstar=kstar)
+    util.check_positive(Pmin_steer=Pmin_steer, Pmax_steer=Pmax_steer)
+    if Pmin_steer >= Pmax_steer:
+        raise ValueError(f"Pmin_steer ({Pmin_steer}) must be less than Pmax_steer ({Pmax_steer}).")
+    util.check_type(interpolate, bool, "interpolate")
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(grid_staggered, bool, "grid_staggered")
+    util.check_type(periodic, bool, "periodic")
+    util.check_type(verbose, bool, "verbose")
+
     start_time = timeit.time()
+    hcp_wape = hcp.mean(dim=[dim_y, dim_x]) if isinstance(hcp, xr.DataArray) else hcp
     WAPE_val = WAPE(
         dim_x = dim_x,
         dim_y = dim_y,
         dim_z = dim_z,
         theta_v = theta_v,
         DENS = DENS,
-        hcp = hcp.mean(dim=[dim_y, dim_x]),
+        hcp = hcp_wape,
         g = g,
         interpolate = interpolate,
         zgrid_position = zgrid_position,
@@ -6438,14 +6966,18 @@ def fields(
         dim_y = dim_y,
         GUST = GUST,
     )
-    dgust = xr.DataArray(
-        data = dgust,
-        name = "dgust",
-        attrs = {
-            "long_name": "Average gust width",
-            "units" : "m"
-        }
-    )
+    if isinstance(dgust, xr.DataArray):
+        dgust.attrs = {"long_name": "Average gust width", "units": "m"}
+        dgust = dgust.rename("dgust")
+    elif dgust is not None and not isinstance(dgust, xr.DataArray):
+        dgust = xr.DataArray(
+            data = dgust,
+            name = "dgust",
+            attrs = {
+                "long_name": "Average gust width",
+                "units" : "m"
+            }
+        )
     vortx, vorty, vortz = vorticity(
         dim_x = dim_x,
         dim_y = dim_y,
@@ -6453,14 +6985,17 @@ def fields(
         U = U,
         V = V,
         W = W,
+        grid_staggered = grid_staggered,
+        periodic = periodic,
         verbose = verbose,
     )
-    dataset = xr.merge([
+    vars_to_merge = [
         WAPE_val, Cstar_val, CDENS_val, Uscl, Vscl, 
         Usteer, Vsteer,
         WGUSTmean, WGUSTmax, dgust,
         vortx, vorty, vortz
-        ], join="outer")
+    ]
+    dataset = xr.merge([v for v in vars_to_merge if isinstance(v, (xr.DataArray, xr.Dataset))], join="outer")
     
     end_time = timeit.time()
     print(f"Total time: ({end_time - start_time:.2f}s)")
@@ -6487,6 +7022,8 @@ def fields_alltimes(
     Pmax_steer: float = 90000,
     interpolate: bool = True,
     zgrid_position: str = "midpoint",
+    grid_staggered: bool = True,
+    periodic: bool = True,
     verbose: bool = True,
     progress_bar: bool = True
     ):
@@ -6564,7 +7101,31 @@ def fields_alltimes(
     ds : xr.Dataset
         Dataset containing all variables.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataarray(P, "P", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(U, "U", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(V, "V", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(W, "W", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    util.check_dataarray(theta_v, "theta_v", required_dims=[dim_time, dim_z, dim_y, dim_x])
+    if not (isinstance(hcp, (int, float)) and hcp == 0):
+        util.check_dataarray(hcp, "hcp", required_dims=[dim_time, dim_y, dim_x])
+    if not (isinstance(GUST, (int, float)) and GUST == 0):
+        util.check_dataarray(GUST, "GUST", required_dims=[dim_time, dim_y, dim_x])
+    if not (isinstance(DENS, (int, float)) and DENS == 0):
+        util.check_dataarray(DENS, "DENS", required_dims=[dim_time, dim_y, dim_x])
+    util.check_positive(g=g, kstar=kstar)
+    util.check_positive(Pmin_steer=Pmin_steer, Pmax_steer=Pmax_steer)
+    if Pmin_steer >= Pmax_steer:
+        raise ValueError(f"Pmin_steer ({Pmin_steer}) must be less than Pmax_steer ({Pmax_steer}).")
+    util.check_type(interpolate, bool, "interpolate")
+    util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
+    util.check_type(grid_staggered, bool, "grid_staggered")
+    util.check_type(periodic, bool, "periodic")
+    util.check_type(verbose, bool, "verbose")
+    util.check_type(progress_bar, bool, "progress_bar")
+
     start_time = timeit.time()
+    hcp_wape = hcp.mean(dim=[dim_y, dim_x]) if isinstance(hcp, xr.DataArray) else hcp
     WAPE = WAPE_alltimes(
         dim_x = dim_x,
         dim_y = dim_y,
@@ -6572,7 +7133,7 @@ def fields_alltimes(
         dim_time = dim_time,
         theta_v = theta_v,
         DENS = DENS,
-        hcp = hcp.mean(dim=[dim_y, dim_x]),
+        hcp = hcp_wape,
         g = g,
         interpolate = interpolate,
         zgrid_position = zgrid_position,
@@ -6594,7 +7155,7 @@ def fields_alltimes(
         U = U,
         V = V,
         hcp = hcp, 
-        DENS = DENS,
+        DENS = DENS, 
         zgrid_position = zgrid_position,
         verbose = verbose,
         progress_bar = progress_bar,
@@ -6648,14 +7209,17 @@ def fields_alltimes(
         U = U,
         V = V,
         W = W,
+        grid_staggered = grid_staggered,
+        periodic = periodic,
         verbose = verbose,
         progress_bar = progress_bar,
     )
-    dataset = xr.merge([
+    vars_to_merge = [
         WAPE, Cstar, CDENS, Uscl, Vscl, 
         Usteer, Vsteer,
         WGUSTmean, WGUSTmax, dgust,
         vortx, vorty, vortz
-        ], join="outer")
+    ]
+    dataset = xr.merge([v for v in vars_to_merge if isinstance(v, (xr.DataArray, xr.Dataset))], join="outer")
     
     return dataset

@@ -5,7 +5,7 @@ from tqdm import tqdm
 import traceback
 import cloudmetrics
 from scipy.ndimage import label
-from PyConv import organization_indices
+from PyConv import organization_indices, util
 
 # Compatibility shim for numpy >= 2.0 where np.trapz was renamed to np.trapezoid
 if not hasattr(np, "trapz"):
@@ -33,6 +33,8 @@ def iorg(
     Iorg : float
         Aggregation index, also called organization index.
     """
+    util.check_type(mask, (xr.DataArray, np.ndarray), "mask")
+    util.check_type(periodic, bool, "periodic")
     try:
         # Compare mask objects distribution to a Poisson law
         iorg = cloudmetrics.mask.iorg_objects(mask=mask, periodic_domain=periodic)
@@ -61,24 +63,27 @@ def iorg_alltimes(
     ----------
     mask : xr.DataArray, shape (time, y, x)
         3D Array of identified 2D objects (labeled or True/False mask).
-
+    
     dim_time : str
         Name of the time dimension.
-
+    
     periodic : bool, default False
         True if periodic array.
-
+    
     verbose : bool, default True
         If True print details.
     
     progress_bar : bool, default True
         If True and verbose True print progress_bar.
-
+    
     Returns
     -------
     iorg : xr.DataArray, shape(t)
         Aggregation index (also called Organization index)
     """
+    util.check_dim_names((dim_time, "dim_time"))
+    util.check_dataarray(mask, "mask", required_dims=[dim_time])
+    util.check_type(periodic, bool, "periodic")
     try:
         time = mask[dim_time]
 
@@ -169,6 +174,9 @@ def Lorg(
     Iorg : float
         Organization index (Tompkins et Semie 2017).
     """
+    util.check_type(mask, (xr.DataArray, np.ndarray), "mask")
+    util.check_positive(rmax, "rmax")
+    util.check_type(periodic_BCs, bool, "periodic_BCs")
     try:
         if bool((mask == 0).all()):
             print("no objects, cannot compute (Lorg,Iorg), returns (0,0)")
@@ -215,7 +223,8 @@ def Lorg_alltimes(
         periodic_zonal = False,
         clustering_algo = False,
         verbose = True,
-        progress_bar = True
+        progress_bar = True,
+        dim_y: str | None = None
 ):
     """
     Computes the organization index 
@@ -249,6 +258,9 @@ def Lorg_alltimes(
     progress_bar : bool, default True
         If True and verbose True print progress_bar.
 
+    dim_y : str, optional
+        Name of the y dimension.
+
     Returns
     -------
     Lorg : xr.DataArray
@@ -257,6 +269,13 @@ def Lorg_alltimes(
     Iorg : xr.DataArray
         Organization index (Tompkins et Semie 2017).
     """
+    req_dims = [dim_x, dim_time]
+    if dim_y is not None:
+        util.check_dim_names((dim_y, "dim_y"))
+        req_dims.append(dim_y)
+    util.check_dim_names((dim_x, "dim_x"), (dim_time, "dim_time"))
+    util.check_dataarray(mask, "mask", required_dims=req_dims)
+    util.check_type(periodic_BCs, bool, "periodic_BCs")
     try:
         x = mask[dim_x]
         time = mask[dim_time]
@@ -269,8 +288,8 @@ def Lorg_alltimes(
                 print(f"Lorg ...", end="\r")
 
         # dxy = x.diff(dim=dim_x)[0].values
-        dxy = x.diff(dim=dim_x).mean().values
-        rmax = x.max().values
+        dxy = float(x.diff(dim=dim_x).mean().values)
+        rmax = float(x.max().values)
         bins = x.values
 
         Iorg = xr.DataArray(
@@ -354,6 +373,10 @@ def squallorg(
     squallorg : float
         Squall line organization index.
     """
+    util.check_type(var, (int, float, np.number, xr.DataArray), "var")
+    util.check_type(Lorg, (int, float, np.number, xr.DataArray), "Lorg")
+    util.check_type(thresh_org, (int, float, np.number), "thresh_org")
+    util.check_type(thresh_var, (int, float, np.number), "thresh_var")
     try:
         if verbose:
             start_time = timeit.time()
@@ -430,6 +453,11 @@ def squallorg_alltimes(
     squallorg : xr.DataArray, shape (time)
         Squall line organization index.
     """
+    util.check_dim_names((dim_time, "dim_time"))
+    util.check_dataarray(var, "var", required_dims=[dim_time])
+    util.check_dataarray(Lorg, "Lorg", required_dims=[dim_time])
+    util.check_type(thresh_org, (int, float, np.number), "thresh_org")
+    util.check_type(thresh_var, (int, float, np.number), "thresh_var")
     try:
         time = Lorg[dim_time]
         if verbose:

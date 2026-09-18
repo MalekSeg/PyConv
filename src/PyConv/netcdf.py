@@ -4,6 +4,7 @@ import numpy as np
 import traceback
 from pathlib import Path
 import pyproj
+from . import util
 
 
 def check_filename(filepath: Path, extension: str) -> Path:
@@ -24,6 +25,8 @@ def check_filename(filepath: Path, extension: str) -> Path:
     corrected_filepath : Path
         The corrected filepath with the extension, ensuring it doesn't overwrite an existing file.
     """
+    util.check_type(filepath, (str, Path), "filepath")
+    util.check_type(extension, str, "extension")
     if isinstance(filepath, str):
         filepath = Path(filepath)
     
@@ -57,6 +60,8 @@ def list_files(path: str, rule: str, verbose=True):
     -------
         list_of_filtered_files : list
     """
+    util.check_type(path, (str, Path), "path")
+    util.check_type(rule, str, "rule")
     path = Path(path)
     print(f"Current directory: {path}")
     # Retrieve file list in the specifier directory
@@ -115,6 +120,9 @@ def open(
     file : str
         filename of the opened nc file.
     """
+    util.check_type(file_index, (int, np.integer), "file_index", allow_none=True)
+    util.check_type(path, (str, Path), "path")
+    util.check_type(rule, str, "rule")
     try:
         path = Path(path)
         # Ask the user for an index to select the file
@@ -190,6 +198,7 @@ def open_and_merge(
     ds_full : xr.Dataset
         Dataset containing all variables from files.
     """
+    util.check_type(files, dict, "files")
     try:
         ds_full = xr.Dataset()
         for var, varfile in files.items():
@@ -235,6 +244,10 @@ def write_nc(Dataset: xr.Dataset, filename="history", savepath="", mode="w",
     -------
     NetCDF file : .nc
     """
+    util.check_dataset(Dataset, "Dataset")
+    util.check_type(filename, str, "filename")
+    util.check_type(savepath, (str, Path), "savepath")
+    util.check_option(mode, ("w", "a"), "mode")
     print("Saving file..", end="\r")
     # Get folder path
     save_dir = Path(savepath)
@@ -296,6 +309,8 @@ def standardize_dim_names(ds: xr.Dataset,
     ds : xr.Dataset
         Dataset with new variables and dimensions units.
     """
+    util.check_dataset(ds, "ds")
+    util.check_type(dims, dict, "dims")
     if verbose:
         print("dim name changes:")
     rename_dict = {}
@@ -343,6 +358,8 @@ def standardize_var_names(ds: xr.Dataset,
     ds : xr.Dataset
         Dataset with new variables and dimensions units.
     """
+    util.check_dataset(ds, "ds")
+    util.check_type(vars, dict, "vars")
     if verbose:
         print("var name changes:")
     rename_dict = {}
@@ -389,6 +406,8 @@ def standardize_units(ds: xr.Dataset,
     ds : xr.Dataset
         Dataset with new variables and dimensions units.
     """
+    util.check_dataset(ds, "ds")
+    util.check_type(units, dict, "units")
     if verbose:
         print("unit changes:")
     for name, meta in units.items():
@@ -450,6 +469,8 @@ def lonlat_to_xy(
     ds : xr.Dataset
         new dataset with (lon, lat, x, y) dims
     """
+    util.check_dataset(ds, "ds")
+    util.check_dim_names((lon, "lon"), (lat, "lat"))
     if lon not in ds.coords or lat not in ds.coords:
         raise ValueError(f"{lon} and {lat} coordinates not found in dataset.")
     
@@ -510,6 +531,7 @@ def xy_to_lonlat(ds: xr.Dataset):
     ds : xr.Dataset
         new dataset with (lon, lat) dims
     """
+    util.check_dataset(ds, "ds")
     if ('lon' not in ds.coords or 'lat' not in ds.coords 
         or 'x' not in ds.coords or 'y' not in ds.coords):
         raise ValueError("('lon', 'lat', 'x', 'y') coordinates not found in dataset.")
@@ -552,6 +574,8 @@ def open_choice(
         doslice: tuple[bool | slice, slice] = (False, slice(None, 2)),
         decode_times: bool = True,
     ):
+    util.check_option(model, ("SAM/RCE", "ICON/NARVAL", "SAM/DYAMOND"), "model")
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
     if model == "SAM/RCE":
         ds, filename = open(
             file_index=file_index, path=path, rule=rule,
@@ -657,7 +681,7 @@ def open_choice(
     return ds, filename
 
 
-def unstagger_cgrid(
+def interp_to_grid(
     da: xr.DataArray,
     dim: str,
     target_coord: xr.DataArray | np.ndarray | None = None,
@@ -665,7 +689,8 @@ def unstagger_cgrid(
     periodic: bool = False,
 ) -> xr.DataArray:
     """
-    Unstagger a C-grid variable from cell faces to cell centers.
+    Project or interpolate a DataArray from a staggered grid (cell faces)
+    onto an unstaggered grid (cell centers), or match a target coordinate.
 
     On an Arakawa C-grid, vector components (U, V, W) are defined on cell
     faces rather than cell centers. This function projects face values onto
@@ -678,7 +703,7 @@ def unstagger_cgrid(
         Input DataArray defined on cell faces along dimension `dim`.
 
     dim : str
-        Name of the staggered dimension in `da` to unstagger.
+        Name of the staggered dimension in `da` to interpolate along.
 
     target_coord : xr.DataArray or np.ndarray, optional
         1D coordinate values corresponding to the target cell centers.
@@ -692,17 +717,24 @@ def unstagger_cgrid(
     periodic : bool, default False
         Whether the domain is periodic along dimension `dim`.
         If True, circular roll is used: face[N] = face[0].
-        If False, boundary value is held at the domain edge.
+        If False, boundary value is held at the domain edge via fillna.
 
     Returns
     -------
-    unstaggered : xr.DataArray
+    projected : xr.DataArray
         DataArray with values interpolated to cell centers, with preserved
         attributes and name.
     """
     # =========================
     #      INPUT VALIDATION
     # =========================
+    util.check_dataarray(da, "da")
+    util.check_dim_names((dim, "dim"))
+    if target_coord is not None:
+        util.check_type(target_coord, (xr.DataArray, np.ndarray, list, tuple), "target_coord")
+    if target_dim is not None:
+        util.check_dim_names((target_dim, "target_dim"))
+    util.check_type(periodic, bool, "periodic")
     if dim not in da.dims:
         raise ValueError(f"Dimension '{dim}' not found in DataArray dimensions: {da.dims}")
 
@@ -711,26 +743,20 @@ def unstagger_cgrid(
     # =========================
     n_face = da.sizes[dim]
 
-    # Case 1: Face array has length N + 1 and target centers have length N
+    # Case 1: Face array has length N + 1 and target centers have length N (e.g. interface W -> midpoints)
     if target_coord is not None and len(target_coord) == n_face - 1:
-        # Left and right faces of each cell
         da_left = da.isel({dim: slice(0, -1)})
         da_right = da.isel({dim: slice(1, None)})
-        # Average to cell centers
-        unstaggered_vals = 0.5 * (da_left.values + da_right.values)
-        unstaggered = da_left.copy(data=unstaggered_vals)
+        projected = 0.5 * (da_left + da_right.values)
 
-    # Case 2: Face array has length N with periodic boundary conditions
+    # Case 2: Face array has length N with periodic boundary conditions (circular wrap)
     elif periodic:
-        # Circular roll to get face[i+1] with face[N] = face[0]
-        unstaggered = 0.5 * (da + da.roll({dim: -1}, roll_coords=False))
+        projected = 0.5 * (da + da.roll({dim: -1}, roll_coords=False))
 
-    # Case 3: Face array has length N with non-periodic boundary conditions
+    # Case 3: Face array has length N with non-periodic boundary conditions (edge clamped)
     else:
-        # Shift left to get face[i+1]; last cell holds boundary value
-        da_next = da.shift({dim: -1})
-        da_next[{dim: -1}] = da[{dim: -1}]
-        unstaggered = 0.5 * (da + da_next)
+        da_next = da.shift({dim: -1}).fillna(da.isel({dim: -1}))
+        projected = 0.5 * (da + da_next)
 
     # =========================
     #    COORDINATES & DIMS
@@ -742,8 +768,8 @@ def unstagger_cgrid(
 
     # Rename dimension if target dimension differs from current dimension
     if target_dim is not None and target_dim != dim:
-        if dim in unstaggered.dims:
-            unstaggered = unstaggered.rename({dim: target_dim})
+        if dim in projected.dims:
+            projected = projected.rename({dim: target_dim})
         dim_name = target_dim
     else:
         dim_name = dim
@@ -751,13 +777,14 @@ def unstagger_cgrid(
     # Assign target coordinates if provided
     if target_coord is not None:
         coord_vals = target_coord.values if isinstance(target_coord, xr.DataArray) else target_coord
-        unstaggered = unstaggered.assign_coords({dim_name: coord_vals})
+        projected = projected.assign_coords({dim_name: coord_vals})
 
     # =========================
     #    PRESERVE METADATA
     # =========================
-    unstaggered.name = da.name
-    unstaggered.attrs = da.attrs.copy()
+    projected.name = da.name
+    projected.attrs = da.attrs.copy()
 
-    return unstaggered
+    return projected
+
 

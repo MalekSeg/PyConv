@@ -53,6 +53,204 @@ def log_error(custom_message, exception, file):
 
 
 # =============================================================================
+# Defensive Parameter Validation Helpers
+# =============================================================================
+
+def check_type(val, expected_type, name: str = "", allow_none: bool = False):
+    """
+    Validate that `val` is of type `expected_type` (or tuple of types).
+    Raises TypeError if invalid.
+    Accepts both (val, expected_type, name) and (val, name, expected_type).
+    """
+    if isinstance(expected_type, str) and (isinstance(name, (type, tuple)) or hasattr(name, "__origin__")):
+        expected_type, name = name, expected_type
+    if val is None:
+        if allow_none:
+            return
+        raise TypeError(f"Parameter '{name}' cannot be None.")
+    if not isinstance(val, expected_type):
+        if isinstance(expected_type, tuple):
+            type_names = " or ".join(getattr(t, "__name__", str(t)) for t in expected_type)
+        else:
+            type_names = getattr(expected_type, "__name__", str(expected_type))
+        raise TypeError(f"Parameter '{name}' must be of type {type_names}, got {type(val).__name__}.")
+
+
+def check_dim_names(*dims):
+    """
+    Validate that all given dimension arguments are non-empty strings.
+    Accepts:
+      - check_dim_names((val1, "name1"), (val2, "name2"), ...)
+      - check_dim_names([val1, val2], ["name1", "name2"])
+    """
+    if len(dims) == 2 and isinstance(dims[0], (list, tuple)) and isinstance(dims[1], (list, tuple)):
+        dim_vals, param_names = dims
+        for dim_val, param_name in zip(dim_vals, param_names):
+            if not isinstance(dim_val, str) or not dim_val.strip():
+                raise TypeError(f"Dimension parameter '{param_name}' must be a non-empty string, got {dim_val!r}.")
+        return
+
+    for item in dims:
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            dim_val, param_name = item
+            if not isinstance(dim_val, str) or not dim_val.strip():
+                raise TypeError(f"Dimension parameter '{param_name}' must be a non-empty string, got {dim_val!r}.")
+        else:
+            raise TypeError(f"Invalid dimension check argument: {item!r}")
+
+
+def check_dataarray(
+    da,
+    name: str,
+    required_dims: list[str] | tuple[str, ...] | None = None,
+    allow_none: bool = False
+):
+    """
+    Validate that `da` is an xarray.DataArray and contains all `required_dims`.
+    Empty or zero-valued masks are treated as valid arrays.
+    """
+    if da is None:
+        if allow_none:
+            return
+        raise TypeError(f"Parameter '{name}' cannot be None.")
+    if not isinstance(da, xr.DataArray):
+        raise TypeError(f"Parameter '{name}' must be an xarray.DataArray, got {type(da).__name__}.")
+    if required_dims:
+        missing = [d for d in required_dims if d not in da.dims]
+        if missing:
+            raise ValueError(
+                f"DataArray '{name}' is missing required dimension(s): {missing}. "
+                f"Available dimensions: {list(da.dims)}."
+            )
+
+
+def check_dataset(
+    ds,
+    name: str,
+    required_vars: list[str] | tuple[str, ...] | None = None,
+    allow_none: bool = False
+):
+    """
+    Validate that `ds` is an xarray.Dataset and contains all `required_vars`.
+    """
+    if ds is None:
+        if allow_none:
+            return
+        raise TypeError(f"Parameter '{name}' cannot be None.")
+    if not isinstance(ds, xr.Dataset):
+        raise TypeError(f"Parameter '{name}' must be an xarray.Dataset, got {type(ds).__name__}.")
+    if required_vars:
+        missing = [v for v in required_vars if v not in ds.data_vars and v not in ds.coords]
+        if missing:
+            raise ValueError(
+                f"Dataset '{name}' is missing required variable(s): {missing}. "
+                f"Available variables: {list(ds.data_vars.keys())}."
+            )
+
+
+def check_ndarray(
+    arr,
+    name: str,
+    min_ndim: int | None = None,
+    max_ndim: int | None = None,
+    ndim: int | None = None,
+    allow_none: bool = False
+):
+    """
+    Validate that `arr` is a numpy ndarray (or convertible array-like) with expected ndim.
+    """
+    if arr is None:
+        if allow_none:
+            return
+        raise TypeError(f"Parameter '{name}' cannot be None.")
+    if not isinstance(arr, np.ndarray):
+        raise TypeError(f"Parameter '{name}' must be a numpy.ndarray, got {type(arr).__name__}.")
+    if ndim is not None:
+        if arr.ndim != ndim:
+            raise ValueError(f"Array '{name}' must have {ndim} dimension(s), got {arr.ndim}.")
+    if min_ndim is not None and arr.ndim < min_ndim:
+        raise ValueError(f"Array '{name}' must have at least {min_ndim} dimension(s), got {arr.ndim}.")
+    if max_ndim is not None and arr.ndim > max_ndim:
+        raise ValueError(f"Array '{name}' must have at most {max_ndim} dimension(s), got {arr.ndim}.")
+
+
+def check_option(val, allowed, name: str = ""):
+    """
+    Validate that `val` is one of the `allowed` options.
+    Accepts:
+      - check_option(val, allowed, name)
+      - check_option(val, name, allowed)
+    """
+    if isinstance(allowed, str) and isinstance(name, (list, tuple, set)):
+        allowed, name = name, allowed
+    if val not in allowed:
+        raise ValueError(f"Invalid value for '{name}': {val!r}. Expected one of: {tuple(allowed)}.")
+
+
+def check_positive(*args, allow_zero: bool = False, **kwargs):
+    """
+    Validate that numeric parameter(s) are strictly positive (or non-negative if allow_zero=True).
+    Supports:
+      - check_positive(val, name, allow_zero=False)
+      - check_positive(param1=val1, param2=val2, allow_zero=False)
+    """
+    items = []
+    if len(args) == 2 and isinstance(args[1], str):
+        items.append((args[0], args[1]))
+    elif len(args) == 1 and isinstance(args[0], (int, float, np.number)):
+        items.append((args[0], "value"))
+    for name, val in kwargs.items():
+        items.append((val, name))
+
+    for val, name in items:
+        if val is None:
+            raise TypeError(f"Parameter '{name}' cannot be None.")
+        if isinstance(val, np.ndarray) and val.ndim == 0:
+            val = val.item()
+        if not isinstance(val, (int, float, np.number)):
+            raise TypeError(f"Parameter '{name}' must be a numeric value, got {type(val).__name__}.")
+        if allow_zero:
+            if val < 0:
+                raise ValueError(f"Parameter '{name}' must be non-negative (>= 0), got {val}.")
+        else:
+            if val <= 0:
+                raise ValueError(f"Parameter '{name}' must be strictly positive (> 0), got {val}.")
+
+
+def check_range(val, *args, **kwargs):
+    """
+    Validate that `val` is within the range [min_val, max_val].
+    Supports:
+      - check_range(val, min_val, max_val, name)
+      - check_range(val, name, min_val, max_val)
+    """
+    name = "value"
+    min_val, max_val = None, None
+    if len(args) == 3:
+        if isinstance(args[0], (int, float, np.number)) and isinstance(args[1], (int, float, np.number)):
+            min_val, max_val, name = args[0], args[1], str(args[2])
+        elif isinstance(args[0], str) and isinstance(args[1], (int, float, np.number)):
+            name, min_val, max_val = args[0], args[1], args[2]
+    elif len(args) == 2:
+        min_val, max_val = args[0], args[1]
+    name = kwargs.get("name", name)
+
+    if val is None:
+        raise TypeError(f"Parameter '{name}' cannot be None.")
+    if isinstance(val, np.ndarray) and val.ndim == 0:
+        val = val.item()
+    if isinstance(min_val, np.ndarray) and min_val.ndim == 0:
+        min_val = min_val.item()
+    if isinstance(max_val, np.ndarray) and max_val.ndim == 0:
+        max_val = max_val.item()
+    if not isinstance(val, (int, float, np.number)):
+        raise TypeError(f"Parameter '{name}' must be a numeric value, got {type(val).__name__}.")
+    if min_val is not None and max_val is not None:
+        if not (min_val <= val <= max_val):
+            raise ValueError(f"Parameter '{name}' must be between {min_val} and {max_val}, got {val}.")
+
+
+# =============================================================================
 # High-Performance Label Merging (Numba Disjoint Set Union)
 # =============================================================================
 
@@ -181,6 +379,7 @@ def merge_labels(labels):
     new_labels : np.ndarray, shape (x,y)
         2D array with merged labels for all adjacent regions.
     """
+    check_type(labels, (np.ndarray, xr.DataArray, list, tuple), "labels")
     try:
         # High-performance Numba implementation
         labels_np = np.asarray(labels)
@@ -192,59 +391,6 @@ def merge_labels(labels):
                 out[t] = numba_merge_labels_nb(labels_np[t])
             return out
         return labels_np
-
-        # =====================================================================
-        # ANCIENT CODE (Kept for reference)
-        # =====================================================================
-        # ny, nx = labels.shape
-        # new_labels = np.copy(labels)
-        #
-        # # Union-Find structure
-        # parent = {}
-        #
-        # def find(label):    # Search label's root
-        #     if parent[label] != label:
-        #         parent[label] = find(parent[label])
-        #     return parent[label]
-        #
-        # def union(label1, label2):  # Merge label1 & label2 if they share the same root
-        #     root1, root2 = find(label1), find(label2)
-        #     if root1 != root2:
-        #         parent[root2] = root1
-        #
-        # # Initialize each label as its root (except 0 = background)
-        # unique_labels = np.unique(labels)
-        # for label_id in unique_labels:
-        #     if label_id != 0:
-        #         parent[label_id] = label_id
-        #
-        # # Define 8-connected neighbor offsets
-        # neighbors = [(-1, -1), (-1, 0), (-1, 1),
-        #              ( 0, -1),          ( 0, 1),
-        #              ( 1, -1), ( 1, 0), ( 1, 1)]
-        #
-        # # Traverse each pixel and check 8-connected neighbors
-        # for y in range(ny):
-        #     for x in range(nx):
-        #         current_label = labels[y, x]
-        #         if current_label == 0:
-        #             continue
-        #         for dy, dx in neighbors:
-        #             ny_idx = y + dy
-        #             nx_idx = x + dx
-        #             if 0 <= ny_idx < ny and 0 <= nx_idx < nx:
-        #                 neighbor_label = labels[ny_idx, nx_idx]
-        #                 if neighbor_label != 0: # If neighbor has label =! 0, union
-        #                     union(current_label, neighbor_label)
-        #
-        # # Apply the merged labels
-        # for y in range(ny):
-        #     for x in range(nx):
-        #         if labels[y, x] != 0:
-        #             new_labels[y, x] = find(labels[y, x])
-        #
-        # return new_labels
-        # =====================================================================
     except Exception:
         print(f"merge_labels failed\n{traceback.format_exc()}")
         return
@@ -266,6 +412,7 @@ def merge_labels_periodic(labels):
     new_labels : np.ndarray, shape (x,y)
         2D array with merged labels, ensuring continuity across periodic boundaries.
     """
+    check_type(labels, (np.ndarray, xr.DataArray, list, tuple), "labels")
     try:
         # High-performance Numba implementation
         labels_np = np.asarray(labels)
@@ -277,56 +424,6 @@ def merge_labels_periodic(labels):
                 out[t] = numba_merge_labels_periodic_nb(labels_np[t])
             return out
         return labels_np
-
-        # =====================================================================
-        # ANCIENT CODE (Kept for reference)
-        # =====================================================================
-        # ny, nx = labels.shape
-        #
-        # # Copy of the input labels array
-        # new_labels = np.copy(labels)
-        #
-        # # Union-Find structure
-        # parent = {}
-        #
-        # def find(label):
-        #     """Finds the root label of the given label with path compression."""
-        #     if parent[label] != label:
-        #         parent[label] = find(parent[label])
-        #     return parent[label]
-        #
-        # def union(label1, label2):
-        #     """Unites two labels under the same root."""
-        #     root1, root2 = find(label1), find(label2)
-        #     if root1 != root2:
-        #         parent[root2] = root1
-        #
-        # # Initialize parent dictionary
-        # unique_labels = np.unique(labels)
-        # for label in unique_labels:
-        #     if label != 0:
-        #         parent[label] = label  # Each label is its own root at the start
-        #
-        # # Connect left and right edges
-        # for y in range(ny):
-        #     left_label, right_label = labels[y, 0], labels[y, -1]
-        #     if left_label != 0 and right_label != 0:
-        #         union(left_label, right_label)
-        #
-        # # Connect top and bottom edges
-        # for x in range(nx):
-        #     top_label, bottom_label = labels[0, x], labels[-1, x]
-        #     if top_label != 0 and bottom_label != 0:
-        #         union(top_label, bottom_label)
-        #
-        # # Apply the updated label mapping
-        # for y in range(ny):
-        #     for x in range(nx):
-        #         if labels[y, x] != 0:
-        #             new_labels[y, x] = find(labels[y, x])
-        #
-        # return new_labels
-        # =====================================================================
     except Exception:
         print(f"__merge_labels_periodic failed\n{traceback.format_exc()}")
         return
@@ -349,9 +446,11 @@ def keep_touching_labels(A: xr.DataArray, B: xr.DataArray):
     A_filtered : np.ndarray
         Labeled array containing only the labels from A that are touching labels from B.
     """
+    check_type(A, (xr.DataArray, np.ndarray), "A")
+    check_type(B, (xr.DataArray, np.ndarray), "B")
     # Checks A and B dims
     if A.shape != B.shape:
-        raise ValueError("A and B must have same dims.")
+        raise ValueError(f"Shape mismatch: 'A' has shape {A.shape} but 'B' has shape {B.shape}.")
 
     if isinstance(A, xr.DataArray):
         A_np = A.values
@@ -398,24 +497,29 @@ def keep_touching_labels(A: xr.DataArray, B: xr.DataArray):
 
 
 def create_discrete_colormap(cmap="coolwarm", num_colors=10):
-        """
-        Create a discrete colormap from a continuous colormap.
+    """
+    Create a discrete colormap from a continuous colormap.
 
-        Parameters
-        ----------
-        cmap : str, optional
-            The name of the continuous colormap to use. Default is "coolwarm".
-        num_colors : int, optional
-            The number of discrete colors to generate. Default is 10.
+    Parameters
+    ----------
+    cmap : str, optional
+        The name of the continuous colormap to use. Default is "coolwarm".
+    num_colors : int, optional
+        The number of discrete colors to generate. Default is 10.
 
-        Returns
-        -------
-        discrete_cmap : matplotlib.colors.ListedColormap
-            The discrete colormap created from the specified continuous colormap.
-        """
-        base = plt.colormaps[cmap]
-        colors = base(np.linspace(0, 1, num_colors))
-        return LinearSegmentedColormap.from_list(f"{cmap}_discrete", colors, N=num_colors)
+    Returns
+    -------
+    discrete_cmap : matplotlib.colors.ListedColormap
+        The discrete colormap created from the specified continuous colormap.
+    """
+    check_type(cmap, str, "cmap")
+    check_type(num_colors, (int, np.integer), "num_colors")
+    check_positive(num_colors, "num_colors")
+    if cmap not in plt.colormaps:
+        raise ValueError(f"Colormap '{cmap}' is not registered in matplotlib.colormaps.")
+    base = plt.colormaps[cmap]
+    colors = base(np.linspace(0, 1, num_colors))
+    return LinearSegmentedColormap.from_list(f"{cmap}_discrete", colors, N=num_colors)
 
 
 def dz(
@@ -448,6 +552,11 @@ def dz(
     dz : xr.DataArray or np.ndarray
         Layer thicknesses matching layer count.
     """
+    check_type(z, (xr.DataArray, np.ndarray, list, tuple), "z")
+    check_option(zgrid_position, ("midpoint", "edge"), "zgrid_position")
+    if z_bottom is not None:
+        check_type(z_bottom, (int, float, np.number), "z_bottom")
+
     is_xr = isinstance(z, xr.DataArray)
     z_vals = z.values if is_xr else np.asarray(z)
 
@@ -518,6 +627,11 @@ def compute_cell_area(
     cell_area : np.ndarray, shape (ny, nx)
         2D array of cell areas [m²].
     """
+    check_type(x, (xr.DataArray, np.ndarray, list, tuple), "x")
+    check_type(y, (xr.DataArray, np.ndarray, list, tuple), "y")
+    check_option(xgrid_position, ("edge", "midpoint"), "xgrid_position")
+    check_option(ygrid_position, ("edge", "midpoint"), "ygrid_position")
+
     x_vals = x.values if isinstance(x, xr.DataArray) else np.asarray(x)
     y_vals = y.values if isinstance(y, xr.DataArray) else np.asarray(y)
 
@@ -590,6 +704,11 @@ def find_nearest_index(
     idx : int
         Index of the closest value.
     """
+    check_type(coord, (xr.DataArray, np.ndarray, list, tuple), "coord")
+    check_type(target, (int, float, np.number), "target")
+    if dim is not None:
+        check_type(dim, str, "dim")
+
     if isinstance(coord, xr.DataArray) and dim is not None and dim in coord.dims:
         return int(np.abs(coord - target).argmin(dim=dim).item())
 

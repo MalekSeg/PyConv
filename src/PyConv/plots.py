@@ -13,6 +13,7 @@ import ipywidgets as widgets
 from IPython.display import display
 from pathlib import Path
 import traceback
+from PyConv import util
         
 #-----------------------------------------------------------------------------
 # Helper functions
@@ -34,6 +35,9 @@ def create_discrete_colormap(cmap: str = "RdBu_r", num_colors: int = 10):
     discrete_cmap : matplotlib.colors.ListedColormap
         The discrete colormap created from the specified continuous colormap.
     """
+    util.check_type(cmap, str, "cmap")
+    util.check_type(num_colors, (int, np.integer), "num_colors")
+    util.check_positive(num_colors, "num_colors")
     base = plt.colormaps[cmap]
     colors = base(np.linspace(0, 1, num_colors))
     return LinearSegmentedColormap.from_list(f"{cmap}_discrete", colors, N=num_colors)
@@ -58,6 +62,8 @@ def make_xarray_plottable(coords: list,
     
     Adapted from A. Hennequin
     """
+    util.check_type(coords, (list, tuple), "coords")
+    util.check_type(xarray, (xr.DataArray, xr.Dataset), "xarray")
     try:
         # Force xr.DataArray format
         if isinstance(xarray, xr.Dataset):
@@ -103,6 +109,8 @@ def check_filename(filepath: Path | str, extension: str) -> Path:
     corrected_filepath : Path
         The corrected filepath with the extension, ensuring it doesn't overwrite an existing file.
     """
+    util.check_type(filepath, (str, Path), "filepath")
+    util.check_type(extension, str, "extension")
     if isinstance(filepath, str):
         filepath = Path(filepath)
     
@@ -126,6 +134,10 @@ def build_title(
     """
     Build a multi-line title for a single (time, [z]) slice.
     """
+    util.check_dataarray(data, "data")
+    util.check_dim_names((dim_time, "dim_time"))
+    if dim_z is not None:
+        util.check_dim_names((dim_z, "dim_z"))
     contours = contours or []
     subtitles = subtitles or []
 
@@ -182,6 +194,13 @@ def safe_slice(
     """
     if arr is None:
         return None
+    util.check_dataarray(arr, "arr")
+    if it is not None:
+        util.check_type(it, (int, np.integer), "it")
+    if dim_time is not None:
+        util.check_dim_names((dim_time, "dim_time"))
+    if dim_z is not None:
+        util.check_dim_names((dim_z, "dim_z"))
     out = arr
     if dim_z is not None and dim_z in out.dims:
         out = out.isel({dim_z: iz})
@@ -217,6 +236,8 @@ def plot(
     # =========================
     #      kw HANDLING 
     # =========================
+    util.check_type(x, (np.ndarray, list, tuple, xr.DataArray), "x")
+    util.check_type(y, (np.ndarray, list, tuple, xr.DataArray), "y")
     plot_kw = {**(plot_kw or {})}
     title_kw = {"label": "", "fontsize": 30, **(title_kw or {})}
     xlabel_kw = {"xlabel": "", "fontsize": 20, **(xlabel_kw or {})}
@@ -304,6 +325,9 @@ def map(
     # =========================
     #      kw HANDLING 
     # =========================
+    util.check_type(x, (np.ndarray, list, tuple, xr.DataArray), "x")
+    util.check_type(y, (np.ndarray, list, tuple, xr.DataArray), "y")
+    util.check_type(data, (np.ndarray, xr.DataArray), "data")
     title_kw = {"label": "", "fontsize": 30, **(title_kw or {})}
     xlabel_kw = {"xlabel": "x", "fontsize": 20, **(xlabel_kw or {})}
     ylabel_kw = {"ylabel": "y", "fontsize": 20, **(ylabel_kw or {})}
@@ -423,6 +447,9 @@ def contour(
     # =========================
     #      kw HANDLING 
     # =========================
+    util.check_type(x, (np.ndarray, list, tuple, xr.DataArray), "x")
+    util.check_type(y, (np.ndarray, list, tuple, xr.DataArray), "y")
+    util.check_type(contour, (np.ndarray, xr.DataArray), "contour")
     title_kw = {"label": "", "fontsize": 30, **(title_kw or {})}
     xlabel_kw = {"xlabel": "x", "fontsize": 20, **(xlabel_kw or {})}
     ylabel_kw = {"ylabel": "y", "fontsize": 20, **(ylabel_kw or {})}
@@ -511,6 +538,9 @@ def contourf(
     # =========================
     #      kw HANDLING 
     # =========================
+    util.check_type(x, (np.ndarray, list, tuple, xr.DataArray), "x")
+    util.check_type(y, (np.ndarray, list, tuple, xr.DataArray), "y")
+    util.check_type(contourf, (np.ndarray, xr.DataArray), "contourf")
     contourf_kw = {
         # "levels": [0.5, 1.5], 
         # "colors": "blue", 
@@ -659,6 +689,7 @@ def pdf_cdf(
     fig, ax : tuple
         Matplotlib Figure and Axes.
     """
+    util.check_type(data, (xr.DataArray, np.ndarray, list, tuple), "data")
     try:
         # =========================
         #      kw HANDLING 
@@ -830,7 +861,16 @@ def map_transect(
             "ymin": 0, "ymax": -1,
             "zmin": 0, "zmax": -1
         }
-    
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"))
+    util.check_type(x, (xr.DataArray, np.ndarray), "x")
+    util.check_type(y, (xr.DataArray, np.ndarray), "y")
+    util.check_type(z, (xr.DataArray, np.ndarray), "z")
+    if map is not None:
+        util.check_dataarray(map, "map")
+    if contour is not None:
+        util.check_dataarray(contour, "contour")
+    if transect is not None:
+        util.check_type(transect, dict, "transect")
     try:
         # =========================
         #      kw HANDLING 
@@ -986,6 +1026,8 @@ def show_map(
         xdata: xr.DataArray,
         ydata: xr.DataArray,
         zdata: xr.DataArray | None = None,
+        xlabel: str | None = None,
+        ylabel: str | None = None,
         altitude_index: int = 0,
         time_index: int = 0,
         cmap: str = "coolwarm",
@@ -1051,6 +1093,12 @@ def show_map(
         yticks_transect_kw: dict | None = None,
         aspect_transect: str = "auto",
     ):
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataset(dataset, "dataset", required_vars=[variable])
+    util.check_dataarray(xdata, "xdata")
+    util.check_dataarray(ydata, "ydata")
+    if zdata is not None:
+        util.check_dataarray(zdata, "zdata")
     try:
         contour1_kw = {"colors": "blue", "linewidths": 2, **(contour1_kw or {})}
         contour2_kw = {"colors": "green", "linewidths": 2, **(contour2_kw or {})}
@@ -1058,6 +1106,10 @@ def show_map(
         title_kw = {**(title_kw or {})}
         xlabel_kw = {**(xlabel_kw or {})}
         ylabel_kw = {**(ylabel_kw or {})}
+        if xlabel is not None and "xlabel" not in xlabel_kw:
+            xlabel_kw["xlabel"] = xlabel
+        if ylabel is not None and "ylabel" not in ylabel_kw:
+            ylabel_kw["ylabel"] = ylabel
         data = dataset[variable]
 
         if zlim_transect is not None:
@@ -1521,6 +1573,8 @@ def show_map_save(
         xdata: xr.DataArray,
         ydata: xr.DataArray,
         zdata: xr.DataArray | None = None,
+        xlabel: str | None = None,
+        ylabel: str | None = None,
         altitude_index: int = 0,
         time_index: int = 0,
         cmap: str = "coolwarm",
@@ -1587,6 +1641,12 @@ def show_map_save(
         yticks_transect_kw: dict | None = None,
         aspect_transect: str = "auto",
     ) -> None:
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataset(dataset, "dataset", required_vars=[variable])
+    util.check_dataarray(xdata, "xdata")
+    util.check_dataarray(ydata, "ydata")
+    if zdata is not None:
+        util.check_dataarray(zdata, "zdata")
     try:
         filename = path + dataset[variable].name.strip()
         if contour1_show:
@@ -1634,6 +1694,8 @@ def show_map_save(
             cbarlabel_kw = cbarlabel_kw,
             cbarticks_kw = cbarticks_kw,
             title_kw = title_kw,
+            xlabel = xlabel,
+            ylabel = ylabel,
             xlabel_kw = xlabel_kw,
             ylabel_kw = ylabel_kw,
             xticks_kw = xticks_kw,
@@ -1698,6 +1760,8 @@ def show_map_interactive_Jupyter(
         xdata: xr.DataArray, 
         ydata: xr.DataArray,
         zdata: xr.DataArray | None = None,
+        xlabel: str | None = None,
+        ylabel: str | None = None,
         figsize: tuple = (20, 15),
         dpi: int = 100,
         aspect: str = "equal",
@@ -1745,7 +1809,20 @@ def show_map_interactive_Jupyter(
         yticks_transect_kw: dict | None = None,
         aspect_transect: str = "auto",
     ) -> None:
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataset(dataset, "dataset")
+    util.check_dataarray(xdata, "xdata")
+    util.check_dataarray(ydata, "ydata")
+    if zdata is not None:
+        util.check_dataarray(zdata, "zdata")
     try:
+        xlabel_kw = dict(xlabel_kw or {})
+        ylabel_kw = dict(ylabel_kw or {})
+        if xlabel is not None and "xlabel" not in xlabel_kw:
+            xlabel_kw["xlabel"] = xlabel
+        if ylabel is not None and "ylabel" not in ylabel_kw:
+            ylabel_kw["ylabel"] = ylabel
+
         if zdata is None:
             if dim_z in dataset.coords or dim_z in dataset.dims:
                 zdata = dataset[dim_z]
@@ -2220,6 +2297,8 @@ def show_map_interactive_Jupyter(
                 cbarlabel_kw = cbarlabel_kw,
                 cbarticks_kw = cbarticks_kw,
                 title_kw = title_kw,
+                xlabel = xlabel,
+                ylabel = ylabel,
                 xlabel_kw = xlabel_kw,
                 ylabel_kw = ylabel_kw,
                 xticks_kw = xticks_kw,
@@ -2297,6 +2376,8 @@ def show_map_interactive_Jupyter(
                 cbarlabel_kw    = cbarlabel_kw, 
                 cbarticks_kw    = cbarticks_kw,
                 title_kw        = title_kw,
+                xlabel          = xlabel,
+                ylabel          = ylabel,
                 xlabel_kw       = xlabel_kw, 
                 ylabel_kw       = ylabel_kw, 
                 xticks_kw       = xticks_kw, 
@@ -2669,6 +2750,8 @@ def frame(
     Note: All panels in a group must have compatible projections 
     (all None or same crs).
     """
+    util.check_type(it, (int, np.integer), "it")
+    util.check_type(panels, (list, tuple), "panels")
     try:
         fig_kw = fig_kw or {}
         gridspec_kw = fig_kw.pop("gridspec_kw", {})
@@ -2738,6 +2821,9 @@ def animate(
     filename: str = "",
     output_fmt: str = "mp4",
     ) -> None:
+    util.check_type(plot_fn_kw, dict, "plot_fn_kw")
+    util.check_type(times, (np.ndarray, list, tuple, xr.DataArray), "times")
+    util.check_positive(fps, "fps")
     try:
         # =========================
         #        FRAMES DIR

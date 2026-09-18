@@ -7,42 +7,7 @@ import time as timeit
 from PyConv import util
 
 
-def compute_cell_area(
-    x: xr.DataArray | np.ndarray,
-    y: xr.DataArray | np.ndarray,
-    xgrid_position: str = "edge",
-    ygrid_position: str = "edge"
-) -> np.ndarray:
-    """
-    Compute 2D cell area array for a uniform or non-uniform grid.
-    
-    Parameters
-    ----------
-    x : xr.DataArray or np.ndarray
-        1D coordinate array along x [m].
-    
-    y : xr.DataArray or np.ndarray
-        1D coordinate array along y [m].
-    
-    xgrid_position : str, default "edge"
-        "midpoint" if x represents cell centers (edges are reconstructed).
-        "edge" if x represents cell interfaces.
-    
-    ygrid_position : str, default "edge"
-        "midpoint" if y represents cell centers (edges are reconstructed).
-        "edge" if y represents cell interfaces.
-    
-    Returns
-    -------
-    cell_area : np.ndarray, shape (ny, nx)
-        2D array of cell areas [m²].
-    """
-    return util.compute_cell_area(
-        x=x,
-        y=y,
-        xgrid_position=xgrid_position,
-        ygrid_position=ygrid_position
-    )
+
 
 
 def updraft(
@@ -102,6 +67,15 @@ def updraft(
     sUPstd : float
         Std of area / updraft [m² or px]
     """
+    util.check_type(mask_updraft, (np.ndarray, xr.DataArray, list), "mask_updraft")
+    if x is not None:
+        util.check_type(x, (xr.DataArray, np.ndarray, list, tuple), "x")
+    if y is not None:
+        util.check_type(y, (xr.DataArray, np.ndarray, list, tuple), "y")
+    util.check_type(merge, bool, "merge")
+    util.check_type(periodic, bool, "periodic")
+    util.check_option(xgrid_position, ("edge", "midpoint"), "xgrid_position")
+    util.check_option(ygrid_position, ("edge", "midpoint"), "ygrid_position")
     try:
         # =========================
         #          Objects
@@ -131,7 +105,7 @@ def updraft(
             domain_area = float((dx * dy).item())
             
             dUP = nUP / domain_area
-            cell_area = compute_cell_area(x, y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
+            cell_area = util.compute_cell_area(x, y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
             sUP = np.array([cell_area[UP == lbl].sum() for lbl in labels])
         else:
             domain_area = float(mask_updraft.size)  # total pixels
@@ -249,6 +223,17 @@ def updraft_alltimes(
     sUPstd : xr.DataArray, shape (t)
         Std of area / updraft [m² or px]
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
+    util.check_dataarray(P, "P")
+    util.check_dataarray(W, "W", required_dims=[dim_x, dim_y, dim_z, dim_time])
+    util.check_option(method, ("Tompkins", "Becker", "W"), "method")
+    if method == "Becker":
+        util.check_dataarray(QC, "QC", required_dims=[dim_z])
+        util.check_dataarray(QI, "QI", required_dims=[dim_z])
+    util.check_type(periodic, bool, "periodic")
+    util.check_type(merge, bool, "merge")
+    util.check_option(xgrid_position, ("edge", "midpoint"), "xgrid_position")
+    util.check_option(ygrid_position, ("edge", "midpoint"), "ygrid_position")
     try:
         x = W[dim_x]
         y = W[dim_y]
@@ -401,6 +386,9 @@ def Mb(updraft: xr.DataArray, rho: xr.DataArray, W: xr.DataArray):
     Mb : xr.DataArray , shape (z, y, x)
         Vertically averaged convective mass flux in updrafts.
     """
+    util.check_dataarray(updraft, "updraft")
+    util.check_dataarray(rho, "rho")
+    util.check_dataarray(W, "W")
     try:
         Mb = xr.zeros_like(rho, dtype=np.float32)
         # Get object labels (exclude background = 0)
@@ -452,6 +440,13 @@ def Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.Data
     Mb : xr.DataArray , shape (time, z, y, x)
         Vertically averaged convective mass flux in updrafts.
     """
+    util.check_type(x, (xr.DataArray, np.ndarray, list, tuple), "x")
+    util.check_type(y, (xr.DataArray, np.ndarray, list, tuple), "y")
+    util.check_type(z, (xr.DataArray, np.ndarray, list, tuple), "z")
+    util.check_type(time, (xr.DataArray, np.ndarray, list, tuple), "time")
+    util.check_dataarray(W, "W")
+    util.check_dataarray(rho, "rho")
+    util.check_dataarray(updraft, "updraft")
     try:
         dim_time = time.dims[0] if hasattr(time, "dims") and time.dims else "time"
         dim_z = z.dims[0] if hasattr(z, "dims") and z.dims else "z"

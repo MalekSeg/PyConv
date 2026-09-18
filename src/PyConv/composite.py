@@ -983,6 +983,7 @@ def wlift(
         nx: int = 2,
         xgrid_position: str = "edge",
         zgrid_position: str = "midpoint",
+        grid_staggered: bool = True,
         verbose: bool = True,
         ):
     """
@@ -1034,6 +1035,10 @@ def wlift(
 
     zgrid_position : str, default: "midpoint"
         Coordinate position for z ("edge" or "midpoint").
+
+    grid_staggered : bool, default: True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+        If True, comp_w is projected from interfaces to cell midpoints along dim_z.
 
     verbose : bool, default: True
         Whether to print informational messages.
@@ -1087,6 +1092,11 @@ def wlift(
     dx = util.dz(x, zgrid_position=xgrid_position)[0]
     dz = util.dz(z, zgrid_position=zgrid_position)
     x_width = nx * dx
+
+    if grid_staggered:
+        # comp_w is on interface levels; project to midpoints so i_zwlift indexing matches z midpoints
+        w_next = comp_w.shift({dim_z: -1}).fillna(comp_w.isel({dim_z: -1}))
+        comp_w = 0.5 * (comp_w + w_next)
 
     if zwlift is None:
         if comp_hcp is not None and not bool(np.all(np.isnan(comp_hcp.values))):

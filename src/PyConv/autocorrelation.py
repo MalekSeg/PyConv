@@ -10,6 +10,7 @@ import traceback
 import xarray as xr
 from skimage import measure
 import matplotlib.pyplot as plt
+from PyConv import util
 
 # =============================================================================
 # High-Performance Convolution & Autocorrelation Engines (Numba & FFT)
@@ -23,30 +24,32 @@ def numba_multi_angle_conv_nb(autocorr_2d, gaussians_3d):
     """
     n_angles, ny, nx = gaussians_3d.shape
     n_pixels = float(ny * nx)
-    conv_values = np.empty(n_angles, dtype=np.float64)
+    conv_out = np.empty(n_angles, dtype=np.float64)
 
     for ia in range(n_angles):
         s = 0.0
         for y in range(ny):
             for x in range(nx):
                 s += autocorr_2d[y, x] * gaussians_3d[ia, y, x]
-        conv_values[ia] = s / n_pixels
+        conv_out[ia] = s / n_pixels
 
-    return conv_values
+    return conv_out
 
 
-@nb.njit
+@nb.njit(parallel=True)
 def numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
     """
-    Fast convolution of a 3D autocorrelation (nt, ny, nx) with a 3D stack of rotated Gaussians (n_angles, ny, nx).
-    Returns 2D array of shape (nt, n_angles).
+    Parallel batched convolution across all timesteps.
+    autocorr_3d: (nt, ny, nx)
+    gaussians_3d: (n_angles, ny, nx)
+    Returns: (nt, n_angles)
     """
     nt, ny, nx = autocorr_3d.shape
     n_angles = gaussians_3d.shape[0]
     n_pixels = float(ny * nx)
     conv_out = np.empty((nt, n_angles), dtype=np.float64)
 
-    for it in range(nt):
+    for it in nb.prange(nt):
         for ia in range(n_angles):
             s = 0.0
             for y in range(ny):
@@ -61,6 +64,7 @@ def compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
     """
     Computes 2D normalized autocorrelation via Fast Fourier Transform (Wiener-Khinchin theorem).
     """
+    util.check_ndarray(image, "image", min_ndim=2, max_ndim=2)
     ny, nx = image.shape
     pad_shape = (2 * ny - 1, 2 * nx - 1)
     mean_val = np.nanmean(image)
@@ -84,6 +88,7 @@ def compute_fast_autocorr_3d(image_3d: np.ndarray) -> np.ndarray:
     """
     Computes batched 3D normalized autocorrelation across all timesteps via vectorized FFT.
     """
+    util.check_ndarray(image_3d, "image_3d", min_ndim=3, max_ndim=3)
     nt, ny, nx = image_3d.shape
     pad_shape = (2 * ny - 1, 2 * nx - 1)
     means = np.nanmean(image_3d, axis=(-2, -1), keepdims=True)
@@ -131,45 +136,7 @@ def normalized_autocorrelation(
         
     Credits : A. Hennequin, S. Abramian
     """
-    # =========================================================================
-    # ANCIENT CODE (Kept for reference):
-    # =========================================================================
-    # try:
-    #     if verbose:
-    #         start_time = timeit.time()
-    #         print("Normalized autocorrelation...", end="\r")
-    #
-    #     if len(image.shape) != 2:
-    #         raise ValueError("image must be a 2D np.array")
-    #     
-    #     # Centralize image (NaN-safe mean)
-    #     mean_val = np.nanmean(image)
-    #     if np.isnan(mean_val):
-    #         raise ValueError("image is entirely NaN")
-    #     
-    #     # Replace any remaining NaN with 0 (neutral after centering)
-    #     if np.isnan(image).any():
-    #         image = np.nan_to_num(image, nan=0.0)
-    #
-    #     image = image - mean_val
-    #         
-    #     # Compute autocorrelation
-    #     autocorrelation = correlate2d(image, image, mode="same")
-    #     if np.max(autocorrelation) == 0:
-    #         raise ValueError("max value of autocorrelation is equal to 0")
-    #     autocorrelation = autocorrelation / np.max(autocorrelation)
-    #     
-    #     if verbose:
-    #         end_time = timeit.time()
-    #         print("Normalized autocorrelation... Done"+
-    #                 f"\t({end_time - start_time:.2f}s)")
-    #             
-    #     return autocorrelation
-    # except Exception:
-    #     print(f"normalized_autocorrelation failed\n{traceback.format_exc()}")
-    #     return
-    # =========================================================================
-
+    util.check_type(image, (xr.DataArray, np.ndarray), "image")
     try:
         if verbose:
             start_time = timeit.time()
@@ -230,6 +197,8 @@ def normalized_autocorrelation_alltimes(image: xr.DataArray,
     autocorrelation : xr.DataArray, shape(time, y, x)
         Autocorrelation image with same dims and coords as input.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
+    util.check_dataarray(image, "image", required_dims=[dim_x, dim_y, dim_time])
     # =========================================================================
     # ANCIENT CODE (Kept for reference):
     # =========================================================================
@@ -482,6 +451,8 @@ def eccentricity(
     image : np.ndarray
         Autocorrelation image.
     """
+    util.check_type(image, (xr.DataArray, np.ndarray), "image")
+    util.check_range(threshold, 0.0, 1.0, "threshold")
     try :
         if verbose:
             start_time = timeit.time()
@@ -489,8 +460,10 @@ def eccentricity(
 
         image = (image >= threshold)
         # image = (image >= np.percentile(image, percentile)
-        props = measure.regionprops(image.astype(int))[0]
-        eccentricity = props.eccentricity
+        props = measure.regionprops(image.astype(int))
+        if len(props) == 0:
+            return 0.0, image
+        eccentricity = props[0].eccentricity
         
         if verbose:
             end_time = timeit.time()
@@ -544,6 +517,9 @@ def eccentricity_alltimes(dim_x: str,
     eccentricity_contour : xr.DataArray (time,y,x)
         Mask contour on image image.
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
+    util.check_dataarray(image, "image", required_dims=[dim_x, dim_y, dim_time])
+    util.check_range(threshold, 0.0, 1.0, "threshold")
     try :
         x = image[dim_x]
         y = image[dim_y]
@@ -621,6 +597,9 @@ def multivariate_gaussian(pos: np.ndarray,
     
     Credits : S. Abramian, A. Hennequin
     """
+    util.check_type(pos, (np.ndarray, xr.DataArray), "pos")
+    util.check_type(mu, (np.ndarray, list, tuple), "mu")
+    util.check_type(sigma, (np.ndarray, list, tuple), "sigma")
     try:
         if len(pos.shape) != 3:
             raise ValueError("pos must be a 3D array")
@@ -680,6 +659,10 @@ def rotate_sigma(sigma: np.ndarray,
     rotated_sigma : np.array
         rotated covariance matrix at angle theta
     """
+    util.check_type(sigma, (np.ndarray, list, tuple), "sigma")
+    util.check_type(theta, (int, float, np.number), "theta")
+    util.check_option(direction, ("trigonometric", "clockwise"), "direction")
+    util.check_option(origin, ("lower", "upper"), "origin")
     try:
         def get_rotation_matrix(angle):
             return np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
@@ -872,6 +855,8 @@ def multi_angle_convolution(
 
     convolution values : np.ndarray, shape (len(theta_range_rad))
     """
+    util.check_type(autocorrelation, (xr.DataArray, np.ndarray), "autocorrelation")
+    util.check_type(theta_range_rad, (xr.DataArray, np.ndarray, list, tuple), "theta_range_rad")
     try:
         # Precompute the stack of rotated Gaussians
         length = autocorrelation.shape[1]
@@ -977,6 +962,9 @@ def multi_angle_convolution_alltimes(
 
     convolution values : xr.DataArray, shape(time, angle)
     """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
+    util.check_dataarray(autocorrelation, "autocorrelation", required_dims=[dim_time])
+    util.check_type(theta_range_rad, (xr.DataArray, np.ndarray, list, tuple), "theta_range_rad")
     try:
         x = autocorrelation[dim_x]
         y = autocorrelation[dim_y]
@@ -1768,6 +1756,10 @@ def anisotropy_alltimes(
     convomax_angle : xr.DataArray, shape (time)
         Angle of the maximum convolution value [deg].
     """
+    util.check_dim_names((dim_time, "dim_time"))
+    util.check_dataarray(multi_angle_convolution, "multi_angle_convolution", required_dims=[dim_time])
+    util.check_type(theta_range_rad, (xr.DataArray, np.ndarray, list, tuple), "theta_range_rad")
+    util.check_option(fit_function, ("gauss", "lorentz", "voigt"), "fit_function")
     try:
         time = multi_angle_convolution[dim_time]
         theta_range_degree = theta_range_rad * 180 / np.pi

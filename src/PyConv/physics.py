@@ -34,6 +34,9 @@ def density(T: xr.DataArray,
     rho : xr.DataArray
         Density [kg/m3]
     """
+    util.check_dataarray(T, "T")
+    util.check_dataarray(P, "P")
+    util.check_positive(Rd, "Rd")
     try:
         if verbose:
             start_time = time.time()
@@ -56,19 +59,20 @@ def density(T: xr.DataArray,
         return
         
 
-def precipitable_water(dim_z: str,
-                       QV: xr.DataArray,
-                       rho: xr.DataArray,
+def precipitable_water(dim_z: str | None = None,
+                       QV: xr.DataArray = None,
+                       rho: xr.DataArray = None,
                        zgrid_position: str = "midpoint",
-                       verbose = True):
+                       verbose = True,
+                       z: xr.DataArray | str | None = None):
     """
     Computes PW [kg/m2 or mm] at each location based on the variable "QV" [kg water/kg air]
     and air density [kg/m3] (Source : SAM).
     
     Parameters
     ----------
-    dim_z : str
-        Name of the z dimension.
+    dim_z : str, optional
+        Name of the z dimension. Can be inferred from z if z is provided.
     
     QV : xr.DataArray
         Water Vapor mixing ratio [kg/kg].
@@ -81,20 +85,41 @@ def precipitable_water(dim_z: str,
 
     verbose : bool, optional
         If True print details.
+
+    z : xr.DataArray or str, optional
+        Coordinate DataArray or dimension name for z.
     
     Returns
     -------
     PW : xr.DataArray
         Precipitable water.
     """
+    if dim_z is None:
+        if z is not None:
+            if isinstance(z, xr.DataArray):
+                dim_z = z.dims[0] if len(z.dims) > 0 else (z.name or "z")
+            else:
+                dim_z = str(z)
+        else:
+            dim_z = "z"
+
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(QV, "QV", required_dims=[dim_z])
+    util.check_dataarray(rho, "rho", required_dims=[dim_z])
+    util.check_option(zgrid_position, ("midpoint", "edge"), "zgrid_position")
     try:
         if verbose:
             start_time = time.time()
             print(f"Precipitable Water...", end="\r")
         
         # Get dz, rho & mixed ratio of interest
-        z = QV[dim_z]
-        dz = util.dz(z, zgrid_position=zgrid_position)
+        if isinstance(z, xr.DataArray):
+            z_coord = z
+        elif dim_z in QV.coords or dim_z in QV.dims:
+            z_coord = QV[dim_z]
+        else:
+            raise ValueError(f"Coordinate '{dim_z}' not found in QV coordinates.")
+        dz = util.dz(z_coord, zgrid_position=zgrid_position)
         # sum through colomn "z" = integral through "z"
         PW = (QV * rho * dz).sum(dim=dim_z)
         
@@ -118,6 +143,8 @@ def sigma_PW(PW: xr.DataArray,
               dim_x: str,
               dim_y: str,
               verbose = True):
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
+    util.check_dataarray(PW, "PW", required_dims=[dim_x, dim_y])
     try:
         if verbose:
             start_time = time.time()
@@ -172,6 +199,10 @@ def liquid_water_path(dim_z: str,
     LWP : xr.DataArray
         Liquid water path.
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(QC, "QC", required_dims=[dim_z])
+    util.check_dataarray(rho, "rho", required_dims=[dim_z])
+    util.check_option(zgrid_position, ("midpoint", "edge"), "zgrid_position")
     try:
         if verbose:
             start_time = time.time()
@@ -229,6 +260,10 @@ def ice_water_path(dim_z: str,
     IWP : xr.DataArray
         Ice water path.
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(QI, "QI", required_dims=[dim_z])
+    util.check_dataarray(rho, "rho", required_dims=[dim_z])
+    util.check_option(zgrid_position, ("midpoint", "edge"), "zgrid_position")
     try:
         if verbose:
             start_time = time.time()
@@ -257,8 +292,9 @@ def ice_water_path(dim_z: str,
 
         
 def precipitation(QR: xr.DataArray,
-                   rho: xr.DataArray,
-                   verbose=True):
+                  rho: xr.DataArray,
+                  verbose=True,
+                  z: xr.DataArray | None = None):
     """
     Returns an estimate of the precipitation [mm] at each location based
     on rain mass mixed ratio "QR" [kg water/kg air].
@@ -273,12 +309,16 @@ def precipitation(QR: xr.DataArray,
         Density [kg/m3].
     verbose : bool, optional
         If True print details.
+    z : xr.DataArray, optional
+        Vertical coordinate (optional, accepted for caller compatibility).
     
     Returns
     -------
     Precipitation : xr.DataArray
         Precipitation field [mm/h].
     """
+    util.check_dataarray(QR, "QR")
+    util.check_dataarray(rho, "rho")
     try:
         if verbose:
             start_time = time.time()
@@ -349,6 +389,11 @@ def condensation(dim_z: str,
     CR : xr.DataArray
         Condensation rate [kg/m2/s].
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(W, "W", required_dims=[dim_z])
+    util.check_dataarray(QV, "QV", required_dims=[dim_z])
+    util.check_dataarray(rho, "rho")
+    util.check_type(return_3D, bool, "return_3D")
     try:
         if verbose:
             start_time = time.time()
@@ -836,6 +881,10 @@ def parcel_profile(dim_z: str,
     Computes the temperature of an idealized parcel lifted from the surface.
     Returns the parcel temperature [K] for the entire 2D/3D/4D domain.
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(T, "T", required_dims=[dim_z])
+    util.check_dataarray(P, "P")
+    util.check_dataarray(Td, "Td")
     try:
         if verbose:
             start_time = time.time()
@@ -895,6 +944,8 @@ def dewpoint_temperature(P: xr.DataArray,
     Td : xr.DataArray
         Dewpoint Temperature [K].
     """
+    util.check_dataarray(P, "P")
+    util.check_dataarray(QV, "QV")
     try:
         if verbose:
             start_time = time.time()
@@ -958,6 +1009,12 @@ def lcl(P: xr.DataArray,
     T_LCL : xr.DataArray
     z_LCL : xr.DataArray
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(P, "P", required_dims=[dim_z])
+    util.check_dataarray(T, "T", required_dims=[dim_z])
+    util.check_dataarray(Td, "Td", required_dims=[dim_z])
+    util.check_type(z, (xr.DataArray, np.ndarray, list, tuple), "z")
+    util.check_type(interpolate, bool, "interpolate")
     try:
         if verbose:
             start_time = time.time()
@@ -976,26 +1033,18 @@ def lcl(P: xr.DataArray,
         T_lcl = xr.where(Td0 >= T0, T0, T_lcl)
         P_lcl = xr.where(Td0 >= T0, P0, P_lcl)
         
-        P_lcl.attrs = {"long_name": "Lifting Condensation Level Pressure", "units": "Pa"}
         T_lcl.attrs = {"long_name": "Lifting Condensation Level Temperature", "units": "K"}
-        
-        P_lcl = P_lcl.rename("P_LCL")
+        P_lcl.attrs = {"long_name": "Lifting Condensation Level Pressure", "units": "Pa"}
         T_lcl = T_lcl.rename("T_LCL")
+        P_lcl = P_lcl.rename("P_LCL")
         
-        # Mask (z,y,x): True where P <= P_lcl
-        mask = P <= P_lcl
-        
-        # Get the first index where condition is met
-        z_index = mask.argmax(dim=dim_z)
-        
-        # Ensure z_index is never 0 to avoid indexing errors
-        z_index = z_index.clip(min=1)
-        
-        # Extract z and P values at z_index and z_index-1
-        P_upper = P.isel({dim_z: z_index})
-        P_lower = P.isel({dim_z: z_index - 1})
-        z_upper = z.isel({dim_z: z_index})
-        z_lower = z.isel({dim_z: z_index - 1})
+        # Determine LCL Altitude
+        idx_above = (P <= P_lcl).argmax(dim=dim_z)
+        z_upper = z.isel({dim_z: idx_above})
+        idx_lower = (idx_above - 1).clip(min=0)
+        z_lower = z.isel({dim_z: idx_lower})
+        P_upper = P.isel({dim_z: idx_above})
+        P_lower = P.isel({dim_z: idx_lower})
         
         if interpolate:
             # Linear interpolation of altitude where P == P_lcl
@@ -1063,6 +1112,13 @@ def lfc(P: xr.DataArray,
     z_LFC : xr.DataArray
         Level of Free Convection Altitude [m].
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(P, "P")
+    util.check_dataarray(T, "T", required_dims=[dim_z])
+    util.check_dataarray(Td, "Td")
+    util.check_type(z, (xr.DataArray, np.ndarray, list, tuple), "z")
+    util.check_type(interpolate, bool, "interpolate")
+    util.check_dataarray(T_parcel, "T_parcel", allow_none=True)
     try:
         if verbose:
             start_time = time.time()
@@ -1169,6 +1225,10 @@ def cape_cin(dim_z: str,
     CIN : xr.DataArray
         Convective Inhibition [J/kg].
     """
+    util.check_dim_names((dim_z, "dim_z"))
+    util.check_dataarray(T, "T", required_dims=[dim_z])
+    util.check_dataarray(P, "P")
+    util.check_dataarray(Td, "Td")
     try:
         if verbose:
             start_time = time.time()
