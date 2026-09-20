@@ -102,13 +102,13 @@ def updraft(
         if x is not None and y is not None:
             dy = abs(y[-1] - y[0])
             dx = abs(x[-1] - x[0])
-            domain_area = float((dx * dy).item())
+            domain_area = max(float((dx * dy).item()), 1e-12)
             
             dUP = nUP / domain_area
             cell_area = util.compute_cell_area(x, y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
             sUP = np.array([cell_area[UP == lbl].sum() for lbl in labels])
         else:
-            domain_area = float(mask_updraft.size)  # total pixels
+            domain_area = max(float(mask_updraft.size), 1e-12)  # total pixels
             dUP = nUP / domain_area                 # [/px]
             
             sUP = np.array([np.sum(UP == lbl) for lbl in labels])
@@ -120,7 +120,8 @@ def updraft(
         return UP, nUP, dUP, sUPtot, sUPavg, sUPstd
     except Exception:
         print(f"updraft failed\n{traceback.format_exc()}")
-        return 0, 0, 0, 0, 0, 0
+        empty_mask = np.zeros_like(mask_updraft, dtype=int) if hasattr(mask_updraft, "shape") else 0
+        return empty_mask, 0, 0.0, 0.0, 0.0, 0.0
 
 
 def updraft_alltimes(
@@ -361,7 +362,7 @@ def updraft_alltimes(
         return UP, nUP, dUP, sUPtot, sUPavg, sUPstd
     except Exception:
         print(f"updraft_alltimes failed\n{traceback.format_exc()}")
-        return
+        return None, None, None, None, None, None
 
 
 def Mb(updraft: xr.DataArray, rho: xr.DataArray, W: xr.DataArray):

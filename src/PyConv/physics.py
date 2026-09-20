@@ -1065,7 +1065,7 @@ def lcl(P: xr.DataArray,
         return P_lcl.round(3), T_lcl.round(3), z_lcl.round(3)
     except Exception:
         print(f"lcl failed\n{traceback.format_exc()}")
-        return
+        return None, None, None
 
 
 def lfc(P: xr.DataArray,
@@ -1189,7 +1189,7 @@ def lfc(P: xr.DataArray,
         return P_LFC.round(3), T_LFC.round(3), z_LFC.round(3)
     except Exception:
         print(f"lfc failed\n{traceback.format_exc()}")
-        return
+        return None, None, None
 
 
 def cape_cin(dim_z: str,
@@ -1298,4 +1298,4 @@ def cape_cin(dim_z: str,
         return CAPE.round(3), CIN.round(3)
     except Exception:
         print(f"cape_cin failed\n{traceback.format_exc()}")
-        return
+        return None, None

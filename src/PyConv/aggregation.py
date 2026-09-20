@@ -411,7 +411,7 @@ def squallorg(
         return squallstate, squallorg
     except Exception:
         print(f"squallorg failed:\n{traceback.format_exc()}")
-        return
+        return None, None
     
 
 def squallorg_alltimes(

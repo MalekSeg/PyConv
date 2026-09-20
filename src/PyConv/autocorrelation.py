@@ -319,7 +319,7 @@ def OLD_aggregation(autocorrelation: xr.DataArray, threshold: float):
     
     except Exception:
         print(f"OLD_aggregation failed\n{traceback.format_exc()}")
-        return
+        return None, None
 
 
 def OLD_aggregation_alltimes(dim_x: str,
@@ -421,7 +421,7 @@ def OLD_aggregation_alltimes(dim_x: str,
         return aggreg, mask
     except Exception:
         print(f"OLD_aggregation_alltimes failed\n{traceback.format_exc()}")
-        return
+        return None, None
 
 
 def eccentricity(
@@ -473,7 +473,7 @@ def eccentricity(
         return np.round(eccentricity, 3), image
     except Exception:
         print(f"eccentricity failed\n{traceback.format_exc()}")
-        return
+        return None, None
 
 
 def eccentricity_alltimes(dim_x: str,
@@ -570,7 +570,7 @@ def eccentricity_alltimes(dim_x: str,
         return eccentricity_da, eccentricity_contour
     except Exception:
         print(f"eccentricity_alltimes failed\n{traceback.format_exc()}")
-        return
+        return None, None
     
 
 def multivariate_gaussian(pos: np.ndarray, 
@@ -812,7 +812,7 @@ def convolution_with_gaussian(
         return convolution_value, gaussian_filter
     except Exception:
         print(f"convolution_with_gaussian failed\n{traceback.format_exc()}")
-        return
+        return None, None
     
 
 def multi_angle_convolution(
@@ -898,7 +898,7 @@ def multi_angle_convolution(
     except Exception:
         print("multi_angle_convolution failed")
         traceback.print_exc()
-        return
+        return None, None
 
 
 def multi_angle_convolution_alltimes(
@@ -1058,7 +1058,7 @@ def multi_angle_convolution_alltimes(
     except Exception:
         print("multi_angle_convolution_alltimes failed")
         traceback.print_exc()
-        return
+        return None, None
 
 
 def gaussian_1d(x, amplitude, mean, std):
@@ -1885,7 +1885,7 @@ def anisotropy_alltimes(
     except Exception:
         print("anisotropy_alltimes failed")
         traceback.print_exc()
-        return
+        return None, None, None, None, None, None, None, None, None, None
     
 
 def OLD_autospeed(

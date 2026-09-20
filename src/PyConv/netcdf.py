@@ -134,7 +134,7 @@ def open(
                                     f"{len(list_of_filtered_files) - 1}) (-1 to cancel): "))
                     if file_index == -1:
                         print("Operation cancelled.")
-                        return
+                        return None, None
                     elif 0 <= file_index < len(list_of_filtered_files):
                         break
                     else:
@@ -157,7 +157,7 @@ def open(
     except Exception:
         print("open failed")
         traceback.print_exc()
-        return
+        return None, None
 
 
 def open_and_merge(
@@ -724,6 +724,19 @@ def interp_to_grid(
     projected : xr.DataArray
         DataArray with values interpolated to cell centers, with preserved
         attributes and name.
+
+    Notes
+    -----
+    .. warning::
+        2-point arithmetic midpoint averaging acts as a low-pass moving-average
+        filter that attenuates peak amplitudes and smooths sharp gradients
+        (e.g., gust front edges, convective shear layers).
+        Avoid interpolating staggered variables prior to computing spatial
+        derivatives when native staggered stencils are available, or prior
+        to plotting single variables where native staggered coordinates can
+        be passed directly to plotting functions. Use `interp_to_grid` primarily
+        when collocated vector operations (such as streamlines or vector
+        magnitudes) strictly require collocated components.
     """
     # =========================
     #      INPUT VALIDATION

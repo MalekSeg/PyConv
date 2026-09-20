@@ -809,7 +809,7 @@ def pdf_cdf(
         return fig, ax
     except Exception:
         print(f"pdf failed\n{traceback.format_exc()}")
-        return None
+        return None, None
 
 def map_transect(
         x: xr.DataArray,
@@ -1011,7 +1011,7 @@ def map_transect(
         return fig, (ax1, ax2), (sc1, sc2), (cbar1, cbar2)
     except Exception:
         print(f"map_transect failed\n{traceback.format_exc()}")
-        return None
+        return None, None, None, None
 
 #-----------------------------------------------------------------------------
 # Interactive complete plot functions (map + contour, optional)
@@ -1561,7 +1561,7 @@ def show_map(
                 return None
     except Exception:
         print(f"show_map failed\n{traceback.format_exc()}")
-        return None
+        return (None, None, None) if output else None
 
 def show_map_save(
         dim_x: str, 
@@ -1742,7 +1742,7 @@ def show_map_save(
             else:
                 filename = filename.with_suffix(".png")
                 
-            fig.savefig(filename, dpi=dpi, bbox_inches="tight")
+            fig.savefig(filename, dpi=dpi)
             plt.close(fig)
             print(f"Image saved as {filename}")
         
@@ -2846,7 +2846,7 @@ def animate(
 
             img_path = frames_dir / f"frame_{it:04d}.png"
 
-            fig.savefig(img_path, dpi=dpi) #, bbox_inches="tight")
+            fig.savefig(img_path, dpi=dpi)
 
             # Append plot but argb to rgb (width, height, 4 -> 3)
             frames.append(imageio.imread(img_path)[:,:,:3])
