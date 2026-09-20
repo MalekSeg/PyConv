@@ -1038,11 +1038,15 @@ def wlift(
 
     grid_staggered : bool, default: True
         Set to True if winds are staggered on cell interfaces (C-grid).
-        If True, comp_w is projected from interfaces to cell midpoints along dim_z.
+        If True, comp_w is evaluated at the interface closest to zwlift.
 
     verbose : bool, default: True
         Whether to print informational messages.
     """
+
+    util.check_option(xgrid_position, ("edge", "midpoint"), "xgrid_position")
+    util.check_option(zgrid_position, ("edge", "midpoint"), "zgrid_position")
+    util.check_type(grid_staggered, bool, "grid_staggered")
 
     # --- Parameter validation ---
     for da, da_name in [
@@ -1079,6 +1083,14 @@ def wlift(
     if not isinstance(shear_threshold, (int, float, np.floating, np.integer)) or shear_threshold < 0:
         raise ValueError(f"Parameter 'shear_threshold' must be >= 0, got {shear_threshold}")
 
+    # ----------------------------------------------------------------------------------
+    # Step 1: Low-level vertical wind shear calculation
+    # ----------------------------------------------------------------------------------
+    # Compute low-level vertical shear of the ambient horizontal wind up to zshear (m).
+    # This distinguishes between:
+    #   - Negative shear regime (shear <= -shear_threshold): lifting on upshear (left) front
+    #   - Positive shear regime (shear >= shear_threshold): lifting on downshear (right) front
+    #   - Weak shear regime (|shear| < shear_threshold): symmetric cold pool, evaluate both flanks
     if bool((z >= zshear).any()):
         izshear = max(1, int(np.argmax((z >= zshear).values)))
     else:
@@ -1087,116 +1099,143 @@ def wlift(
         izshear = len(z)
 
     profile = U_profile.isel({dim_z: slice(0, izshear)})
-    shear   = profile.differentiate(dim_z).mean() * 1e3
+    shear   = float(profile.differentiate(dim_z).mean().item() * 1e3)  # m/s per km
 
-    dx = util.dz(x, zgrid_position=xgrid_position)[0]
+    # ----------------------------------------------------------------------------------
+    # Step 2: Grid resolution and physical cell interface boundaries
+    # ----------------------------------------------------------------------------------
+    dx = float(util.dz(x, zgrid_position=xgrid_position)[0])
     dz = util.dz(z, zgrid_position=zgrid_position)
-    x_width = nx * dx
+    x_width = float(nx * dx)
 
-    if grid_staggered:
-        # comp_w is on interface levels; project to midpoints so i_zwlift indexing matches z midpoints
-        w_next = comp_w.shift({dim_z: -1}).fillna(comp_w.isel({dim_z: -1}))
-        comp_w = 0.5 * (comp_w + w_next)
+    # Reconstruct vertical cell interfaces (z_edges)
+    # - "edge": coordinate z already represents cell interfaces
+    # - "midpoint": reconstruct cell boundaries between midpoints (with surface boundary at 0)
+    z_vals = z.values if isinstance(z, xr.DataArray) else np.asarray(z)
+    if zgrid_position == "edge":
+        z_edges = z_vals
+    elif zgrid_position == "midpoint":
+        z_bot_surface = 0.0 if z_vals[0] >= 0.0 else z_vals[0] - (z_vals[1] - z_vals[0]) / 2.0
+        z_edges = np.concatenate([
+            [z_bot_surface],
+            (z_vals[1:] + z_vals[:-1]) / 2.0,
+            [z_vals[-1] + (z_vals[-1] - z_vals[-2]) / 2.0]
+        ])
 
+    # ----------------------------------------------------------------------------------
+    # Step 3: Determine lifting altitude and vertical levels (i_zwlift, i_w, zbot, z_height)
+    # ----------------------------------------------------------------------------------
+    # If zwlift is None, default to the maximum height of the cold pool (hcp)
     if zwlift is None:
         if comp_hcp is not None and not bool(np.all(np.isnan(comp_hcp.values))):
             zwlift = float(np.nanmax(comp_hcp.values))
-        else:
-            if verbose:
-                print("Warning (wlift): zwlift is None and comp_hcp is all NaN, cannot determine zwlift.")
-            zwlift = None
+        elif verbose:
+            print("Warning (wlift): zwlift is None and comp_hcp is all NaN, cannot determine zwlift.")
 
     if zwlift is not None and not np.isnan(zwlift):
+        # Index on midpoint grid for horizontal winds u and v
         raw_i_zwlift = int(util.find_nearest_index(z, zwlift, dim=dim_z))
-        if raw_i_zwlift >= len(dz):
-            if verbose:
-                print(f"Warning (wlift): i_zwlift ({raw_i_zwlift}) >= len(dz) ({len(dz)}), clamped to {len(dz) - 1}")
-            i_zwlift = len(dz) - 1
-        else:
-            i_zwlift = raw_i_zwlift
-        zbot = 0 if i_zwlift == 0 else z[i_zwlift - 1]
-        z_height = dz[i_zwlift]
-    else:
-        i_zwlift = None
-        zbot = None
-        z_height = None
+        i_zwlift = min(raw_i_zwlift, len(dz) - 1)
 
-    if comp_hcp is None:
-        ix = np.array([], dtype=int)
+        if grid_staggered:
+            # Vertical wind w is on the staggered interface grid (z_edges).
+            # Select the discrete interface level closest to zwlift without any interpolation:
+            # wlift is strictly a possible, native value of w on its staggered grid.
+            n_w = len(comp_w[dim_z])
+            i_w = int(np.argmin(np.abs(z_edges[:n_w] - zwlift)))
+            zw_taken = float(z_edges[i_w])
+
+            # The staggered control volume for interface i_w is bounded by the adjacent midpoints
+            if i_w == 0:
+                zbot = 0.0
+                z_height = float(z_vals[0])
+            elif i_w < len(z_vals):
+                zbot = float(z_vals[i_w - 1])
+                z_height = float(z_vals[i_w] - z_vals[i_w - 1])
+            else:
+                zbot = float(z_vals[-1])
+                z_height = float(dz[-1])
+        else:
+            # Vertical wind w is collocated with scalars on the midpoint grid
+            i_w = i_zwlift
+            zw_taken = float(z_vals[i_w])
+            zbot = float(z_edges[i_zwlift])
+            z_height = float(dz[i_zwlift])
     else:
-        ix = np.where(~np.isnan(comp_hcp.values))[0]
+        # Fallback if zwlift could not be determined
+        i_zwlift = 0
+        i_w = 0
+        zbot = 0.0
+        z_height = float(dz[0])
+        zw_taken = float(z_edges[0]) if grid_staggered else float(z_vals[0])
+
+    # ----------------------------------------------------------------------------------
+    # Step 4: Horizontal lifting positions along the cold pool front
+    # ----------------------------------------------------------------------------------
+    ix = np.where(~np.isnan(comp_hcp.values))[0] if comp_hcp is not None else np.array([], dtype=int)
 
     if len(ix) == 0:
         if verbose:
             print("Warning (wlift): comp_hcp has no valid values (all NaN), cannot determine lifting position; returning NaNs.")
-        return (dx, dz, None, None, i_zwlift,
+        return (
+            dx, dz, None, None, i_zwlift,
             None, None, x_width, zbot, z_height,
             np.nan, np.nan, np.nan, np.nan,
             None, None, None, None,
-            np.nan)
+            np.nan
+        )
 
-    ix_wlift2 = None
-    xleft2 = None
+    # Left flank (upshear front): 1 grid point ahead of the cold pool boundary
+    ix_left = max(0, ix[0] - 1)
+    # Right flank (downshear front): nx grid points at the trailing boundary
+    ix_right = ix[0] if len(ix) < nx else ix[-nx]
+
+    # Select lifting front(s) depending on the environmental shear regime
     if shear <= -shear_threshold:
-        if ix[0] - 1 < 0:
-            if verbose:
-                print(f"Warning (wlift): ix[0] - 1 = {ix[0] - 1} < 0 (cold pool at left boundary), clamped ix_wlift1 to 0")
-            ix_wlift1 = 0
-        else:
-            ix_wlift1 = ix[0] - 1
+        ix_wlift1 = ix_left
+        ix_wlift2 = None
     elif shear >= shear_threshold:
-        if len(ix) < nx:
-            if verbose:
-                print(f"Warning (wlift): len(ix)={len(ix)} < nx={nx}, clamped ix_wlift1 to ix[0]")
-            ix_wlift1 = ix[0]
-        else:
-            ix_wlift1 = ix[-nx]
+        ix_wlift1 = ix_right
+        ix_wlift2 = None
     else:
-        if ix[0] - 1 < 0:
-            if verbose:
-                print(f"Warning (wlift): ix[0] - 1 = {ix[0] - 1} < 0 (cold pool at left boundary), clamped ix_wlift1 to 0")
-            ix_wlift1 = 0
-        else:
-            ix_wlift1 = ix[0] - 1
+        ix_wlift1 = ix_left
+        ix_wlift2 = ix_right
 
-        if len(ix) < nx:
-            if verbose:
-                print(f"Warning (wlift): len(ix)={len(ix)} < nx={nx}, clamped ix_wlift2 to ix[0]")
-            ix_wlift2 = ix[0]
-        else:
-            ix_wlift2 = ix[-nx]
-        xleft2    = x[ix_wlift2]
-    xleft1 = x[ix_wlift1]
+    # Horizontal origin for the box:
+    # - If xgrid_position == "edge", x[ix] is already the cell's left boundary.
+    # - If xgrid_position == "midpoint", x[ix] is the cell center, so shift by -dx/2 to center the box.
+    x_shift = 0.0 if xgrid_position == "edge" else (float(dx) / 2.0)
+    xleft1 = float(x[ix_wlift1]) - x_shift
+    xleft2 = float(x[ix_wlift2]) - x_shift if ix_wlift2 is not None else None
 
-    if i_zwlift is None:
-        if verbose:
-            print("Warning (wlift): i_zwlift is None, falling back to index 0 for vertical level.")
-        i_zwlift = 0
-        zbot = 0
-        z_height = dz[0]
+    # ----------------------------------------------------------------------------------
+    # Step 5: Velocity extraction across nx grid points
+    # ----------------------------------------------------------------------------------
+    def _extract_velocity(ix_start):
+        """Extract spatial mean horizontal and vertical velocities over nx points."""
+        x_slice = slice(ix_start, ix_start + nx)
+        u_val = float(comp_u.isel({dim_z: i_zwlift, dim_x: x_slice}).mean().item())
+        v_val = float(comp_v.isel({dim_z: i_zwlift, dim_x: x_slice}).mean().item())
+        w_val = float(comp_w.isel({dim_z: i_w, dim_x: x_slice}).mean().item())
+        mag   = float(np.sqrt(u_val**2 + v_val**2 + w_val**2))
+        return u_val, v_val, w_val, mag
 
-    ulift1 = comp_u.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift1, ix_wlift1 + nx)}).mean().item()
-    vlift1 = comp_v.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift1, ix_wlift1 + nx)}).mean().item()
-    wlift1 = comp_w.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift1, ix_wlift1 + nx)}).mean().item()
-    Ulift1 = np.sqrt(ulift1**2 + vlift1**2 + wlift1**2)
-    if xleft2 is not None:
-        ulift2 = comp_u.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift2, ix_wlift2 + nx)}).mean().item()
-        vlift2 = comp_v.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift2, ix_wlift2 + nx)}).mean().item()
-        wlift2 = comp_w.isel({dim_z: i_zwlift, dim_x: slice(ix_wlift2, ix_wlift2 + nx)}).mean().item()
-        Ulift2 = np.sqrt(ulift2**2 + vlift2**2 + wlift2**2)
-        Ulift = (Ulift1 + Ulift2) / 2
+    ulift1, vlift1, wlift1, Ulift1 = _extract_velocity(ix_wlift1)
+
+    if ix_wlift2 is not None:
+        ulift2, vlift2, wlift2, Ulift2 = _extract_velocity(ix_wlift2)
+        Ulift = (Ulift1 + Ulift2) / 2.0
     else:
-        ulift2 = None
-        vlift2 = None
-        wlift2 = None
-        Ulift2 = None
+        ulift2, vlift2, wlift2, Ulift2 = None, None, None, None
         Ulift = Ulift1
 
-    return (dx, dz, ix_wlift1, ix_wlift2, i_zwlift,
+    return (
+        dx, dz, ix_wlift1, ix_wlift2, i_zwlift,
         xleft1, xleft2, x_width, zbot, z_height,
         ulift1, vlift1, wlift1, Ulift1,
         ulift2, vlift2, wlift2, Ulift2,
-        Ulift)
+        Ulift
+    )
 
 
 def hovmoller_composite(
