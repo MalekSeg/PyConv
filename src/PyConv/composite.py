@@ -1775,7 +1775,7 @@ def find_angle_by_ray_integration(
         ax_spec.legend(loc="upper right", fontsize=11, framealpha=0.9)
 
         # Panel 2: 2D Field with Overlaid Trajectory
-        sc = ax_map.pcolormesh(x_vals, y_vals, data_anomaly, cmap="RdBu_r", vmin=-vmax_val, vmax=vmax_val)
+        sc = ax_map.pcolormesh(x_vals, y_vals, interp_2d.values, cmap="RdBu_r", vmin=-vmax_val, vmax=vmax_val)
         if (y_core_mask > 0) and (x_core_mask > 0):
             core_box = patches.Rectangle(
                 (-x_core_mask, -y_core_mask), 2 * x_core_mask, 2 * y_core_mask,
