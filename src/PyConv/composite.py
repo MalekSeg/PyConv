@@ -1444,7 +1444,6 @@ def find_angle_by_ray_integration(
     x_core_mask: float = 0.0,
     snr_threshold: float = 2.5,
     cpr_threshold: float = 0.65,
-    bimodal_ratio_threshold: float = None,
     plot_kw: dict = None,
 ) -> tuple[float, float, bool, dict]:
     """
@@ -1486,8 +1485,6 @@ def find_angle_by_ray_integration(
         to consider the feature significant.
     cpr_threshold : float, default 0.65
         Maximum Competing Peak Ratio (A2 / A1) allowed before flagging as conflicting propagations.
-    bimodal_ratio_threshold : float, optional
-        Alias for cpr_threshold.
     plot_kw : dict, optional
         Dictionary of diagnostic plotting options:
         - "plot" : bool, default False
@@ -1554,9 +1551,6 @@ def find_angle_by_ray_integration(
     }
     if plot_kw is not None:
         plot_cfg.update(plot_kw)
-
-    if bimodal_ratio_threshold is not None:
-        cpr_threshold = bimodal_ratio_threshold
 
     # -------------------------------------------------------------------------
     # 1. Coordinate Validation & Anomaly Extraction
