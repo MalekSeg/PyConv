@@ -208,11 +208,11 @@ def plot_stat(
         Multiplicative scaling factor applied to y values.
     legend1_config : dict, optional
         Group configuration dictionary mapping key substrings to curve/marker styles:
-        {key_substring: {'label': str, 'val': float | int, 'linestyle': str, 'color': str}}
+        {key_substring: {'label': str, 'val': float | int, 'linestyle': str, 'color': str, 'markercolor': str}}
     legend1_kw : dict, optional
         Keyword arguments passed to ax.legend for legend1 (e.g. title, loc, fontsize).
     handles1_kw : dict, optional
-        Keyword arguments for legend1 Line2D handles (e.g. markersize, color).
+        Keyword arguments for legend1 Line2D handles (e.g. markersize, color, markercolor, markerfacecolor, markeredgecolor).
     legend2_config : dict, optional
         Color configuration dictionary mapping key substrings to colors/values:
         {key_substring: {'label': str, 'val': float}}
@@ -323,11 +323,8 @@ def plot_stat(
         "fontsize": 8, "xytext": (5, 5), "textcoords": "offset points",
         **(annotate_kw or {})
     }
-    handles1_kw = {
-        "color": "black", "marker": "o", 
-        "linestyle": '-' if curve else 'None', "markersize": 8,
-        **(handles1_kw or {})
-    }
+    user_handles1_kw = dict(handles1_kw) if handles1_kw is not None else {}
+    handles1_kw = dict(handles1_kw or {})
     curve_kw = {
         "linewidth": 2,
         "alpha": 0.8,
@@ -335,11 +332,7 @@ def plot_stat(
         **(curve_kw or {})
     }
     default_linestyles = ["-", "--", "-.", ":", (0, (3, 1, 1, 1)), (0, (5, 5))]
-    handles2_kw = {
-        "color": plot_kw.get("color", "r"), "marker": "s", 
-        "linestyle": 'None', "markersize": 8,
-        **(handles2_kw or {})
-    }
+    handles2_kw = dict(handles2_kw or {})
     title_kw = {"fontsize": 30, **(title_kw or {})}
     xlabel_kw = {"fontsize": 20, **(xlabel_kw or {})}
     ylabel_kw = {"fontsize": 20, **(ylabel_kw or {})}
@@ -466,15 +459,15 @@ def plot_stat(
         legend1_handles = {}
         legend2_handles = {}
         legend1_groups = {}
+        legend1_matched = {}
+        legend2_info = {}
         i = -1
         for key, dic in csvdata.items():
             i += 1
             plot_kw_sim = dict(plot_kw)
-            handles1_kw_sim = dict(handles1_kw)
-            handles2_kw_sim = dict(handles2_kw)
 
             # =========================
-            #      LEGEND1 (curve / marker)
+            #          LEGEND1
             # =========================
             legend1_print = ""
             legend1_label = None
@@ -483,40 +476,24 @@ def plot_stat(
                     if k1 in key:
                         legend1_label = v1.get("label")
                         if change_marker:
+                            marker = v1.get("marker", "o")
                             if mean:
-                                plot_kw_sim["fmt"] = v1.get("marker", "o")
+                                plot_kw_sim["fmt"] = marker
                             else:
-                                plot_kw_sim["marker"] = v1.get("marker", "o")
-                            handles1_kw_sim["marker"] = v1.get("marker", "o")
+                                plot_kw_sim["marker"] = marker
                         else:
-                            common_marker = plot_kw.get("marker", "o") if not mean else plot_kw.get("fmt", "o")
+                            common_marker = user_handles1_kw.get("marker") or plot_kw.get("fmt" if mean else "marker", "o")
                             if mean:
                                 plot_kw_sim["fmt"] = common_marker
                             else:
                                 plot_kw_sim["marker"] = common_marker
-                            handles1_kw_sim["marker"] = common_marker
 
-                        # Determine group curve linestyle
                         g_keys = list(legend1_config.keys())
                         g_idx = g_keys.index(k1) if k1 in g_keys else len(legend1_groups)
-                        g_ls = v1.get("linestyle", default_linestyles[g_idx % len(default_linestyles)])
-                        if "linestyle" in curve_kw:
-                            g_ls = curve_kw["linestyle"]
+                        g_ls = curve_kw.get("linestyle") or v1.get("linestyle", default_linestyles[g_idx % len(default_linestyles)])
 
-                        # Determine group curve color
-                        if "color" in curve_kw:
-                            g_color = curve_kw["color"]
-                        elif "color" in v1:
-                            g_color = v1["color"]
-                        elif handles1_kw.get("color") and handles1_kw.get("color") != "black":
-                            g_color = handles1_kw.get("color")
-                        else:
-                            g_color = handles1_kw.get("color", "black")
-
-                        if curve:
-                            handles1_kw_sim["linestyle"] = g_ls
-                            handles1_kw_sim["linewidth"] = curve_kw.get("linewidth", 2)
-                            handles1_kw_sim["color"] = g_color
+                        if legend1_label not in legend1_matched:
+                            legend1_matched[legend1_label] = (v1, g_ls)
 
                         legend1_print = f"\t{v1.get('val')}"
                         break
@@ -566,11 +543,14 @@ def plot_stat(
             elif legend2_val is not None:
                 sim_cval = legend2_val * cscale
 
+            sim_color = None
             if cmap_norm is not None and sim_cval is not None:
                 if mean or np.isscalar(sim_cval):
-                    color = cmap_obj(cmap_norm(sim_cval))
-                    plot_kw_sim["color"] = color
-                    handles2_kw_sim["color"] = color
+                    sim_color = cmap_obj(cmap_norm(sim_cval))
+                    plot_kw_sim["color"] = sim_color
+
+            if legend2_label is not None and legend2_label not in legend2_info:
+                legend2_info[legend2_label] = (v2, sim_color)
 
             # =========================
             #      DATA EXTRACTION     
@@ -772,22 +752,18 @@ def plot_stat(
                 else:
                     ax.scatter(x=X, y=Y, zorder=curve_kw.get("zorder", 1.5) + 1.5, **plot_kw_sim)
 
-            # =========================
-            #      HANDLES LEGEND
-            # =========================
-            if (legend1_config 
-                and (legend1_label is not None)
-                and (legend1_label not in legend1_handles)):
-                legend1_handles[legend1_label] = Line2D(
-                    [], [], label=f"{legend1_label}", **handles1_kw_sim
-                )
-            if (not use_colorbar
-                and legend2_config
-                and (legend2_label is not None) 
-                and (legend2_label not in legend2_handles)):
-                legend2_handles[legend2_label] = Line2D(
-                    [], [], label=f"{legend2_label}", **handles2_kw_sim
-                )
+        def _get_curve_color(v1_cfg=None, colors=None):
+            if "color" in curve_kw:
+                return curve_kw["color"]
+            if v1_cfg and "color" in v1_cfg:
+                return v1_cfg["color"]
+            if colors:
+                c_set = set(colors)
+                if len(c_set) == 1 and list(c_set)[0] is not None:
+                    return list(c_set)[0]
+            if user_handles1_kw.get("color") and user_handles1_kw.get("color") != "black":
+                return user_handles1_kw.get("color")
+            return "black"
 
         # =========================
         #        DRAW CURVES
@@ -805,19 +781,7 @@ def plot_stat(
 
                     v1 = grp_data["v1"]
                     g_ls = grp_data["linestyle"]
-
-                    # Determine curve color
-                    colors_set = set(grp_data["colors"])
-                    if "color" in curve_kw:
-                        line_c = curve_kw["color"]
-                    elif v1 and "color" in v1:
-                        line_c = v1["color"]
-                    elif len(colors_set) == 1 and list(colors_set)[0] is not None:
-                        line_c = list(colors_set)[0]
-                    elif handles1_kw.get("color") and handles1_kw.get("color") != "black":
-                        line_c = handles1_kw.get("color")
-                    else:
-                        line_c = handles1_kw.get("color", "black")
+                    line_c = _get_curve_color(v1, grp_data["colors"])
 
                     c_kw = {
                         "color": line_c,
@@ -895,6 +859,65 @@ def plot_stat(
                 if cscale != 1.0 and cbar_label is None:
                     lbl += f" × {1/cscale:.0e}"
                 cbar_obj.set_label(lbl, **cbarlabel_kw)
+
+        # =========================
+        #   BUILD LEGEND HANDLES
+        # =========================
+        if legend1_config and legend1_matched:
+            for label, (v1, g_ls) in legend1_matched.items():
+                h_kw = dict(handles1_kw)
+
+                # Determine marker
+                if change_marker:
+                    m = v1.get("marker", "o")
+                else:
+                    m = user_handles1_kw.get("marker") or plot_kw.get("fmt" if mean else "marker", "o")
+                h_kw["marker"] = m
+                h_kw.setdefault("markersize", 8)
+
+                if curve:
+                    colors_list = legend1_groups.get(label, {}).get("colors", [])
+                    line_color = _get_curve_color(v1, colors_list)
+                    h_kw.setdefault("linestyle", g_ls)
+                    h_kw.setdefault("linewidth", curve_kw.get("linewidth", 2))
+                    h_kw["color"] = line_color
+
+                    marker_c = (
+                        v1.get("markercolor")
+                        or v1.get("marker_color")
+                        or v1.get("markerfacecolor")
+                        or user_handles1_kw.get("markercolor")
+                        or user_handles1_kw.get("marker_color")
+                        or user_handles1_kw.get("markerfacecolor")
+                        or (user_handles1_kw.get("color") if ("color" in curve_kw or "color" in v1) else None)
+                    )
+                    if marker_c is not None:
+                        h_kw.setdefault("markerfacecolor", marker_c)
+                        h_kw.setdefault("markeredgecolor", v1.get("markeredgecolor") or user_handles1_kw.get("markeredgecolor") or marker_c)
+                    elif "markerfacecolor" in v1 or "markeredgecolor" in v1:
+                        if "markerfacecolor" in v1:
+                            h_kw["markerfacecolor"] = v1["markerfacecolor"]
+                        if "markeredgecolor" in v1:
+                            h_kw["markeredgecolor"] = v1["markeredgecolor"]
+                else:
+                    h_kw.setdefault("linestyle", "None")
+                    h_kw.setdefault("color", user_handles1_kw.get("color", "black"))
+
+                h_kw.pop("markercolor", None)
+                h_kw.pop("marker_color", None)
+                legend1_handles[label] = Line2D([], [], label=f"{label}", **h_kw)
+
+        if not use_colorbar and legend2_config and legend2_info:
+            for label, (v2, c) in legend2_info.items():
+                resolved_color = c or v2.get("color") or handles2_kw.get("color") or plot_kw.get("color", "r")
+                h2_kw = {
+                    "marker": "s",
+                    "linestyle": "None",
+                    "markersize": 8,
+                    **handles2_kw,
+                    "color": resolved_color,
+                }
+                legend2_handles[label] = Line2D([], [], label=f"{label}", **h2_kw)
 
         # =========================
         #         LEGEND kw
