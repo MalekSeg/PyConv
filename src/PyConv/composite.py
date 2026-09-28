@@ -1695,7 +1695,7 @@ def find_angle_by_ray_integration(
         amps_sorted = np.sort(peak_amps)[::-1]
         top1_amp = amps_sorted[0]
         top2_amp = amps_sorted[1]
-        if top1_amp > 1e-12:
+        if top1_amp > 1e-12 and top2_amp > 0:
             cpr = float(top2_amp / top1_amp)
             if cpr >= cpr_threshold:
                 is_conflicting = True
@@ -1823,4 +1823,325 @@ def find_angle_by_ray_integration(
     }
 
     return best_slope, slope_err, is_coherent, diagnostic
+
+
+def find_angle_by_convo_ray_integration(
+    hov: np.ndarray | xr.DataArray,
+    theta_range_rad: np.ndarray,
+    multi_conv: np.ndarray,
+    coord_y: np.ndarray = None,
+    coord_x: np.ndarray = None,
+    dim_y: str = None,
+    dim_x: str = None,
+    y_core_mask: float = 0.0,
+    x_core_mask: float = 0.0,
+    snr_threshold: float = 2.5,
+    cpr_threshold: float = 0.40,
+    plot_kw: dict = None,
+) -> tuple[float, float, float, float, bool, dict]:
+    """
+    Extracts the dominant orientation angle and propagation speed from a 2D Hovmöller field
+    using the multi-angle Gaussian convolution spectrum treated with Ray Integration signal processing.
+
+    Evaluates peak angle via sub-grid 3-point parabolic refinement, analytical angular uncertainty (sigma_theta),
+    Signal-to-Noise Ratio (SNR), Competing Peak Ratio (CPR), coherence classification,
+    propagation velocity v = Dx / (Dt * tan(theta*)), analytical velocity uncertainty (dv),
+    and trajectory persistence along x(t) = v * t outside the 2D central exclusion box.
+
+    Parameters
+    ----------
+    hov : np.ndarray or xr.DataArray, shape (Ny, Nx)
+        2D Hovmöller field (time along y, space along x).
+    theta_range_rad : np.ndarray
+        1D array of angles in radians over [0, pi].
+    multi_conv : np.ndarray
+        1D multi-angle convolution signal matching theta_range_rad.
+    coord_y : np.ndarray, optional
+        1D coordinate array along vertical/time axis y (length Ny).
+        Required if hov is a NumPy array.
+    coord_x : np.ndarray, optional
+        1D coordinate array along horizontal/space axis x (length Nx).
+        Required if hov is a NumPy array.
+    dim_y : str, optional
+        Name of y dimension if hov is an xr.DataArray.
+    dim_x : str, optional
+        Name of x dimension if hov is an xr.DataArray.
+    y_core_mask : float, default 0.0
+        Half-height around y=0 of the 2D central exclusion box.
+    x_core_mask : float, default 0.0
+        Half-width around x=0 of the 2D central exclusion box.
+    snr_threshold : float, default 2.5
+        Minimum peak Signal-to-Noise Ratio (peak above baseline / std)
+        to consider the feature significant.
+    cpr_threshold : float, default 0.40
+        Maximum Competing Peak Ratio (A2 / A1) allowed before flagging conflicting propagations.
+    plot_kw : dict, optional
+        Dictionary of diagnostic plotting options:
+        - "plot" : bool, default False
+        - "xlabel" : str, default "x"
+        - "ylabel" : str, default "y"
+        - "unit" : str, default ""
+
+    Returns
+    -------
+    best_angle : float
+        Optimal continuous angle in degrees [0, 180).
+    angle_err : float
+        1-sigma analytical measurement uncertainty on the angle in degrees.
+    best_speed : float
+        Propagation speed v = Dx / (Dt * tan(theta*)).
+    speed_err : float
+        1-sigma uncertainty on the propagation speed.
+    is_coherent : bool
+        True if the field contains a coherent unidirectional propagation (SNR >= snr_threshold and not is_conflicting).
+    diagnostic : dict
+        Auxiliary physical & spectral metrics:
+        - "signal_to_noise_ratio" : float, Signal-to-Noise Ratio (SNR).
+        - "cpr" : float, Competing Peak Ratio (CPR = A2 / A1).
+        - "full_width_half_max" : float, Full Width at Half Maximum (FWHM) of peak in degrees.
+        - "persistence" : float, Ray anomaly persistence outside core mask (0 to 1).
+        - "is_conflicting" : bool, True if CPR >= cpr_threshold.
+        - "theta_range_degree" : np.ndarray, Array of evaluated angles in degrees.
+        - "convolution_spectrum" : np.ndarray, 1D convolution signal.
+        - "background_noise" : float, Baseline background noise level.
+        - "peak_amplitude" : float, Discrete maximum convolution amplitude.
+        - "sigma_peak" : float, Peak width uncertainty component in degrees.
+        - "sigma_sampling" : float, Discrete angular sampling uncertainty component in degrees.
+    """
+    if not isinstance(hov, (xr.DataArray, np.ndarray)):
+        raise TypeError(f"Parameter 'hov' must be an xr.DataArray or np.ndarray, got {type(hov).__name__}")
+    if hov.ndim != 2:
+        raise ValueError(f"Parameter 'hov' must be 2-dimensional, got {hov.ndim}D shape {hov.shape}")
+
+    util.check_type(theta_range_rad, (np.ndarray, list, tuple, xr.DataArray), "theta_range_rad")
+    util.check_type(multi_conv, (np.ndarray, list, tuple, xr.DataArray), "multi_conv")
+
+    if not isinstance(snr_threshold, (int, float, np.floating, np.integer)) or snr_threshold <= 0:
+        raise ValueError(f"Parameter 'snr_threshold' must be a positive number, got {snr_threshold}")
+    if not isinstance(cpr_threshold, (int, float, np.floating, np.integer)) or not (0 < cpr_threshold <= 1.0):
+        raise ValueError(f"Parameter 'cpr_threshold' must be in (0, 1], got {cpr_threshold}")
+
+    plot_cfg = {
+        "plot": False,
+        "xlabel": "x",
+        "ylabel": "y",
+        "unit": "",
+    }
+    if plot_kw is not None:
+        plot_cfg.update(plot_kw)
+
+    # 1. Coordinate Extraction & Zero-Mean Anomaly
+    if isinstance(hov, xr.DataArray):
+        if dim_y is None or dim_x is None:
+            raise ValueError(
+                "dim_y and dim_x must be explicitly provided when "
+                "hov is an xarray DataArray. "
+                f"Available dimensions: {list(hov.dims)}"
+            )
+        if dim_y not in hov.dims:
+            raise KeyError(f"dim_y='{dim_y}' not found in DataArray dimensions: {list(hov.dims)}")
+        if dim_x not in hov.dims:
+            raise KeyError(f"dim_x='{dim_x}' not found in DataArray dimensions: {list(hov.dims)}")
+        hov_transposed = hov.transpose(dim_y, dim_x)
+        y_vals = hov_transposed[dim_y].values.astype(float)
+        x_vals = hov_transposed[dim_x].values.astype(float)
+        data_anomaly = hov_transposed.values.astype(float) - float(np.nanmean(hov_transposed.values))
+    else:
+        if coord_y is None or coord_x is None:
+            raise ValueError("coord_y and coord_x must be provided when hov is a NumPy array.")
+        if len(coord_y) != hov.shape[0] or len(coord_x) != hov.shape[1]:
+            raise ValueError(
+                f"Shape mismatch: hov shape is {hov.shape}, "
+                f"but len(coord_y)={len(coord_y)} and len(coord_x)={len(coord_x)}"
+            )
+        y_vals = np.asarray(coord_y, dtype=float)
+        x_vals = np.asarray(coord_x, dtype=float)
+        data_anomaly = np.asarray(hov, dtype=float) - float(np.nanmean(hov))
+
+    # 2. Angle Grids
+    conv_vals = np.asarray(multi_conv, dtype=float)
+    theta_rad = np.asarray(theta_range_rad, dtype=float)
+    if len(conv_vals) != len(theta_rad):
+        raise ValueError(
+            f"Length mismatch: len(multi_conv)={len(conv_vals)} != len(theta_range_rad)={len(theta_rad)}"
+        )
+    theta_range_degree = theta_rad * 180.0 / np.pi
+    n_angles = len(theta_range_degree)
+    dtheta_deg = float(theta_range_degree[1] - theta_range_degree[0])
+
+    # 3. Peak Detection & Signal-to-Noise Ratio (SNR)
+    conv_clean = conv_vals - np.nanmin(conv_vals)
+    peaks_idx, _ = find_peaks(conv_clean, prominence=0.10 * np.nanmax(conv_clean))
+    best_idx = int(np.argmax(conv_vals))
+    peak_val = float(np.max(conv_vals))
+    bg_val = float(np.nanmedian(conv_vals))
+    snr = float((peak_val - bg_val) / (np.nanstd(conv_vals) + 1e-12))
+
+    # 4. Sub-Grid Quadratic Peak Refinement (Parabolic Interpolation with Periodic Wrap)
+    if 0 < best_idx < n_angles - 1:
+        y_m1 = conv_vals[best_idx - 1]
+        y_0  = conv_vals[best_idx]
+        y_p1 = conv_vals[best_idx + 1]
+        denom = y_m1 - 2.0 * y_0 + y_p1
+        if abs(denom) > 1e-12:
+            delta_theta = 0.5 * dtheta_deg * (y_m1 - y_p1) / denom
+            best_angle = float(theta_range_degree[best_idx] + np.clip(delta_theta, -dtheta_deg, dtheta_deg))
+        else:
+            best_angle = float(theta_range_degree[best_idx])
+    elif best_idx == 0:
+        y_m1 = conv_vals[-1]
+        y_0  = conv_vals[0]
+        y_p1 = conv_vals[1]
+        denom = y_m1 - 2.0 * y_0 + y_p1
+        if abs(denom) > 1e-12:
+            delta_theta = 0.5 * dtheta_deg * (y_m1 - y_p1) / denom
+            best_angle = float((theta_range_degree[0] + np.clip(delta_theta, -dtheta_deg, dtheta_deg)) % 180.0)
+        else:
+            best_angle = float(theta_range_degree[0])
+    elif best_idx == n_angles - 1:
+        y_m1 = conv_vals[-2]
+        y_0  = conv_vals[-1]
+        y_p1 = conv_vals[0]
+        denom = y_m1 - 2.0 * y_0 + y_p1
+        if abs(denom) > 1e-12:
+            delta_theta = 0.5 * dtheta_deg * (y_m1 - y_p1) / denom
+            best_angle = float((theta_range_degree[-1] + np.clip(delta_theta, -dtheta_deg, dtheta_deg)) % 180.0)
+        else:
+            best_angle = float(theta_range_degree[-1])
+    else:
+        best_angle = float(theta_range_degree[best_idx])
+
+    # 5. Angular Uncertainty Estimation (sigma_theta)
+    try:
+        widths_res = peak_widths(conv_clean, [best_idx], rel_height=0.5)
+        fwhm_deg = float(widths_res[0][0] * dtheta_deg)
+    except Exception:
+        fwhm_deg = 2.0 * dtheta_deg
+    sigma_peak = fwhm_deg / (2.355 * max(snr, 1.0))
+    sigma_sampling = dtheta_deg / (2.0 * max(snr, 1.0))
+    angle_err = float(np.sqrt(sigma_peak**2 + sigma_sampling**2))
+
+    # 6. Competing Peak Ratio (CPR) Check
+    is_conflicting = False
+    cpr = 0.0
+    if len(peaks_idx) >= 2:
+        peak_amps = conv_vals[peaks_idx] - bg_val
+        amps_sorted = np.sort(peak_amps)[::-1]
+        top1_amp = amps_sorted[0]
+        top2_amp = amps_sorted[1]
+        if top1_amp > 1e-12 and top2_amp > 0:
+            cpr = float(top2_amp / top1_amp)
+            if cpr >= cpr_threshold:
+                is_conflicting = True
+
+    # 7. Classification Decision
+    is_coherent = (snr >= snr_threshold) and (not is_conflicting)
+
+    # 8. Velocity & Analytical Uncertainty Propagation
+    angle_rad  = np.radians(best_angle)
+    dangle_rad = np.radians(angle_err)
+    dx_val     = float(np.abs(x_vals[1] - x_vals[0]))
+    Dx_val     = float(np.abs(x_vals[-1] - x_vals[0]))
+    dt_val     = float(np.abs(y_vals[1] - y_vals[0]))
+    Dt_val     = float(np.abs(y_vals[-1] - y_vals[0]))
+    tan_a      = np.tan(angle_rad)
+    sin_a      = np.sin(angle_rad)
+    if abs(tan_a) > 1e-6 and abs(sin_a) > 1e-6 and Dt_val > 0:
+        best_speed = Dx_val / (Dt_val * tan_a)
+        speed_err  = (Dx_val / Dt_val) * np.sqrt(
+            (dangle_rad / (sin_a**2))**2 + (dx_val / (Dx_val * tan_a))**2 + (dt_val / (Dt_val * tan_a))**2
+        )
+    else:
+        best_speed = np.nan
+        speed_err  = np.nan
+
+    # 9. Spatial / Temporal Persistence along Candidate Ray outside Central Core Mask
+    interp_2d = RegularGridInterpolator((y_vals, x_vals), data_anomaly, bounds_error=False, fill_value=0.0)
+    if not np.isnan(best_speed):
+        best_x_ray = best_speed * y_vals
+        is_outside_core = ~((np.abs(y_vals) <= y_core_mask) & (np.abs(best_x_ray) <= x_core_mask))
+        y_active = y_vals[is_outside_core]
+        x_active = best_x_ray[is_outside_core]
+        if len(y_active) > 0:
+            samples = interp_2d(np.column_stack([y_active, x_active]))
+            persistence = float(np.sum(samples > 0) / len(y_active))
+        else:
+            persistence = 0.0
+    else:
+        persistence = 0.0
+
+    # 10. Diagnostic Testing Plot
+    if plot_cfg["plot"]:
+        unit_str = plot_cfg["unit"]
+        u_str = f" {unit_str}".rstrip() if unit_str else ""
+        print("=== CONVOLUTION RAY INTEGRATION PROPAGATION EXTRACTION ===")
+        print(f"Optimal Angle theta*  : {best_angle:.2f}° ± {angle_err:.2f}°")
+        print(f"Derived Speed v*      : {best_speed:+.2f} ± {speed_err:.2f}{u_str}")
+        print(f"Peak SNR              : {snr:.2f} (Threshold: {snr_threshold})")
+        print(f"Spectral FWHM         : {fwhm_deg:.2f}°")
+        print(f"Competing Peak Ratio  : {cpr:.2f} (Threshold: {cpr_threshold:.2f}, Conflicting: {is_conflicting})")
+        print(f"Classification        : {'COHERENT PROPAGATION' if is_coherent else 'CONFLICTING / ISOTROPIC (is_coherent=False)'}")
+
+        fig, (ax_spec, ax_map) = plt.subplots(1, 2, figsize=(14, 7), layout="compressed")
+        vmax_val = np.nanpercentile(np.abs(data_anomaly), 98)
+
+        # Panel 1: 1D Convolution Spectrum C(theta)
+        ax_spec.plot(theta_range_degree, conv_vals, "b-", lw=2, label="Convolution")
+        ax_spec.axvline(best_angle, color="r", ls=":", lw=2, label=f"Peak: {best_angle:.1f}°")
+        ax_spec.axvspan(best_angle - angle_err, best_angle + angle_err, color="r", alpha=0.2, label=f"±σ ({angle_err:.1f}°)")
+        ax_spec.set_xlabel("Angle [deg]", fontsize=14)
+        ax_spec.set_ylabel("Convolution product", fontsize=14)
+        ax_spec.set_title(f"Convolution Spectrum (SNR: {snr:.2f}, CPR: {cpr:.2f})", fontsize=16)
+        ax_spec.grid(True, alpha=0.3)
+        ax_spec.legend(fontsize=12)
+
+        # Panel 2: Hovmoller Trajectory Overlay
+        ax_map.pcolormesh(x_vals, y_vals, data_anomaly, cmap="RdBu_r", vmin=-vmax_val, vmax=vmax_val, shading="auto")
+        if (y_core_mask > 0) and (x_core_mask > 0):
+            core_box = patches.Rectangle(
+                (-x_core_mask, -y_core_mask), 2 * x_core_mask, 2 * y_core_mask,
+                edgecolor="black", facecolor="none", hatch="/", linewidth=2, zorder=4,
+                label=f"Masked out (±{x_core_mask:.1f}, ±{y_core_mask:.1f})",
+            )
+            ax_map.add_patch(core_box)
+
+        if not np.isnan(best_speed):
+            if is_coherent:
+                ax_map.plot(best_speed * y_vals, y_vals, "g-", lw=3, zorder=5, label=f"Trajectory: {best_speed:+.2f} ± {speed_err:.2f}{u_str}")
+            else:
+                ax_map.plot(best_speed * y_vals, y_vals, "g--", lw=2, zorder=5, label=f"Candidate: {best_speed:+.2f} ± {speed_err:.2f}{u_str}")
+                fail_reasons = []
+                if snr < snr_threshold:
+                    fail_reasons.append(f"SNR : {snr:.2f} < {snr_threshold:.1f}")
+                if is_conflicting:
+                    fail_reasons.append(f"CPR : {cpr:.2f} \u2265 {cpr_threshold:.2f}")
+                reason_str = " & ".join(fail_reasons) if fail_reasons else "Weak feature"
+                ax_map.text(0.5, 0.1, f"ISOTROPIC / CONFLICTING\n({reason_str})", transform=ax_map.transAxes,
+                            ha="center", va="center", fontsize=15, color="black", zorder=6,
+                            bbox=dict(boxstyle="round,pad=0.5", facecolor="yellow", alpha=0.85))
+
+        ax_map.axvline(0, c="k", ls="--", alpha=0.4)
+        ax_map.axhline(0, c="k", ls="--", alpha=0.4)
+        ax_map.set_xlim(x_vals.min(), x_vals.max())
+        ax_map.set_ylim(y_vals.min(), y_vals.max())
+        ax_map.set_xlabel(plot_cfg["xlabel"], fontsize=14)
+        ax_map.set_ylabel(plot_cfg["ylabel"], fontsize=14)
+        ax_map.set_title(f"Detected Trajectory (Speed = {best_speed:+.2f} ± {speed_err:.2f}{u_str})", fontsize=16)
+        ax_map.legend(fontsize=12, loc="upper right")
+
+    diagnostic = {
+        "signal_to_noise_ratio": snr,
+        "cpr": cpr,
+        "full_width_half_max": fwhm_deg,
+        "persistence": persistence,
+        "is_conflicting": is_conflicting,
+        "theta_range_degree": theta_range_degree,
+        "convolution_spectrum": conv_vals,
+        "background_noise": bg_val,
+        "peak_amplitude": peak_val,
+        "sigma_peak": sigma_peak,
+        "sigma_sampling": sigma_sampling,
+    }
+
+    return best_angle, angle_err, best_speed, speed_err, is_coherent, diagnostic
 
