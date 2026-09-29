@@ -1745,10 +1745,10 @@ def find_angle_by_ray_integration(
         vmax_val = np.nanpercentile(np.abs(data_anomaly), 98)
 
         # Panel 1: 1D Spectrum S(s)
-        ax_spec.plot(s_sweep, ray_spectrum, "b-", lw=2, label=f"$S({plot_cfg['slopelabel']})$")
-        ax_spec.axvline(0, color="k", ls="--", alpha=0.5)
+        ax_spec.plot(s_sweep, ray_spectrum, color="blue", linestyle="-", linewidth=2, label=f"$S({plot_cfg['slopelabel']})$")
+        ax_spec.axvline(0, color="black", linestyle="--", alpha=0.5)
         ax_spec.axvline(
-            best_slope, color="red", ls=":", lw=2, 
+            best_slope, color="red", linestyle=":", linewidth=2, 
             label=f"Max: {best_slope:+.2f}{u_str}"
         )
         if slope_err > 0:
@@ -1779,9 +1779,9 @@ def find_angle_by_ray_integration(
             ax_map.add_patch(core_box)
 
         if is_coherent:
-            ax_map.plot(best_slope * y_vals, y_vals, "g-", lw=3, zorder=5, label=f"Trajectory: {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
+            ax_map.plot(best_slope * y_vals, y_vals, color="green", linestyle="-", linewidth=3, zorder=5, label=f"Trajectory: {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
         else:
-            ax_map.plot(best_slope * y_vals, y_vals, "g--", lw=2, zorder=5, label=f"Candidate: {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
+            ax_map.plot(best_slope * y_vals, y_vals, color="green", linestyle="--", linewidth=2, zorder=5, label=f"Candidate: {best_slope:+.2f} ± {slope_err:.2f}{u_str}")
             fail_reasons = []
             if snr < snr_threshold:
                 fail_reasons.append(f"SNR : {snr:.2f} < {snr_threshold:.1f}")
@@ -1789,10 +1789,11 @@ def find_angle_by_ray_integration(
                 fail_reasons.append(f"CPR : {cpr:.2f} \u2265 {cpr_threshold:.2f}")
             reason_str = " & ".join(fail_reasons) if fail_reasons else "Weak feature"
             ax_map.text(0.5, 0.1, f"ISOTROPIC / CONFLICTING\n({reason_str})", transform=ax_map.transAxes,
-                        ha="center", va="center", fontsize=15, color="black", zorder=6,
+                        horizontalalignment="center", verticalalignment="center", fontsize=15, color="black", zorder=6,
                         bbox=dict(boxstyle="round,pad=0.5", facecolor="yellow", alpha=0.85))
 
-        ax_map.axvline(0, c="k", ls="--", alpha=0.4); ax_map.axhline(0, c="k", ls="--", alpha=0.4)
+        ax_map.axvline(0, color="black", linestyle="--", alpha=0.4)
+        ax_map.axhline(0, color="black", linestyle="--", alpha=0.4)
         ax_map.set_xlim(x_vals.min(), x_vals.max())
         ax_map.set_ylim(y_vals.min(), y_vals.max())
         ax_map.set_xlabel(plot_cfg["xlabel"], fontsize=14)
@@ -2086,9 +2087,9 @@ def find_angle_by_convo_ray_integration(
         vmax_val = np.nanpercentile(np.abs(data_anomaly), 98)
 
         # Panel 1: 1D Convolution Spectrum C(theta)
-        ax_spec.plot(theta_range_degree, conv_vals, "b-", lw=2, label="Convolution")
-        ax_spec.axvline(best_angle, color="r", ls=":", lw=2, label=f"Peak: {best_angle:.1f}°")
-        ax_spec.axvspan(best_angle - angle_err, best_angle + angle_err, color="r", alpha=0.2, label=f"±σ ({angle_err:.1f}°)")
+        ax_spec.plot(theta_range_degree, conv_vals, color="blue", linestyle="-", linewidth=2, label="Convolution")
+        ax_spec.axvline(best_angle, color="red", linestyle=":", linewidth=2, label=f"Peak: {best_angle:.1f}°")
+        ax_spec.axvspan(best_angle - angle_err, best_angle + angle_err, color="red", alpha=0.2, label=f"±σ ({angle_err:.1f}°)")
         ax_spec.set_xlabel("Angle [deg]", fontsize=14)
         ax_spec.set_ylabel("Convolution product", fontsize=14)
         ax_spec.set_title(f"Convolution Spectrum (SNR: {snr:.2f}, CPR: {cpr:.2f})", fontsize=16)
@@ -2107,9 +2108,9 @@ def find_angle_by_convo_ray_integration(
 
         if not np.isnan(best_speed):
             if is_coherent:
-                ax_map.plot(best_speed * y_vals, y_vals, "g-", lw=3, zorder=5, label=f"Trajectory: {best_speed:+.2f} ± {speed_err:.2f}{u_str}")
+                ax_map.plot(best_speed * y_vals, y_vals, color="green", linestyle="-", linewidth=3, zorder=5, label=f"Trajectory: {best_speed:+.2f} ± {speed_err:.2f}{u_str}")
             else:
-                ax_map.plot(best_speed * y_vals, y_vals, "g--", lw=2, zorder=5, label=f"Candidate: {best_speed:+.2f} ± {speed_err:.2f}{u_str}")
+                ax_map.plot(best_speed * y_vals, y_vals, color="green", linestyle="--", linewidth=2, zorder=5, label=f"Candidate: {best_speed:+.2f} ± {speed_err:.2f}{u_str}")
                 fail_reasons = []
                 if snr < snr_threshold:
                     fail_reasons.append(f"SNR : {snr:.2f} < {snr_threshold:.1f}")
@@ -2117,11 +2118,11 @@ def find_angle_by_convo_ray_integration(
                     fail_reasons.append(f"CPR : {cpr:.2f} \u2265 {cpr_threshold:.2f}")
                 reason_str = " & ".join(fail_reasons) if fail_reasons else "Weak feature"
                 ax_map.text(0.5, 0.1, f"ISOTROPIC / CONFLICTING\n({reason_str})", transform=ax_map.transAxes,
-                            ha="center", va="center", fontsize=15, color="black", zorder=6,
+                            horizontalalignment="center", verticalalignment="center", fontsize=15, color="black", zorder=6,
                             bbox=dict(boxstyle="round,pad=0.5", facecolor="yellow", alpha=0.85))
 
-        ax_map.axvline(0, c="k", ls="--", alpha=0.4)
-        ax_map.axhline(0, c="k", ls="--", alpha=0.4)
+        ax_map.axvline(0, color="black", linestyle="--", alpha=0.4)
+        ax_map.axhline(0, color="black", linestyle="--", alpha=0.4)
         ax_map.set_xlim(x_vals.min(), x_vals.max())
         ax_map.set_ylim(y_vals.min(), y_vals.max())
         ax_map.set_xlabel(plot_cfg["xlabel"], fontsize=14)
