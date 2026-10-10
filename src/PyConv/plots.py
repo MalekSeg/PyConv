@@ -2857,29 +2857,13 @@ def animate(
             print("No frames were produced, aborting save.")
             return None
 
-        # Ensure frame dimensions are even (required by H.264/yuv420p codecs)
-        H, W = frames[0].shape[:2]
-        H_even = H - (H % 2)
-        W_even = W - (W % 2)
-        if H != H_even or W != W_even:
-            frames = [f[:H_even, :W_even] for f in frames]
-
         # =========================
         #           SAVE
         # =========================
         def save_output(ext, **kw):
             file = check_filename(filepath=frames_dir/filename, extension=ext)
-            try:
-                imageio.imwrite(file, frames, fps=fps, **kw)
-                print(f"Saved: {file}")
-                return file
-            except Exception:
-                if file.exists():
-                    try:
-                        file.unlink()
-                    except Exception:
-                        pass
-                raise
+            imageio.imwrite(file, frames, fps=fps, **kw)
+            print(f"Saved: {file}")
 
         def save_mp4():
             for codec in ["libx264", "libopenh264", "h264", "mpeg4"]:
