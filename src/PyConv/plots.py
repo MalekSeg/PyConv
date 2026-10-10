@@ -2866,12 +2866,6 @@ def animate(
             print(f"Saved: {file}")
 
         def save_mp4():
-            for codec in ["libx264", "libopenh264", "h264", "mpeg4"]:
-                try:
-                    save_output(".mp4", plugin="pyav", codec=codec)
-                    return
-                except Exception:
-                    continue
             save_output(".mp4")
 
         if output_fmt == "gif":
