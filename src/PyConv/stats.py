@@ -145,6 +145,8 @@ def plot_stat(
     handles2_kw: dict | None = None,
     curve: bool = True,
     curve_kw: dict | None = None,
+    curve_sort: bool | str | None = True,
+    sort_curve: bool | str | None = None,
     smooth: bool = False,
     change_marker: bool = False,
     xlim: float | None = None,
@@ -224,6 +226,15 @@ def plot_stat(
         If True, links markers belonging to each legend1_config group with a curve/line.
     curve_kw : dict, optional
         Keyword arguments passed to ax.plot for the curves (e.g. linewidth, alpha, color, zorder).
+    curve_sort : bool | str | callable, optional, default True
+        Controls the ordering of points along each curve:
+        - True or 'x' (default): sorts points by ascending x coordinate.
+        - False, 'order', or 'none': links points in the order they appear in csvdata (e.g. sim 1 -> 2 -> 3).
+        - 'y': sorts points by ascending y coordinate.
+        - str (variable name): sorts points by that variable in csvdata.
+        - callable: custom sort key function applied to simulation names.
+    sort_curve : bool | str | callable, optional
+        Alias for curve_sort.
     smooth : bool, optional, default False
         If True, uses monotonic cubic spline interpolation (PchipInterpolator) to draw smooth curves.
     change_marker : bool, optional, default False
@@ -331,6 +342,10 @@ def plot_stat(
         "zorder": 1.5,
         **(curve_kw or {})
     }
+    if sort_curve is not None:
+        curve_sort = sort_curve
+    if "sort" in curve_kw:
+        curve_sort = curve_kw.get("sort")
     default_linestyles = ["-", "--", "-.", ":", (0, (3, 1, 1, 1)), (0, (5, 5))]
     handles2_kw = dict(handles2_kw or {})
     title_kw = {"fontsize": 30, **(title_kw or {})}
@@ -733,12 +748,20 @@ def plot_stat(
                             "x": [],
                             "y": [],
                             "colors": [],
+                            "keys": [],
+                            "sort_vals": [],
                             "linestyle": g_ls,
                             "v1": v1,
                         }
                     legend1_groups[legend1_label]["x"].append(float(X))
                     legend1_groups[legend1_label]["y"].append(float(Y))
                     legend1_groups[legend1_label]["colors"].append(plot_kw_sim.get("color"))
+                    legend1_groups[legend1_label]["keys"].append(key)
+                    if isinstance(curve_sort, str) and curve_sort in dic:
+                        val = dic[curve_sort]
+                        legend1_groups[legend1_label]["sort_vals"].append(
+                            float(np.mean(val)) if hasattr(val, "__len__") else float(val)
+                        )
             else:
                 X = xscale*x
                 Y = yscale*y
@@ -775,9 +798,25 @@ def plot_stat(
                 valid_m = np.isfinite(xs) & np.isfinite(ys)
                 xs, ys = xs[valid_m], ys[valid_m]
                 if len(xs) >= 2:
-                    sort_idx = np.argsort(xs)
-                    xs_s = xs[sort_idx]
-                    ys_s = ys[sort_idx]
+                    # Determine point order along curve
+                    if curve_sort is True or curve_sort == "x":
+                        sort_idx = np.argsort(xs)
+                        xs_s, ys_s = xs[sort_idx], ys[sort_idx]
+                    elif curve_sort == "y":
+                        sort_idx = np.argsort(ys)
+                        xs_s, ys_s = xs[sort_idx], ys[sort_idx]
+                    elif (isinstance(curve_sort, str)
+                          and len(grp_data.get("sort_vals", [])) == len(grp_data["x"])):
+                        sort_vals = np.array(grp_data["sort_vals"], dtype=float)[valid_m]
+                        sort_idx = np.argsort(sort_vals)
+                        xs_s, ys_s = xs[sort_idx], ys[sort_idx]
+                    elif callable(curve_sort):
+                        keys = np.array(grp_data["keys"])[valid_m]
+                        sort_idx = np.argsort([curve_sort(k) for k in keys])
+                        xs_s, ys_s = xs[sort_idx], ys[sort_idx]
+                    else:
+                        # Keep insertion/simulation order (e.g. 1 -> 2 -> 3)
+                        xs_s, ys_s = xs, ys
 
                     v1 = grp_data["v1"]
                     g_ls = grp_data["linestyle"]
@@ -789,21 +828,38 @@ def plot_stat(
                         "linewidth": curve_kw.get("linewidth", 2),
                         "alpha": curve_kw.get("alpha", 0.8),
                         "zorder": curve_kw.get("zorder", 1.5),
-                        **{k: v for k, v in curve_kw.items() if k not in ("color", "linewidth", "alpha", "zorder", "linestyle")}
+                        **{k: v for k, v in curve_kw.items() if k not in ("color", "linewidth", "alpha", "zorder", "linestyle", "sort")}
                     }
 
                     if smooth:
                         try:
-                            from scipy.interpolate import PchipInterpolator
-                            unique_x, inv_idx = np.unique(xs_s, return_inverse=True)
-                            if len(unique_x) >= 3:
-                                avg_y = np.array([ys_s[inv_idx == u].mean() for u in range(len(unique_x))])
-                                interp = PchipInterpolator(unique_x, avg_y)
-                                x_dense = np.linspace(unique_x.min(), unique_x.max(), 200)
-                                y_dense = interp(x_dense)
-                                ax.plot(x_dense, y_dense, **c_kw)
+                            if curve_sort is True or curve_sort == "x":
+                                from scipy.interpolate import PchipInterpolator
+                                unique_x, inv_idx = np.unique(xs_s, return_inverse=True)
+                                if len(unique_x) >= 3:
+                                    avg_y = np.array([ys_s[inv_idx == u].mean() for u in range(len(unique_x))])
+                                    interp = PchipInterpolator(unique_x, avg_y)
+                                    x_dense = np.linspace(unique_x.min(), unique_x.max(), 200)
+                                    y_dense = interp(x_dense)
+                                    ax.plot(x_dense, y_dense, **c_kw)
+                                else:
+                                    ax.plot(xs_s, ys_s, **c_kw)
                             else:
-                                ax.plot(xs_s, ys_s, **c_kw)
+                                from scipy.interpolate import splprep, splev
+                                coords = np.column_stack((xs_s, ys_s))
+                                diffs = np.diff(coords, axis=0)
+                                non_zero = np.any(diffs != 0, axis=1)
+                                keep_idx = np.concatenate(([True], non_zero))
+                                xs_clean = xs_s[keep_idx]
+                                ys_clean = ys_s[keep_idx]
+                                if len(xs_clean) >= 3:
+                                    k = min(3, len(xs_clean) - 1)
+                                    tck, u = splprep([xs_clean, ys_clean], s=0, k=k)
+                                    u_dense = np.linspace(0, 1, 200)
+                                    x_dense, y_dense = splev(u_dense, tck)
+                                    ax.plot(x_dense, y_dense, **c_kw)
+                                else:
+                                    ax.plot(xs_s, ys_s, **c_kw)
                         except Exception:
                             ax.plot(xs_s, ys_s, **c_kw)
                     else:
