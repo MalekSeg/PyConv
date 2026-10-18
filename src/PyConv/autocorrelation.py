@@ -286,144 +286,6 @@ def normalized_autocorrelation_alltimes(image: xr.DataArray,
         return
 
 
-def OLD_aggregation(autocorrelation: xr.DataArray, threshold: float):
-    """
-    Compute an index of aggregation from an autocorrelation image 
-    computed by 'Autocorrelation' class based on a 'variable' map.
-    The index consists of how much of the Autocorrelation image is above a certain
-    threshold, it is included between 0 (no org) and 1 (max org).
-    
-    Parameters
-    ----------
-    autocorrelation : xr.DataArray, shape (y,x)
-        Autocorrelation array (2D)
-        
-    threshold : float
-        Mask threshold on autocorrelation image
-    
-    Returns
-    -------
-    aggreg : float
-        Image % above autocorrelation threshold
-
-    mask : xr.DataArray
-        Autocorrelation mask.
-    """
-    try :
-        # Step 1 : Boolean mask where condition is met
-        mask = autocorrelation >= threshold
-        # Step 2: Compute the proportion (%) of the image above the threshold
-        aggreg = mask.sum().item() / autocorrelation.size * 100
-        
-        return aggreg, mask
-    
-    except Exception:
-        print(f"OLD_aggregation failed\n{traceback.format_exc()}")
-        return None, None
-
-
-def OLD_aggregation_alltimes(dim_x: str,
-                         dim_y: str,
-                         dim_time: str,
-                         autocorrelation: xr.DataArray,
-                         threshold = 0.3,
-                         verbose = True,
-                         progress_bar = True):
-    """
-    Compute an index of aggregation from an autocorrelation image 
-    computed by 'Autocorrelation' class based on a 'variable' map for each timestep.
-    
-    The indice consists of how much of the Autocorrelation image is above a certain
-    threshold, it is included between 0 (no surface) and 1 (full surface).
-    
-    Parameters
-    ----------
-    dim_x : str
-        Name of the x dimension.    
-    
-    dim_y : str
-        Name of the y dimension.
-
-    dim_time : str
-        Name of the time dimension.
-
-    autocorrelation : xr.DataArray
-        Autocorrelation 3D array. Must have (x,y,time) dimensions.
-    
-    threshold : float
-        Mask threshold on autocorrelation image
-    
-    verbose : bool, default True
-        If True print details.
-    
-    progress_bar : bool, default True
-        If True and verbose True print progress_bar. 
-    
-    Returns
-    -------
-    aggreg : xr.DataArray (time)
-        Aggregation index based on autocorrelation
-    
-    
-    aggreg_contour : xr.DataArray (time,y,x)
-        Aggregation contour on autocorrelation image
-    """
-    
-    try :
-        x = autocorrelation[dim_x]
-        y = autocorrelation[dim_y]
-        time = autocorrelation[dim_time]
-
-        if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(time), position=0, leave=True, desc=f"Aggregation")
-            else:
-                start_time = timeit.time()
-                print("Aggregation...", end="\r")
-        
-        def wrapper(autocorr_2d):
-            return OLD_aggregation(autocorr_2d, threshold)
-
-        mask = xr.DataArray(
-            data = np.zeros((len(time), len(y), len(x)), dtype=float),
-            dims = (dim_time, dim_y, dim_x),
-            coords = {dim_time: time, dim_y: y, dim_x: x},
-            name = "aggreg_contour",
-            attrs = {"long_name": f"contour of {autocorrelation.name} image above threshold = {threshold}", 
-                     "units":""}
-            )
-        aggreg = xr.DataArray(
-            data = np.zeros((len(time)), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "aggregation_index",
-            attrs = {"long_name": f"% of {autocorrelation.name} image above threshold = {threshold}", 
-                     "units":""}
-            )
-        
-        for t in range(len(time)):
-            (mask[{dim_time: t}],
-             aggreg[{dim_time: t}])= OLD_aggregation(
-                 autocorrelation=autocorrelation.isel({dim_time: t}),
-                 threshold=threshold
-                 )
-            if verbose and progress_bar:
-                    pbar.update(1)
-
-        if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print("Aggregation... Done "+
-                    f"\t({end_time - start_time:.2f}s)")
-                
-        return aggreg, mask
-    except Exception:
-        print(f"OLD_aggregation_alltimes failed\n{traceback.format_exc()}")
-        return None, None
-
-
 def eccentricity(
         image: np.ndarray,
         # percentile: float,
@@ -1083,413 +945,17 @@ _FIT_FUNCS = {
     "voigt": (voigt_1d, 4),         # (amp, mean, std, gamma)
 }
 
-
-def OLD_count_significant_peaks(multi_angle_convolution, prominence_frac=0.15):
-    """
-    Detect distinct peaks in the periodic (0-180°) angular convolution.
-
-    prominence_frac : minimum peak prominence as a fraction of convomax,
-        to filter out noise-level bumps. Tune this: lower catches weaker
-        secondary lobes, higher only flags strong rivals.
-    """
-    convomax = multi_angle_convolution.max()
-    if convomax <= 0:
-        return np.array([], dtype=int), np.array([])
-
-    n = len(multi_angle_convolution)
-    # theta_range_rad is periodic (0° and 180° represent the same line
-    # orientation) -> wrap the signal so a peak straddling the boundary
-    # isn't missed or double-counted
-    wrapped = np.concatenate([multi_angle_convolution, multi_angle_convolution])
-    peak_idx, props = find_peaks(wrapped, prominence=prominence_frac * convomax)
-
-    # keep only peaks whose center falls in the first period
-    keep = peak_idx < n
-    peak_idx = peak_idx[keep]
-    prominences = props["prominences"][keep]
-
-    # sort by prominence, descending, so peak_idx[0] is always the dominant one
-    order = np.argsort(prominences)[::-1]
-    return peak_idx[order], prominences[order]
-
-
-def OLD_concentration_score(multi_angle_convolution, prominences, k=2):
-    """
-    Fraction of total signal 'energy' explained by the top-k peaks.
-    High k=1 concentration -> single dominant direction.
-    Low k=1 but high k=2 -> bimodal (e.g. sheared/split squall line).
-    Low at both -> disaggregated / popcorn (no coherent direction).
-    """
-    baseline = multi_angle_convolution.min()
-    total_energy = np.sum(multi_angle_convolution - baseline)
-    if total_energy <= 0 or len(prominences) == 0:
-        return 0.0
-    top_k = np.sort(prominences)[::-1][:k]
-    return float(np.clip(np.sum(top_k) / total_energy, 0.0, 1.0))
-
-
-def OLD_make_double_fit(func, n_params):
-    """Wrap a single-peak fit function into a sum-of-two-peaks function."""
-    def double_func(x, *params):
-        p1 = params[:n_params]
-        p2 = params[n_params:]
-        return func(x, *p1) + func(x, *p2)
-    return double_func
-
-
-def OLD_anisotropy(
-        multi_angle_convolution: np.ndarray,
-        theta_range_rad: np.ndarray,
-        fit_function: str = "gauss",
-        max_amplitude: float = 0.02,
-        prominence_frac: float = 0.15,
-        verbose: bool = True,
-        plot: bool = False,
-    ):
-    """
-    Computes the alignment in image of regions based on convolutions
-    between a 2D autocorrelated image and a gaussian through
-    multiple lines defined by multiple angles.
-
-    Adaptive to the number of dominant orientations detected:
-    - 0 peaks  -> isotropic / "popcorn" convection, no coherent direction.
-    - 1 peak   -> single-direction squall line, fit with one unimodal function.
-    - 2 peaks  -> split/sheared squall line, fit with a sum of two functions.
-    - 3+ peaks -> disaggregated convection, no dominant orientation(s).
-
-    Handles the periodic 0°/180° boundary: since a line orientation at 0°
-    is identical to one at 180°, a peak (in either the single- or double-peak
-    case) may straddle that wraparound. Before fitting, the data is rolled
-    so the relevant peak(s) sit away from the array edges, then all fitted
-    positions are rolled back (mod n) into the original angle indexing.
-
-    Parameters
-    ----------
-    multi_angle_convolution : np.ndarray, shape (len(theta_range_rad),)
-        Convolutions between a 2D autocorrelated image and a gaussian
-        through multiple lines defined by multiple angles.
-
-    theta_range_rad : np.ndarray (1D)
-        Angles in radians, between 0 and pi.
-
-    fit_function : str, default "gauss"
-        Which function to fit: "gauss", "lorentz", or "voigt".
-
-    max_amplitude : float, default 0.02
-        Reference amplitude to normalize fitted amplitude against.
-        Should reflect the typical/maximum convolution scale in your
-        dataset (units depend on your normalization upstream).
-
-    prominence_frac : float, default 0.15
-        Minimum peak prominence (as a fraction of convomax) to be
-        considered a real, distinct orientation rather than noise.
-
-    verbose : bool, default True
-        If True prints details.
-
-    plot : bool, default False
-        If True shows fitting plot.
-
-    Returns
-    -------
-    alignment_score : float
-        Combined alignment metric (0-1) for the dominant peak.
-        0 = isotropic, 1 = sharp anisotropic peak.
-
-    R : float
-        R-squared value (0-1) of the fit actually used (single or double).
-
-    alignment_sharpness : float
-        Sharpness metric (0-1) of the dominant peak.
-        1 = sharp peak, 0 = broad distribution.
-
-    amplitude_norm : float
-        Dominant peak's fitted amplitude / max_amplitude, clipped to [0, 1].
-
-    fit : np.ndarray, shape = shape(theta_range_rad)
-        Fitted function values (single or sum-of-two, depending on regime),
-        in the original (unrolled) angle indexing.
-
-    fit_amplitude : float
-        Amplitude of the dominant fitted peak.
-
-    fit_mean_deg : float
-        Mean angle of the dominant fitted peak [degrees].
-
-    fit_std_deg : float
-        Width parameter of the dominant fitted peak [degrees].
-
-    convomax : float
-        Peak convolution value (raw data).
-
-    convomax_angle : float
-        Angle of maximum convolution [degrees] (raw data).
-
-    n_peaks : int
-        Number of significant peaks detected (0, 1, 2, or capped at 3+).
-
-    regime : str
-        One of "isotropic", "single_direction", "split_bimodal",
-        "disaggregated", or "fit_failed".
-
-    concentration_1 : float
-        Fraction of signal energy in the single dominant peak.
-
-    concentration_2 : float
-        Fraction of signal energy in the top 2 peaks combined.
-
-    secondary_mean_deg : float or None
-        Mean angle of the second peak [degrees], only set for
-        regime == "split_bimodal". None otherwise.
-
-    separation_deg : float or None
-        Angular separation between the two dominant peaks [degrees],
-        only set for regime == "split_bimodal". None otherwise.
-    """
-
-    # --- Safe defaults ---
-    alignment_score = 0.0
-    R = 0.0
-    alignment_sharpness = 0.0
-    amplitude_norm = 0.0
-    fit = np.zeros_like(multi_angle_convolution, dtype=float)
-    fit_amplitude = 0.0
-    fit_mean_deg = 0.0
-    fit_std_deg = 0.0
-    convomax = 0.0
-    convomax_angle = 0.0
-    n_peaks = 0
-    regime = "fit_failed"
-    concentration_1 = 0.0
-    concentration_2 = 0.0
-    secondary_mean_deg = None
-    separation_deg = None
-
-    empty_return = (alignment_score, R, alignment_sharpness, amplitude_norm,
-                     fit, fit_amplitude, fit_mean_deg, fit_std_deg,
-                     convomax, convomax_angle, n_peaks, regime,
-                     concentration_1, concentration_2,
-                     secondary_mean_deg, separation_deg)
-
-    if multi_angle_convolution is None or len(multi_angle_convolution) == 0:
-        print("Error: multi_angle_convolution is empty or None")
-        return empty_return
-
-    if theta_range_rad is None or len(theta_range_rad) == 0:
-        print("Error: theta_range_rad is empty or None")
-        return empty_return
-
-    if fit_function not in _FIT_FUNCS:
-        print(f"Error: unknown fit_function '{fit_function}'")
-        return empty_return
-
-    try:
-        if verbose:
-            start_time = timeit.time()
-            print("Anisotropy...", end="\r")
-
-        theta_range_deg = theta_range_rad * 180 / np.pi
-        angle_step = (
-            (theta_range_deg[1] - theta_range_deg[0])
-            if len(theta_range_deg) > 1 else 1.0
-        )
-
-        n = len(multi_angle_convolution)
-        convomax = multi_angle_convolution.max()
-        convomax_idx = np.argmax(multi_angle_convolution)
-        convomax_angle = theta_range_deg[convomax_idx]
-        x_data = np.arange(n)
-
-        # --- Detect peaks first, before choosing a model ---
-        peak_idx, prominences = OLD_count_significant_peaks(
-            multi_angle_convolution, prominence_frac=prominence_frac
-        )
-        n_peaks = len(peak_idx)
-
-        concentration_1 = OLD_concentration_score(multi_angle_convolution, prominences, k=1)
-        concentration_2 = OLD_concentration_score(multi_angle_convolution, prominences, k=2)
-
-        func, n_params = _FIT_FUNCS[fit_function]
-
-        try:
-            if n_peaks == 0:
-                # --- Isotropic / popcorn: no coherent direction, skip fitting ---
-                regime = "isotropic"
-                R = 0.0
-                fit = np.zeros_like(multi_angle_convolution, dtype=float)
-
-            elif n_peaks == 1:
-                # --- Single-direction squall line: standard unimodal fit ---
-                regime = "single_direction"
-
-                # Roll the data so the (possibly wrap-straddling) peak sits at
-                # the center of the array, making it fittable with a standard
-                # non-periodic function.
-                shift = n // 2 - convomax_idx
-                rolled_data = np.roll(multi_angle_convolution, shift)
-                rolled_peak_idx = (convomax_idx + shift) % n  # ~ n // 2
-
-                if n_params == 3:
-                    p0 = [convomax, rolled_peak_idx, n / 4]
-                else:  # voigt
-                    p0 = [convomax, rolled_peak_idx, n / 4, n / 8]
-
-                popt, _ = curve_fit(
-                    f=func, xdata=x_data, ydata=rolled_data,
-                    p0=p0, maxfev=10000
-                )
-                fit_rolled = func(x_data, *popt)
-
-                # Unroll the fit back to the original angle indexing
-                fit = np.roll(fit_rolled, -shift)
-
-                # Correct the fitted mean back to the original index space (periodic)
-                fit_mean = (popt[1] - shift) % n
-                fit_std = popt[2]
-                fit_amplitude = popt[0]
-
-                ss_res = np.sum((multi_angle_convolution - fit) ** 2)
-                ss_tot = np.sum((multi_angle_convolution - np.mean(multi_angle_convolution)) ** 2)
-                R = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0.0
-
-                fit_mean_deg = theta_range_deg[0] + fit_mean * angle_step
-                fit_std_deg = fit_std * angle_step
-
-            elif n_peaks == 2:
-                # --- Split/sheared squall line: fit sum of two peaks ---
-                regime = "split_bimodal"
-                double_func = OLD_make_double_fit(func, n_params)
-
-                i1, i2 = peak_idx[0], peak_idx[1]  # i1 = dominant (higher prominence)
-
-                # Roll the data so the dominant peak sits at the center of the
-                # array, so neither peak's fit is broken by the 0°/180° edge.
-                shift = n // 2 - i1
-                rolled_data = np.roll(multi_angle_convolution, shift)
-                rolled_i1 = (i1 + shift) % n  # ~ n // 2
-                rolled_i2 = (i2 + shift) % n
-
-                amp1 = multi_angle_convolution[i1]
-                amp2 = multi_angle_convolution[i2]
-                width_guess = n / 8
-
-                if n_params == 3:
-                    p0 = [amp1, rolled_i1, width_guess,
-                          amp2, rolled_i2, width_guess]
-                else:  # voigt
-                    gamma_guess = width_guess / 2
-                    p0 = [amp1, rolled_i1, width_guess, gamma_guess,
-                          amp2, rolled_i2, width_guess, gamma_guess]
-
-                popt, _ = curve_fit(
-                    f=double_func, xdata=x_data, ydata=rolled_data,
-                    p0=p0, maxfev=20000
-                )
-                fit_rolled = double_func(x_data, *popt)
-
-                # Unroll fit back to original angle indexing
-                fit = np.roll(fit_rolled, -shift)
-
-                p1, p2 = popt[:n_params], popt[n_params:]
-
-                # Report the peak with the larger amplitude as "dominant"
-                if p1[0] >= p2[0]:
-                    dom, other = p1, p2
-                else:
-                    dom, other = p2, p1
-
-                # Un-roll each fitted mean back to the original index space
-                dom_mean = (dom[1] - shift) % n
-                other_mean = (other[1] - shift) % n
-
-                fit_amplitude = dom[0]
-                fit_mean_deg = theta_range_deg[0] + dom_mean * angle_step
-                fit_std_deg = dom[2] * angle_step
-                secondary_mean_deg = theta_range_deg[0] + other_mean * angle_step
-
-                separation_deg = abs(fit_mean_deg - secondary_mean_deg)
-                # angles are periodic mod 180°; report the smaller of the two arcs
-                separation_deg = min(separation_deg, 180.0 - separation_deg)
-
-                ss_res = np.sum((multi_angle_convolution - fit) ** 2)
-                ss_tot = np.sum((multi_angle_convolution - np.mean(multi_angle_convolution)) ** 2)
-                R = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0.0
-
-            else:
-                # --- 3+ peaks: disaggregated convection, no dominant direction(s) ---
-                regime = "disaggregated"
-                R = 0.0
-                fit = np.zeros_like(multi_angle_convolution, dtype=float)
-
-            # --- Shared scoring, only meaningful for the two fitted regimes ---
-            if regime in ("single_direction", "split_bimodal"):
-                amplitude_norm = np.clip(fit_amplitude / max_amplitude, 0.0, 1.0) if max_amplitude > 0 else 0.0
-                alignment_sharpness = np.clip(1 - (fit_std_deg / theta_range_deg[-1]), 0.0, 1.0)
-                R_clipped = np.clip(R, 0.0, 1.0)
-                alignment_score = R_clipped * alignment_sharpness * amplitude_norm
-            else:
-                # isotropic / disaggregated -> no coherent alignment by definition
-                alignment_score = 0.0
-
-        except (RuntimeError, ValueError) as e:
-            if verbose:
-                print(f"Anisotropy... Fit failed ({regime}): {e}")
-            regime = "fit_failed"
-
-        if plot:
-            fig, ax = plt.subplots(1, 1, figsize=(16, 14))
-            ax.plot(theta_range_deg, multi_angle_convolution, label="convolution", linewidth=2)
-            ax.plot(theta_range_deg, fit, label=f"fit ({fit_function}, {regime})",
-                    linestyle="--", linewidth=2)
-            ax.set_xlabel("angle [deg]", fontsize=20)
-            ax.set_ylabel("convolution product", fontsize=20)
-            title = (
-                f"Convolution with 2D gaussian = f(angle)\n"
-                f"{fit_function.capitalize()} fit — regime: {regime}, n_peaks={n_peaks}\n"
-                f"R² = {R:.4f}, Sharpness = {alignment_sharpness:.4f}, "
-                f"Amplitude = {amplitude_norm:.4f}, Score = {alignment_score:.4f}\n"
-                f"Concentration(k=1) = {concentration_1:.3f}, Concentration(k=2) = {concentration_2:.3f}"
-            )
-            ax.set_title(title, fontsize=18)
-            if regime in ("single_direction", "split_bimodal"):
-                ax.axvline(fit_mean_deg, label=f"μ₁ ({fit_mean_deg:.2f}°)", c="red", linewidth=1, linestyle="--")
-                ax.axvspan(fit_mean_deg - fit_std_deg, fit_mean_deg + fit_std_deg,
-                           alpha=0.2, color='grey', label=f'±σ₁ ({fit_std_deg:.2f}°)')
-            if regime == "split_bimodal" and secondary_mean_deg is not None:
-                ax.axvline(secondary_mean_deg, label=f"μ₂ ({secondary_mean_deg:.2f}°)",
-                           c="purple", linewidth=1, linestyle=":")
-            ax.legend(fontsize=16)
-            ax.set_xlim(theta_range_deg[0], theta_range_deg[-1])
-            ax.set_ylim(0, max_amplitude)
-            plt.show()
-
-        if verbose:
-            end_time = timeit.time()
-            print("Anisotropy... Done" + f"\t({end_time - start_time:.2f}s) — regime: {regime}")
-
-        return (alignment_score, R, alignment_sharpness, amplitude_norm,
-                fit, fit_amplitude, fit_mean_deg, fit_std_deg,
-                convomax, convomax_angle, n_peaks, regime,
-                concentration_1, concentration_2,
-                secondary_mean_deg, separation_deg)
-
-    except Exception:
-        print(f"anisotropy failed\n{traceback.format_exc()}")
-        return empty_return
-
-
 def anisotropy(
         multi_angle_convolution: np.ndarray,
         theta_range_rad: np.ndarray,
         fit_function: str = "gauss",
-        max_amplitude: float = 0.02,
         verbose: bool = True,
         plot: bool = False,
     ):
     """
-    Computes the alignment in image of regions based on convolutions
-    between a 2D autocorrelated image and a gaussian through
-    multiple lines defined by multiple angles.
+    Computes the alignment score in image of regions based on 
+    convolutions between a 2D autocorrelated image and a gaussian 
+    through multiple lines defined by multiple angles.
 
     Handles the periodic 0°/180° boundary: since a line orientation at 0°
     is identical to one at 180°, a peak (in either the single- or double-peak
@@ -1508,11 +974,6 @@ def anisotropy(
 
     fit_function : str, default "gauss"
         Which function to fit: "gauss", "lorentz", or "voigt".
-
-    max_amplitude : float, default 0.02
-        Reference amplitude to normalize fitted amplitude against.
-        Should reflect the typical/maximum convolution scale in your
-        dataset (units depend on your normalization upstream).
 
     verbose : bool, default True
         If True prints details.
@@ -1533,8 +994,8 @@ def anisotropy(
         Sharpness metric (0-1) of the dominant peak.
         1 = sharp peak, 0 = broad distribution.
 
-    amplitude_norm : float
-        Dominant peak's fitted amplitude / max_amplitude.
+    snr : float
+        Signal to noise ratio = ((max - median) / std).
 
     fit : np.ndarray, shape = shape(theta_range_rad)
         Fitted function values (single or sum-of-two, depending on regime),
@@ -1645,9 +1106,13 @@ def anisotropy(
             fit_mean_deg = theta_range_deg[0] + fit_mean * angle_step
             fit_std_deg = fit_std * angle_step
 
-            amplitude_norm = np.clip(fit_amplitude / max_amplitude, 0, 1) if max_amplitude > 0 else 0.0
+            # SNR measures how many standard deviations the peak rises above spectral noise floor
+            peak_val = np.max(multi_angle_convolution)
+            bg_val = np.nanmedian(multi_angle_convolution)
+            # (+1e-12 prevents division-by-zero on flat/zero fields)
+            snr = float((peak_val - bg_val) / (np.nanstd(multi_angle_convolution) + 1e-12))
             alignment_sharpness = np.clip(1 - (fit_std_deg / theta_range_deg[-1]), 0, 1)
-            alignment_score = np.clip(R * alignment_sharpness * amplitude_norm, 0, 1)
+            alignment_score = np.clip(R * alignment_sharpness * snr, 0, 1)
 
         except (RuntimeError, ValueError) as e:
             if verbose:
@@ -1672,14 +1137,14 @@ def anisotropy(
                        alpha=0.2, color='grey', label=f'±σ ({fit_std_deg:.2f}°)')
             ax.legend(fontsize=16)
             ax.set_xlim(theta_range_deg[0], theta_range_deg[-1])
-            ax.set_ylim(0, max_amplitude)
+            ax.set_ylim(0, float(convomax)*1.5)
             plt.show()
 
         if verbose:
             end_time = timeit.time()
             print("Anisotropy... Done" + f"\t({end_time - start_time:.2f}s)")
 
-        return (alignment_score, R, alignment_sharpness, amplitude_norm,
+        return (alignment_score, R, alignment_sharpness, snr,
                 fit, fit_amplitude, fit_mean_deg, fit_std_deg,
                 convomax, convomax_angle)
 
@@ -1693,7 +1158,6 @@ def anisotropy_alltimes(
         multi_angle_convolution: xr.DataArray,
         theta_range_rad: np.ndarray,
         fit_function: str = "gauss",
-        max_amplitude: float = 0.02,
         verbose: bool = True,
         progress_bar: bool = True
     ):
@@ -1717,10 +1181,6 @@ def anisotropy_alltimes(
     fit_function : str, default "gauss"
         Which function to fit: "gauss", "lorentz", or "voigt"
 
-    max_amplitude : float, default 0.93
-        Maximum possible amplitude to compare the 
-        fitted amplitude.
-
     verbose : bool, default True
         If True prints details
 
@@ -1731,10 +1191,14 @@ def anisotropy_alltimes(
     -------
     alignment_score : xr.DataArray, shape (time)
         Combined alignment metric (0-1).
+
     alignment_sharpness : xr.DataArray, shape (time)
         Sharpness metric (0-1).
         1 = sharp peak, 0 = broad distribution.
     
+    snr : xr.DataArray, shape (time)
+        Signal to noise ratio.
+
     R : xr.DataArray, shape (time)
         R-squared value indicating goodness of fit of the convolution
         distribution to a fitted function.
@@ -1794,12 +1258,12 @@ def anisotropy_alltimes(
             attrs={"long_name": "Sharpness of alignment",
                    "units": ""}
         )
-        amplitude_norm = xr.DataArray(
+        snr = xr.DataArray(
             data=np.zeros((len(time)), dtype=float),
             dims=("time",),
             coords={"time": time},
-            name="amplitude_norm",
-            attrs={"long_name": "Fitted function amplitude normed",
+            name="snr",
+            attrs={"long_name": "Signal to noise ratio",
                    "units": ""}
         )
         fit = xr.DataArray(
@@ -1855,7 +1319,7 @@ def anisotropy_alltimes(
             (alignment_score[{dim_time: t}],
              R[{dim_time: t}],
              alignment_sharpness[{dim_time: t}],
-             amplitude_norm[{dim_time: t}],
+             snr[{dim_time: t}],
              fit[{dim_time: t}],
              fit_amplitude[{dim_time: t}],
              fit_mean_deg[{dim_time: t}],
@@ -1865,7 +1329,6 @@ def anisotropy_alltimes(
                  multi_angle_convolution = multi_angle_convolution.isel({dim_time: t}).values,
                  theta_range_rad = theta_range_rad,
                  fit_function = fit_function,
-                 max_amplitude = max_amplitude,
                  verbose=False
              )
             
@@ -1879,258 +1342,10 @@ def anisotropy_alltimes(
                 end_time = timeit.time()
                 print("Anisotropy... Done" + f"\t({end_time - start_time:.2f}s)")
 
-        return (alignment_score, R, alignment_sharpness, amplitude_norm, 
+        return (alignment_score, R, alignment_sharpness, snr, 
                 fit, fit_amplitude, fit_mean_deg, fit_std_deg, 
                 convomax, convomax_angle)
     except Exception:
         print("anisotropy_alltimes failed")
         traceback.print_exc()
         return None, None, None, None, None, None, None, None, None, None
-    
-
-def OLD_autospeed(
-        dt: float,
-        dx: float,
-        image_t0: xr.DataArray,
-        image_t1: xr.DataArray,
-        verbose: bool = True
-):
-    """
-    Find the average speed of given objects in image_t0
-    by computing correlation between image_t0 shifted by ndx
-    and image_t1.
-    
-    Parameters
-    ----------
-    image_t0 : xr.DataArray, shape (y,x)
-        Mask of objects to follow (2D) at t.
-
-    image_t1 : xr.DataArray, shape (y,x)
-        Mask of objects to follow (2D) at t+dt.
-    
-    dx : float
-        horizontal spatial resolution [m]
-
-    dt : float
-        time resolution [s].
-    
-    verbose: bool, default True
-        If True prints details.
-    
-    Returns
-    -------
-    autospeed : xr.DataArray, shape()
-        Global average speed of the objects between t and t+dt
-    """
-    try:
-        if verbose:
-            start_time = timeit.time()
-            print("autospeed...", end="\r")
-
-        for img in [image_t0, image_t1]:
-            if img.ndim != 2:
-                raise ValueError("image_t0 and image_t1 must be 2D arrays")
-
-        # Remove mean (important for correlation stability)
-        image_t0 = image_t0 - np.mean(image_t0)
-        image_t1 = image_t1 - np.mean(image_t1)
-
-        def compute_speed(im0, imX, delta_t):
-            corr = correlate2d(imX, im0, mode="full")
-
-            ymax, xmax = np.unravel_index(np.argmax(corr), corr.shape)
-
-            cx = im0.shape[1] - 1
-            shift_x = xmax - cx
-
-            vx = shift_x * dx / delta_t
-
-            return vx, corr
-        
-        # ===================== autospeed1 =====================
-        vx, corr = compute_speed(image_t0, image_t1, dt)
-        sigma = dx / dt
-        autospeed = xr.DataArray(
-            vx,
-            name="autospeed",
-            attrs={
-                "long_name": f"Mean speed between t and t+dt (±{sigma:.2f} m/s)",
-                "units": "m/s"
-            }
-        )
-
-        # fig, ax = plt.subplots(4,3, figsize=(15,15))
-        # (ax1,ax2,ax3,
-        #  ax4,ax5,ax6,
-        #  ax7,ax8,ax9,
-        #  ax10, ax11, ax12) = (ax[0,0], ax[0,1], ax[0,2], 
-        #                  ax[1,0], ax[1,1], ax[1,2],
-        #                  ax[2,0], ax[2,1], ax[2,2],
-        #                  ax[3,0], ax[3,1], ax[3,2])
-        # ax1.pcolor(image_t0, cmap="coolwarm")
-        # ax1.set_title("t0")
-        # ax2.pcolor(image_t1, cmap="coolwarm")
-        # ax2.set_title("t1")
-        # ax3.pcolor(corr1, cmap="coolwarm")
-        # ax3.set_title("corr(t0,t1)")
-
-        # ax4.pcolor(image_t0, cmap="coolwarm")
-        # ax4.set_title("t0")
-        # ax5.pcolor(image_t2, cmap="coolwarm")
-        # ax5.set_title("t2")
-        # ax6.pcolor(corr2, cmap="coolwarm")
-        # ax6.set_title("corr(t0,t2)")
-
-        # ax7.pcolor(image_t0, cmap="coolwarm")
-        # ax7.set_title("t0")
-        # ax8.pcolor(image_t3, cmap="coolwarm")
-        # ax8.set_title("t3")
-        # ax9.pcolor(corr3, cmap="coolwarm")
-        # ax9.set_title("corr(t0,t3)")
-
-        # ax10.pcolor(image_t0, cmap="coolwarm")
-        # ax10.set_title("t0")
-        # ax11.pcolor(image_t4, cmap="coolwarm")
-        # ax11.set_title("t4")
-        # ax12.pcolor(corr4, cmap="coolwarm")
-        # ax12.set_title("corr(t0,t4)")
-
-        # fig.suptitle(image_t0.name)
-        # fig.tight_layout()
-        # fig.show()
-        
-        if verbose:
-            end_time = timeit.time()
-            print("autospeed... Done"+
-                    f"\t({end_time - start_time:.2f}s)")
-        
-        return autospeed.round(2)
-    except Exception:
-        print(f"OLD_autospeed failed\n{traceback.format_exc()}")
-        return
-
-
-def OLD_autospeed_alltimes(
-        image: xr.DataArray,
-        dim_x: str,
-        dim_time: str,
-        verbose: bool = True,
-        progress_bar: bool = True
-):
-    """
-    Find the average speed of given objects in image_t0
-    by computing correlation between image_t0 shifted by ndx
-    and image_t1.
-    
-    Parameters
-    ----------
-    image : 3D xr.DataArray (time, y ,x)
-        Mask of objects to follow (3D).
-    
-    dim_x : str
-        Name of X dimension.
-
-    dim_t : float
-        Name of time dimension.
-    
-    verbose: bool, default True
-        If True prints details.
-    
-    progress_bar : bool, default True
-        If True and verbose True print progress_bar. 
-
-    Returns
-    -------
-    autospeed1 : xr.DataArray, shape(time)
-        Global average speed of the objects between t and t+dt
-    
-    autospeed2 : xr.DataArray, shape(time)
-        Global average speed of the objects between t and t+2dt
-    
-    autospeed3 : xr.DataArray, shape(time)
-        Global average speed of the objects between t and t+3dt
-    
-    autospeed4 : xr.DataArray, shape(time)
-        Global average speed of the objects between t and t+4dt
-    """
-    try:
-        time = image[dim_time]
-        if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(time)-4, position=0, leave=True, desc="autospeed")
-            else:
-                start_time = timeit.time()
-                print("autospeed...", end="\r")
-        
-        x = image[dim_x]
-        dx = (x[1]-x[0]).round(0).item()
-        dt = ((time[1]-time[0])*24*60*60).round(0).item()
-        
-        # sigma1 = dx / dt
-        # autospeed1 = xr.DataArray(
-        #     data = np.zeros(len(time)-1, dtype=float),
-        #     dims = (dim_time),
-        #     coords = {dim_time: time.isel({dim_time: slice(None, len(time)-1)})}},
-        #     name = f"autospeed1_{image.name}" if image.name else "autospeed1",
-        #     attrs = {
-        #         "long_name": f"Mean speed between t and t+dt (±{sigma1:.2f} m/s)",
-        #         "units": "m/s"
-        #     }
-        # )
-        # sigma2 = dx / (2 * dt)
-        # autospeed2 = xr.DataArray(
-        #     data = np.zeros(len(time)-2, dtype=float),
-        #     dims = (dim_time),
-        #     coords = {dim_time: time.isel({dim_time: slice(None, len(time)-2)})}},
-        #     name = f"autospeed2_{image.name}" if image.name else "autospeed2",
-        #     attrs = {
-        #         "long_name": f"Mean speed between t and t+dt (±{sigma2:.2f} m/s)",
-        #         "units": "m/s"
-        #     }
-        # )
-        # sigma3 = dx / (3 * dt)
-        # autospeed3 = xr.DataArray(
-        #     data = np.zeros(len(time)-3, dtype=float),
-        #     dims = (dim_time),
-        #     coords = {dim_time: time.isel({dim_time: slice(None, len(time)-3)})}},
-        #     name = f"autospeed3_{image.name}" if image.name else "autospeed3",
-        #     attrs = {
-        #         "long_name": f"Mean speed between t and t+dt (±{sigma3:.2f} m/s)",
-        #         "units": "m/s"
-        #     }
-        # )
-        sigma4 = dx / (4 * dt)
-        autospeed4 = xr.DataArray(
-            data = np.full(len(time), np.nan, dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = f"autospeed4_{image.name}" if image.name else "autospeed4",
-            attrs = {
-                "long_name": f"Mean speed between t and t+dt (±{sigma4:.2f} m/s)",
-                "units": "m/s"
-            }
-        )
-        for t in range(len(time)-4):
-            (autospeed4[{dim_time: t}]) = OLD_autospeed(
-                image_t0=image[{dim_time: t}],
-                image_t1=image[{dim_time: t+4}],
-                dt=4*dt,
-                dx=dx,
-                verbose=False
-                )
-            if verbose and progress_bar:
-                    pbar.update(1)
-        
-        if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print("autospeed... Done"+
-                        f"\t({end_time - start_time:.2f}s)")
-        
-        return autospeed4.round(2)
-    except Exception:
-        print(f"OLD_autospeed_alltimes failed\n{traceback.format_exc()}")
-        return
-
