@@ -1539,8 +1539,8 @@ def find_angle_by_ray_integration(
 
     if not isinstance(snr_threshold, (int, float, np.floating, np.integer)) or snr_threshold <= 0:
         raise ValueError(f"Parameter 'snr_threshold' must be a positive number, got {snr_threshold}")
-    if not isinstance(cpr_threshold, (int, float, np.floating, np.integer)) or not (0 < cpr_threshold <= 1.0):
-        raise ValueError(f"Parameter 'cpr_threshold' must be in (0, 1], got {cpr_threshold}")
+    if not isinstance(cpr_threshold, (int, float, np.floating, np.integer)) or not (0 <= cpr_threshold <= 1.0):
+        raise ValueError(f"Parameter 'cpr_threshold' must be in [0, 1], got {cpr_threshold}")
 
     plot_cfg = {
         "plot": False,
@@ -1919,8 +1919,8 @@ def find_angle_by_convo_ray_integration(
 
     if not isinstance(snr_threshold, (int, float, np.floating, np.integer)) or snr_threshold <= 0:
         raise ValueError(f"Parameter 'snr_threshold' must be a positive number, got {snr_threshold}")
-    if not isinstance(cpr_threshold, (int, float, np.floating, np.integer)) or not (0 < cpr_threshold <= 1.0):
-        raise ValueError(f"Parameter 'cpr_threshold' must be in (0, 1], got {cpr_threshold}")
+    if not isinstance(cpr_threshold, (int, float, np.floating, np.integer)) or not (0 <= cpr_threshold <= 1.0):
+        raise ValueError(f"Parameter 'cpr_threshold' must be in [0, 1], got {cpr_threshold}")
 
     plot_cfg = {
         "plot": False,
