@@ -984,8 +984,7 @@ def anisotropy(
     Returns
     -------
     alignment_score : float
-        Combined alignment metric (0-1) for the dominant peak.
-        0 = isotropic, 1 = sharp anisotropic peak.
+        Combined alignment metric (R2 * sharpness * snr) for the dominant peak.
 
     R : float
         R-squared value (0-1) of the fit actually used (single or double).
@@ -1021,7 +1020,7 @@ def anisotropy(
     alignment_score = 0.0
     R = 0.0
     alignment_sharpness = 0.0
-    amplitude_norm = 0.0
+    snr = 0.0
     fit = np.zeros_like(multi_angle_convolution, dtype=float)
     fit_amplitude = 0.0
     fit_mean_deg = 0.0
@@ -1029,7 +1028,7 @@ def anisotropy(
     convomax = 0.0
     convomax_angle = 0.0
 
-    empty_return = (alignment_score, R, alignment_sharpness, amplitude_norm,
+    empty_return = (alignment_score, R, alignment_sharpness, snr,
                      fit, fit_amplitude, fit_mean_deg, fit_std_deg,
                      convomax, convomax_angle)
 
@@ -1112,7 +1111,7 @@ def anisotropy(
             # (+1e-12 prevents division-by-zero on flat/zero fields)
             snr = float((peak_val - bg_val) / (np.nanstd(multi_angle_convolution) + 1e-12))
             alignment_sharpness = np.clip(1 - (fit_std_deg / theta_range_deg[-1]), 0, 1)
-            alignment_score = np.clip(R * alignment_sharpness * snr, 0, 1)
+            alignment_score = float(R * alignment_sharpness * snr)
 
         except (RuntimeError, ValueError) as e:
             if verbose:
@@ -1129,10 +1128,10 @@ def anisotropy(
                 f"\nConvolution with 2D gaussian = f(angle)\n"
                 f"{fit_function.capitalize()} fit ("
                 f"R² = {R:.4f}, Sharpness = {alignment_sharpness:.4f}, "
-                f"Amplitude = {amplitude_norm:.4f}, Score = {alignment_score:.4f})\n"
+                f"SNR = {snr:.4f}, Score = {alignment_score:.4f})\n"
             )
             ax.set_title(title, fontsize=18)
-            ax.axvline(fit_mean_deg, label=f"μ ({fit_mean_deg:.2f}°)", c="red", linewidth=1, linestyle="--")
+            ax.axvline(fit_mean_deg, label=f"μ ({fit_mean_deg:.2f}°)", color="red", linewidth=1, linestyle="--")
             ax.axvspan(fit_mean_deg - fit_std_deg, fit_mean_deg + fit_std_deg,
                        alpha=0.2, color='grey', label=f'±σ ({fit_std_deg:.2f}°)')
             ax.legend(fontsize=16)
@@ -1190,7 +1189,7 @@ def anisotropy_alltimes(
     Returns
     -------
     alignment_score : xr.DataArray, shape (time)
-        Combined alignment metric (0-1).
+        Combined alignment metric (R2 * sharpness * snr).
 
     alignment_sharpness : xr.DataArray, shape (time)
         Sharpness metric (0-1).
