@@ -332,7 +332,7 @@ def eccentricity(
             print("Eccentricity... Done"+
                     f"\t({end_time - start_time:.2f}s)")
             
-        return np.round(eccentricity, 3), image
+        return eccentricity, image
     except Exception:
         print(f"eccentricity failed\n{traceback.format_exc()}")
         return None, None
