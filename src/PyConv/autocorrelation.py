@@ -986,19 +986,8 @@ def anisotropy(
     alignment_score : float
         Combined alignment metric (R2 * sharpness * snr) for the dominant peak.
 
-    R : float
+    fit_R : float
         R-squared value (0-1) of the fit actually used (single or double).
-
-    alignment_sharpness : float
-        Sharpness metric (0-1) of the dominant peak.
-        1 = sharp peak, 0 = broad distribution.
-
-    snr : float
-        Signal to noise ratio = ((max - median) / std).
-
-    fit : np.ndarray, shape = shape(theta_range_rad)
-        Fitted function values (single or sum-of-two, depending on regime),
-        in the original (unrolled) angle indexing.
 
     fit_amplitude : float
         Amplitude of the dominant fitted peak.
@@ -1009,6 +998,10 @@ def anisotropy(
     fit_std_deg : float
         Width parameter of the dominant fitted peak [degrees].
 
+    fit : np.ndarray, shape = shape(theta_range_rad)
+        Fitted function values (single or sum-of-two, depending on regime),
+        in the original (unrolled) angle indexing.
+
     convomax : float
         Peak convolution value (raw data).
 
@@ -1018,7 +1011,7 @@ def anisotropy(
 
     # --- Safe defaults ---
     alignment_score = 0.0
-    R = 0.0
+    fit_R = 0.0
     alignment_sharpness = 0.0
     snr = 0.0
     fit = np.zeros_like(multi_angle_convolution, dtype=float)
@@ -1028,7 +1021,7 @@ def anisotropy(
     convomax = 0.0
     convomax_angle = 0.0
 
-    empty_return = (alignment_score, R, alignment_sharpness, snr,
+    empty_return = (alignment_score, fit_R, alignment_sharpness, snr,
                      fit, fit_amplitude, fit_mean_deg, fit_std_deg,
                      convomax, convomax_angle)
 
@@ -1081,7 +1074,7 @@ def anisotropy(
                 f=func, xdata=x_data, ydata=rolled_data,
                 p0=p0, maxfev=10000
             )
-            fit_amplitude = popt[0]
+            fit_amplitude = np.clip(popt[0], 0, convomax)
             fit_mean_rolled = popt[1]
             fit_std = popt[2]
 
@@ -1100,18 +1093,11 @@ def anisotropy(
 
             ss_res = np.sum((multi_angle_convolution - fit) ** 2)
             ss_tot = np.sum((multi_angle_convolution - np.mean(multi_angle_convolution)) ** 2)
-            R = np.clip(1 - (ss_res / ss_tot), 0, 1) if ss_tot > 0 else 0.0
+            fit_R = np.clip(1 - (ss_res / ss_tot), 0, 1) if ss_tot > 0 else 0.0
 
             fit_mean_deg = theta_range_deg[0] + fit_mean * angle_step
             fit_std_deg = fit_std * angle_step
-
-            # SNR measures how many standard deviations the peak rises above spectral noise floor
-            peak_val = np.max(multi_angle_convolution)
-            bg_val = np.nanmedian(multi_angle_convolution)
-            # (+1e-12 prevents division-by-zero on flat/zero fields)
-            snr = float((peak_val - bg_val) / (np.nanstd(multi_angle_convolution) + 1e-12))
-            alignment_sharpness = np.clip(1 - (fit_std_deg / theta_range_deg[-1]), 0, 1)
-            alignment_score = float(R * alignment_sharpness * snr)
+            alignment_score = float(fit_R * fit_amplitude)
 
         except (RuntimeError, ValueError) as e:
             if verbose:
@@ -1127,7 +1113,7 @@ def anisotropy(
             title = (
                 f"\nConvolution with 2D gaussian = f(angle)\n"
                 f"{fit_function.capitalize()} fit ("
-                f"R² = {R:.4f}, Sharpness = {alignment_sharpness:.4f}, "
+                f"R² = {fit_R:.4f}, Sharpness = {alignment_sharpness:.4f}, "
                 f"SNR = {snr:.4f}, Score = {alignment_score:.4f})\n"
             )
             ax.set_title(title, fontsize=18)
@@ -1143,9 +1129,9 @@ def anisotropy(
             end_time = timeit.time()
             print("Anisotropy... Done" + f"\t({end_time - start_time:.2f}s)")
 
-        return (alignment_score, R, alignment_sharpness, snr,
-                fit, fit_amplitude, fit_mean_deg, fit_std_deg,
-                convomax, convomax_angle)
+        return (alignment_score, fit_R, 
+                fit_amplitude, fit_mean_deg, fit_std_deg,
+                fit, convomax, convomax_angle)
 
     except Exception:
         print(f"anisotropy failed\n{traceback.format_exc()}")
