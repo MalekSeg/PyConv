@@ -983,8 +983,9 @@ def anisotropy(
 
     Returns
     -------
-    alignment_score : float
-        Combined alignment metric (R2 * sharpness * snr) for the dominant peak.
+    fit : np.ndarray, shape = shape(theta_range_rad)
+        Fitted function values (single or sum-of-two, depending on regime),
+        in the original (unrolled) angle indexing.
 
     fit_R : float
         R-squared value (0-1) of the fit actually used (single or double).
@@ -992,15 +993,11 @@ def anisotropy(
     fit_amplitude : float
         Amplitude of the dominant fitted peak.
 
-    fit_mean_deg : float
-        Mean angle of the dominant fitted peak [degrees].
-
     fit_std_deg : float
         Width parameter of the dominant fitted peak [degrees].
 
-    fit : np.ndarray, shape = shape(theta_range_rad)
-        Fitted function values (single or sum-of-two, depending on regime),
-        in the original (unrolled) angle indexing.
+    fit_mean_deg : float
+        Mean angle of the dominant fitted peak [degrees].
 
     convomax : float
         Peak convolution value (raw data).
@@ -1010,20 +1007,17 @@ def anisotropy(
     """
 
     # --- Safe defaults ---
-    alignment_score = 0.0
-    fit_R = 0.0
-    alignment_sharpness = 0.0
-    snr = 0.0
     fit = np.zeros_like(multi_angle_convolution, dtype=float)
+    fit_R = 0.0
     fit_amplitude = 0.0
-    fit_mean_deg = 0.0
     fit_std_deg = 0.0
+    fit_mean_deg = 0.0
     convomax = 0.0
     convomax_angle = 0.0
 
-    empty_return = (alignment_score, fit_R, alignment_sharpness, snr,
-                     fit, fit_amplitude, fit_mean_deg, fit_std_deg,
-                     convomax, convomax_angle)
+    empty_return = (fit, fit_R, fit_amplitude,
+                    fit_std_deg, fit_mean_deg,
+                    convomax, convomax_angle)
 
     if multi_angle_convolution is None or len(multi_angle_convolution) == 0:
         print("Error: multi_angle_convolution is empty or None")
@@ -1065,16 +1059,20 @@ def anisotropy(
             rolled_data = np.roll(multi_angle_convolution, shift)
             rolled_peak_idx = (convomax_idx + shift) % n  # ~ n // 2
             
+            amp_upper = max(float(convomax), 1e-12)
+            amp_init = float(np.clip(convomax, 0.0, amp_upper))
             if fit_function == "voigt":
-                p0 = [convomax, rolled_peak_idx, n/4, n/8]
+                p0 = [amp_init, rolled_peak_idx, n / 8.0, n / 16.0]
+                bounds = ([0.0, 0.0, 1e-6, 1e-6], [amp_upper, float(n), n / 4.0, n / 4.0])
             else:
-                p0 = [convomax, rolled_peak_idx, n/4]
+                p0 = [amp_init, rolled_peak_idx, n / 8.0]
+                bounds = ([0.0, 0.0, 1e-6], [amp_upper, float(n), n / 4.0])
             
             popt, _ = curve_fit(
                 f=func, xdata=x_data, ydata=rolled_data,
-                p0=p0, maxfev=10000
+                p0=p0, bounds=bounds, maxfev=10000
             )
-            fit_amplitude = np.clip(popt[0], 0, convomax)
+            fit_amplitude = float(np.clip(popt[0], 0.0, convomax))
             fit_mean_rolled = popt[1]
             fit_std = popt[2]
 
@@ -1097,7 +1095,6 @@ def anisotropy(
 
             fit_mean_deg = theta_range_deg[0] + fit_mean * angle_step
             fit_std_deg = fit_std * angle_step
-            alignment_score = float(fit_R * fit_amplitude)
 
         except (RuntimeError, ValueError) as e:
             if verbose:
@@ -1113,8 +1110,7 @@ def anisotropy(
             title = (
                 f"\nConvolution with 2D gaussian = f(angle)\n"
                 f"{fit_function.capitalize()} fit ("
-                f"R² = {fit_R:.4f}, Sharpness = {alignment_sharpness:.4f}, "
-                f"SNR = {snr:.4f}, Score = {alignment_score:.4f})\n"
+                f"R² = {fit_R:.4f}, Amplitude = {fit_amplitude:.4e})\n"
             )
             ax.set_title(title, fontsize=18)
             ax.axvline(fit_mean_deg, label=f"μ ({fit_mean_deg:.2f}°)", color="red", linewidth=1, linestyle="--")
@@ -1129,9 +1125,9 @@ def anisotropy(
             end_time = timeit.time()
             print("Anisotropy... Done" + f"\t({end_time - start_time:.2f}s)")
 
-        return (alignment_score, fit_R, 
-                fit_amplitude, fit_mean_deg, fit_std_deg,
-                fit, convomax, convomax_angle)
+        return (fit, fit_R, fit_amplitude,
+                fit_std_deg, fit_mean_deg,
+                convomax, convomax_angle)
 
     except Exception:
         print(f"anisotropy failed\n{traceback.format_exc()}")
@@ -1174,30 +1170,23 @@ def anisotropy_alltimes(
     
     Returns
     -------
-    alignment_score : xr.DataArray, shape (time)
-        Combined alignment metric (R2 * sharpness * snr).
+    fit : xr.DataArray, shape = (time, theta_range_rad)
+        Fitted function values.
 
-    alignment_sharpness : xr.DataArray, shape (time)
-        Sharpness metric (0-1).
-        1 = sharp peak, 0 = broad distribution.
-    
-    snr : xr.DataArray, shape (time)
-        Signal to noise ratio.
-
-    R : xr.DataArray, shape (time)
+    fit_R : xr.DataArray, shape (time)
         R-squared value indicating goodness of fit of the convolution
         distribution to a fitted function.
             - 1 means maximal fit quality
             - 0 means poor fit
-        
-    fit : xr.DataArray, shape = (time, theta_range_rad)
-        Fitted function values.
 
-    fit_mean_deg : xr.DataArray, shape (time)
-        Mean angle of the fitted function.
+    fit_amplitude : xr.DataArray, shape (time)
+        Amplitude of the fitted function.
     
     fit_std_deg : xr.DataArray, shape (time)
-        Width parameter of the fitted function.
+        Width parameter of the fitted function [deg].
+
+    fit_mean_deg : xr.DataArray, shape (time)
+        Mean angle of the fitted function [deg].
 
     convomax : xr.DataArray, shape (time)
         Peak convolution value.
@@ -1219,44 +1208,20 @@ def anisotropy_alltimes(
                 start_time = timeit.time()
                 print("Anisotropy...", end="\r")
 
-        alignment_score = xr.DataArray(
-            data=np.zeros((len(time)), dtype=float),
-            dims=("time",),
-            coords={"time": time},
-            name="alignment_score",
-            attrs={"long_name": "Combined alignment metric",
-                   "units": ""}
-        )
-        R = xr.DataArray(
-            data=np.zeros((len(time)), dtype=float),
-            dims=("time",),
-            coords={"time": time},
-            name="R",
-            attrs={"long_name": "R-squared goodness of fit",
-                   "units": ""}
-        )
-        alignment_sharpness = xr.DataArray(
-            data=np.zeros((len(time)), dtype=float),
-            dims=("time",),
-            coords={"time": time},
-            name="alignment_sharpness",
-            attrs={"long_name": "Sharpness of alignment",
-                   "units": ""}
-        )
-        snr = xr.DataArray(
-            data=np.zeros((len(time)), dtype=float),
-            dims=("time",),
-            coords={"time": time},
-            name="snr",
-            attrs={"long_name": "Signal to noise ratio",
-                   "units": ""}
-        )
         fit = xr.DataArray(
             data=np.zeros((len(time), len(theta_range_degree)), dtype=float),
             dims=("time", "deg"),
             coords={"time": time, "deg": theta_range_degree},
             name="fit",
             attrs={"long_name": "Fitted function",
+                   "units": ""}
+        )
+        fit_R = xr.DataArray(
+            data=np.zeros((len(time)), dtype=float),
+            dims=("time",),
+            coords={"time": time},
+            name="fit_R",
+            attrs={"long_name": "R-squared goodness of fit",
                    "units": ""}
         )
         fit_amplitude = xr.DataArray(
@@ -1267,20 +1232,20 @@ def anisotropy_alltimes(
             attrs={"long_name": "Fitted function amplitude",
                    "units": ""}
         )
-        fit_mean_deg = xr.DataArray(
-            data=np.zeros((len(time)), dtype=float),
-            dims=("time",),
-            coords={"time": time},
-            name="fit_mean_deg",
-            attrs={"long_name": "Fitted function mean angle",
-                   "units": "deg"}
-        )
         fit_std_deg = xr.DataArray(
             data=np.zeros((len(time)), dtype=float),
             dims=("time",),
             coords={"time": time},
             name="fit_std_deg",
             attrs={"long_name": "Fitted function width parameter",
+                   "units": "deg"}
+        )
+        fit_mean_deg = xr.DataArray(
+            data=np.zeros((len(time)), dtype=float),
+            dims=("time",),
+            coords={"time": time},
+            name="fit_mean_deg",
+            attrs={"long_name": "Fitted function mean angle",
                    "units": "deg"}
         )
         convomax = xr.DataArray(
@@ -1301,14 +1266,11 @@ def anisotropy_alltimes(
         )
         
         for t in range(len(time)):
-            (alignment_score[{dim_time: t}],
-             R[{dim_time: t}],
-             alignment_sharpness[{dim_time: t}],
-             snr[{dim_time: t}],
-             fit[{dim_time: t}],
+            (fit[{dim_time: t}],
+             fit_R[{dim_time: t}],
              fit_amplitude[{dim_time: t}],
-             fit_mean_deg[{dim_time: t}],
              fit_std_deg[{dim_time: t}],
+             fit_mean_deg[{dim_time: t}],
              convomax[{dim_time: t}],
              convomax_angle[{dim_time: t}]) = anisotropy(
                  multi_angle_convolution = multi_angle_convolution.isel({dim_time: t}).values,
@@ -1327,10 +1289,10 @@ def anisotropy_alltimes(
                 end_time = timeit.time()
                 print("Anisotropy... Done" + f"\t({end_time - start_time:.2f}s)")
 
-        return (alignment_score, R, alignment_sharpness, snr, 
-                fit, fit_amplitude, fit_mean_deg, fit_std_deg, 
+        return (fit, fit_R, fit_amplitude,
+                fit_std_deg, fit_mean_deg,
                 convomax, convomax_angle)
     except Exception:
         print("anisotropy_alltimes failed")
         traceback.print_exc()
-        return None, None, None, None, None, None, None, None, None, None
+        return None, None, None, None, None, None, None
