@@ -1208,6 +1208,7 @@ def extract_category_data(
         verbose: bool = True,
         ldg_config: dict | None = None,
         squall_manual_config: dict | None = None,
+        add_all: bool = False,
         ) -> tuple[dict[str, np.ndarray], dict]:
     """
     Extract and group data from csvdata dictionary by simulation category.
@@ -1231,6 +1232,8 @@ def extract_category_data(
         If True, filters out zeros and NaNs.
     verbose : bool, optional, default True
         If True, prints simulation classification info.
+    add_all : bool, optional, default False
+        If True, adds an 'all' category containing pooled data across all simulations.
 
     Returns
     -------
@@ -1263,14 +1266,27 @@ def extract_category_data(
                 "linestyle": "-",
             }
 
+    if add_all and "all" not in categories:
+        categories["all"] = {
+            "name": "all",
+            "color": "black",
+            "linestyle": ":",
+        }
+
     category_data = {label: [] for label in categories.keys()}
 
     for i, (key, dic) in enumerate(csvdata.items(), start=0):
         label = None
-        for k, v in config.items():
-            if k in key:
-                label = v.get("label") if isinstance(v, dict) else v
-                break
+        if not config:
+            if "all" in category_data:
+                label = "all"
+            elif len(category_data) == 1:
+                label = next(iter(category_data.keys()))
+        else:
+            for k, v in config.items():
+                if k in key:
+                    label = v.get("label") if isinstance(v, dict) else v
+                    break
 
         if var not in dic:
             continue
@@ -1293,6 +1309,9 @@ def extract_category_data(
             category_data[label].append(x)
         else:
             label = "not in category : SKIP"
+
+        if add_all and "all" in category_data and label != "all":
+            category_data["all"].append(x)
 
         if verbose:
             print(f"Simu {i:>2d}: {key:<50}\t{label}")
@@ -1330,6 +1349,7 @@ def stats_pdf(
         density: bool | None = None,
         cdf: bool | None = None,
         element: str | None = None,
+        add_all: bool = False,
         **kwargs
         ):
     """
@@ -1347,7 +1367,7 @@ def stats_pdf(
     categories : dict, optional
         Dictionary specifying styling and labels for each category:
         {category_label: {'name': str, 'color': str, 'linestyle': str}}
-        If None, automatically inferred from legend_config.
+        If None, automatically inferred from legend_config (or 'all' if no config).
     mean : bool, optional, default True
         If True, averages values per simulation before computing distribution.
     filter_zeros : bool, optional, default True
@@ -1392,6 +1412,8 @@ def stats_pdf(
         If True, computes cumulative distribution function.
     element : str, optional, default "step"
         Histogram type ('step', 'stepfilled', 'bar').
+    add_all : bool, optional, default False
+        If True, adds an 'all' category containing pooled data across all simulations.
 
     Returns
     -------
@@ -1412,6 +1434,7 @@ def stats_pdf(
         verbose=verbose,
         ldg_config=ldg_config,
         squall_manual_config=squall_manual_config,
+        add_all=add_all,
     )
 
     kw = dict(pdf_cdf_kw or {})
@@ -1493,6 +1516,10 @@ def stats_pdf(
             cat_h_kw["color"] = cat_color
             cat_h_kw["edgecolor"] = cat_color
         cat_h_kw["linestyle"] = cat_cfg.get("linestyle", "-")
+        if "linewidth" in cat_cfg:
+            cat_h_kw["linewidth"] = cat_cfg["linewidth"]
+        if "alpha" in cat_cfg:
+            cat_h_kw["alpha"] = cat_cfg["alpha"]
 
         if xscale == "log" and isinstance(cat_h_kw.get("bins"), int):
             vals_pos = vals[vals > 0]
