@@ -4,13 +4,14 @@
 
 `PyConv` is an `xarray`-based and `numba`-accelerated Python package designed to analyze 2D/3D cloud-resolving model (CRM) simulations (such as **SAM**, **Meso-NH**, **ICON**) and observational datasets. It provides end-to-end workflows for thermodynamic diagnostics, cold pool and gust front tracking, convective updraft clustering, spatial aggregation indices, directional alignment (anisotropy), and space-time propagation velocity estimation.
 
+Special thanks to Giovanni Biagioli for sharing the organization index script : https://github.com/giobiagioli/organization_indices
 ---
 
 ## Table of Contents
 
 1. [Key Features & Modules](#key-features--modules)
 2. [Installation](#installation)
-   - [Option 1: Using Conda (Recommended)](#option-1-using-conda-recommended)
+   - [Option 1: Using Conda](#option-1-using-conda)
    - [Option 2: Using Pip & Virtualenv](#option-2-using-pip--virtualenv)
 3. [Conventions & In-Code Documentation](#conventions--in-code-documentation)
 4. [Quick-Start Usage Examples](#quick-start-usage-examples)
@@ -35,7 +36,7 @@
 | **`PyConv.updraft`** | 3D convective updraft core detection (`updraft`, `updraft_alltimes`) via buoyancy/vertical velocity criteria (*Tompkins 2001*), connected-component clustering across periodic boundaries, and convective mass flux ($M_b$). |
 | **`PyConv.aggregation`** & **`PyConv.organization_indices`** | Spatial clustering metrics: Organization Index $I_{\mathrm{org}}$ (*Tompkins & Semie 2017*), characteristic organization length scale $L_{\mathrm{org}}$ (*Biagioli & Tompkins 2023*), and squall-line organization indices (`squallorg`). |
 | **`PyConv.autocorrelation`** | Fast FFT-based 2D/3D normalized spatial autocorrelation (`normalized_autocorrelation_alltimes`), eccentricity, Numba-accelerated multi-angle 2D Gaussian convolution (`multi_angle_convolution_alltimes`), and 1D peak fitting (Gaussian, Lorentzian, Voigt) to quantify directional alignment (`anisotropy_alltimes`). |
-| **`PyConv.composite`** | Eulerian and Lagrangian 2D/3D/4D spatial compositing (`composite`, `composite_times`), cold pool mechanical lifting (`wlift`), space-time Hovmöller compositing (`hovmoller_composite`), and propagation velocity extraction via Multi-Angle Convolution, Ray Integration (`find_angle_by_ray_integration`), and the Ray-Gaussian Hybrid method (`find_angle_by_convo_ray_integration`). |
+| **`PyConv.composite`** | 2D/3D/4D spatial compositing around detected centers (`composite`, `composite_times`, `composite_mask`, `composite_mask_times`), cold pool mechanical lifting (`wlift`), space-time Hovmöller compositing (`hovmoller_composite`), and propagation velocity extraction via Multi-Angle Convolution and Ray Integration (`find_angle_by_ray_integration`). |
 | **`PyConv.plots`** | Publication-ready 2D maps (`map`), vertical cross-sections (`map_transect`), contour overlays (`contour`, `contourf`), PDFs/CDFs (`pdf_cdf`), multi-panel animations (`animate`), 3D interactive surfaces (`plotly_3D`), and interactive Jupyter exploration (`show_map_interactive_Jupyter`). |
 | **`PyConv.stats`** | Multi-simulation CSV loading, category grouping, cross-simulation scatter/regression plots (`plot_stat`, `stats_plot_dict`), and multi-simulation PDF/CDF comparisons (`stats_pdf`). |
 | **`PyConv.util`** | Grid geometry helpers (`dz`, `compute_cell_area`), Numba Disjoint-Set Union (DSU) 8-connectivity label merging across periodic boundaries (`merge_labels_periodic`), and input validation. |
@@ -44,18 +45,18 @@
 
 ## Installation
 
-`PyConv` requires **Python $\ge$ 3.9**. Because it relies on scientific and geospatial libraries (such as `cartopy`, `netcdf4`, `h5netcdf`, and `numba`), using **Conda** (or **Mamba**) to manage the environment is recommended, though a pure **pip** installation is also fully supported.
+`PyConv` requires **Python $\ge$ 3.9**. All required dependencies are specified in [`pyproject.toml`](pyproject.toml) and are installed automatically via `pip`.
 
-### Option 1: Using Conda (Recommended)
+### Option 1: Using Conda
 
-1. **Create and activate a new Conda environment** with compiled geospatial dependencies from `conda-forge`:
+1. **Create and activate a new Conda environment:**
 
    ```bash
-   conda create -n pyconv -c conda-forge python=3.11 cartopy netcdf4 h5netcdf numpy scipy xarray matplotlib numba jupyterlab -y
+   conda create -n pyconv python=3.11 -y
    conda activate pyconv
    ```
 
-2. **Install `PyConv`** using `pip` inside the activated Conda environment:
+2. **Install `PyConv` (and all its dependencies) using `pip`:**
 
    - **Direct installation from GitLab (HTTPS or SSH):**
      ```bash
@@ -260,7 +261,7 @@ multi_conv_offset = multi_conv_PW - multi_conv_PW.min(dim=["angle"])
 
 ### 4. Space-Time Hovmöller Composites & Propagation Velocity
 
-Track the propagation speed of convective systems around extreme precipitation centers using Lagrangian space-time Hovmöller composites and three complementary velocity estimators:
+Track the propagation speed of convective systems around extreme precipitation centers using space-time Hovmöller composites and two complementary velocity estimators (Multi-Angle 2D Gaussian Convolution and Ray Integration):
 
 ```python
 from PyConv import composite
@@ -268,7 +269,7 @@ from PyConv import composite
 # 1. Identify convective extreme centers (e.g., top 0.1% of surface precipitation)
 centers = (ds.PREC >= ds.PREC.quantile(0.999, dim=["x", "y"]))
 
-# 2. Build Lagrangian space-time Hovmöller composite (±24 timesteps, ±25 grid points)
+# 2. Build space-time Hovmöller composite (±24 timesteps, ±25 grid points)
 hov_pw, count_pw = composite.hovmoller_composite(
     field=ds.PW,
     centers=centers,
@@ -343,7 +344,7 @@ The [`tutorial/`](tutorial/) directory contains three step-by-step Jupyter Noteb
 2. **[`tutorial/tutorial_organization.ipynb`](tutorial/tutorial_organization.ipynb)** — *Quantifying Convective Aggregation and Alignment*:
    - Detecting 3D updraft cores (`updraft.updraft_alltimes`), computing $I_{\mathrm{org}}$ and $L_{\mathrm{org}}$ (`aggregation.Lorg_alltimes`), computing 2D normalized FFT autocorrelation (`autocorrelation.normalized_autocorrelation_alltimes`), and measuring convective anisotropy via multi-angle 2D Gaussian convolution (`autocorrelation.anisotropy_alltimes`).
 3. **[`tutorial/tutorial_propagation.ipynb`](tutorial/tutorial_propagation.ipynb)** — *Convective Propagation Velocity Diagnostics*:
-   - Building Lagrangian space-time Hovmöller composites (`composite.hovmoller_composite`) around precipitation extremes and comparing three propagation velocity estimation methods: Multi-Angle 2D Gaussian Convolution, Ray Integration (`find_angle_by_ray_integration`), and the Ray-Gaussian Hybrid method (`find_angle_by_convo_ray_integration`).
+   - Building space-time Hovmöller composites (`composite.hovmoller_composite`) around precipitation extremes and comparing two propagation velocity estimation methods: Multi-Angle 2D Gaussian Convolution and Ray Integration (`find_angle_by_ray_integration`).
 
 To run the tutorials locally:
 ```bash
