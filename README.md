@@ -58,13 +58,9 @@ Special thanks to Giovanni Biagioli for sharing the organization index script : 
 
 2. **Install `PyConv` (and all its dependencies) using `pip`:**
 
-   - **Direct installation from GitLab (HTTPS or SSH):**
+   - **Direct installation from GitLab:**
      ```bash
-     # Via HTTPS
      pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-
-     # Or via SSH
-     pip install git+ssh://git@gitlab.in2p3.fr/malek.segueni/PyConv.git
      ```
 
    - **Editable / Developer installation (recommended if running the tutorials or modifying code):**
@@ -146,8 +142,8 @@ help(composite.find_angle_by_ray_integration)
 ```python
 from PyConv import netcdf
 
-# Open a NetCDF file from a directory
-ds, filename = netcdf.open(file_index=0, path="tutorial/", rule="test.nc", decode_times=True)
+# Open the sample NetCDF file from the tutorial directory
+ds, filename = netcdf.open(path="tutorial/", rule="tutorial.nc")
 
 # Standardize units to SI (Pa, kg/kg, m, K)
 ds = netcdf.standardize_units(
@@ -208,7 +204,7 @@ netcdf.write_nc(Dataset=algo_all, filename="coldpool_diagnostics", savepath="./"
 
 ### 3. Convective Updrafts, Spatial Aggregation & Anisotropy
 
-Quantify convective clustering ($I_{\mathrm{org}}$, $L_{\mathrm{org}}$) and directional alignment (2D autocorrelation + multi-angle rotated Gaussian convolution):
+Quantify convective clustering ($I_{\mathrm{org}}$, $L_{\mathrm{org}}$) and directional alignment via 2D FFT autocorrelation, multi-angle rotated 2D Gaussian convolution, and periodic 1D peak fitting:
 
 ```python
 import numpy as np
@@ -222,22 +218,21 @@ UP, nUP, dUP, sUPtot, sUPavg, sUPstd = updraft.updraft_alltimes(
     dim_x=dim_x, dim_y=dim_y, dim_z=dim_z, dim_time=dim_time,
     method="Tompkins", P=P, W=ds.W, periodic=True, merge=True
 )
-
-updraft_mask_2d = (UP > 0).astype(int)
 Lorg_up, Iorg_up = aggregation.Lorg_alltimes(
-    mask=updraft_mask_2d, dim_x=dim_x, dim_time=dim_time,
+    mask=(UP > 0), dim_x=dim_x, dim_time=dim_time,
     periodic_BCs=True, periodic_zonal=False
 )
 
-# 2. Compute Precipitable Water (PW) and its normalized 2D spatial autocorrelation
+# 2. Compute Precipitable Water (PW), clip extreme quantiles, and compute 2D autocorrelation
 rho = physics.density(T=ds.TABS, P=P)
 PW = physics.precipitable_water(dim_z=dim_z, QV=ds.QV, rho=rho)
+image_PW = PW.clip(PW.quantile(0.001, dim=[dim_x, dim_y]), PW.quantile(0.999, dim=[dim_x, dim_y]))
 
 AC_PW = autocorrelation.normalized_autocorrelation_alltimes(
-    image=PW, dim_x=dim_x, dim_y=dim_y, dim_time=dim_time
+    image=image_PW, dim_x=dim_x, dim_y=dim_y, dim_time=dim_time
 )
 
-# 3. Multi-angle 2D Gaussian convolution & anisotropy fitting across 180 angles
+# 3. Multi-angle 2D Gaussian convolution & periodic 1D peak fitting across 180 angles
 theta_range_rad = np.linspace(0, np.pi, 180)
 mu = np.array([0.0, 0.0])
 sigma = np.array([[1.0, -0.985], [-0.985, 1.0]])
@@ -248,12 +243,12 @@ gauss_PW, multi_conv_PW = autocorrelation.multi_angle_convolution_alltimes(
 )
 
 multi_conv_offset = multi_conv_PW - multi_conv_PW.min(dim=["angle"])
-(fit, fit_R, fit_amp, fit_std_deg, fit_mean_deg,
- convomax, convomax_angle, align_norm, align_unnorm) = autocorrelation.anisotropy_alltimes(
+(fit, fit_R, fit_amp, fit_std_deg,
+ fit_mean_deg, convomax, convomax_angle) = autocorrelation.anisotropy_alltimes(
     dim_time=dim_time,
     multi_angle_convolution=multi_conv_offset,
     theta_range_rad=theta_range_rad,
-    fit_function="gaussian"
+    fit_function="gauss",  # "gauss", "lorentz", or "voigt"
 )
 ```
 
@@ -337,14 +332,12 @@ plots.show_map_interactive_Jupyter(
 
 ## Tutorials
 
-The [`tutorial/`](tutorial/) directory contains three step-by-step Jupyter Notebooks with sample NetCDF datasets demonstrating complete analysis and visualization pipelines:
+The [`tutorial/`](tutorial/) directory contains two step-by-step Jupyter Notebooks along with a sample NetCDF dataset ([`tutorial/tutorial.nc`](tutorial/tutorial.nc)) demonstrating complete analysis and visualization pipelines:
 
 1. **[`tutorial/tutorial_coldpool.ipynb`](tutorial/tutorial_coldpool.ipynb)** — *Cold Pool Detection Algorithm*:
    - Standardizing SI units, projecting staggered C-grid velocities (`netcdf.interp_to_grid`), running `coldpool.launch_algorithm` and `coldpool.launch_algorithm_alltimes`, and plotting mixed-layer height ($h_{\mathrm{mix}}$), cold pool depth ($h_{\mathrm{cp}}$), virtual potential temperature ($\theta_{v,\mathrm{mix}}$), and vertical lifting along gust fronts.
 2. **[`tutorial/tutorial_organization.ipynb`](tutorial/tutorial_organization.ipynb)** — *Quantifying Convective Aggregation and Alignment*:
-   - Detecting 3D updraft cores (`updraft.updraft_alltimes`), computing $I_{\mathrm{org}}$ and $L_{\mathrm{org}}$ (`aggregation.Lorg_alltimes`), computing 2D normalized FFT autocorrelation (`autocorrelation.normalized_autocorrelation_alltimes`), and measuring convective anisotropy via multi-angle 2D Gaussian convolution (`autocorrelation.anisotropy_alltimes`).
-3. **[`tutorial/tutorial_propagation.ipynb`](tutorial/tutorial_propagation.ipynb)** — *Convective Propagation Velocity Diagnostics*:
-   - Building space-time Hovmöller composites (`composite.hovmoller_composite`) around precipitation extremes and comparing two propagation velocity estimation methods: Multi-Angle 2D Gaussian Convolution and Ray Integration (`find_angle_by_ray_integration`).
+   - Detecting 3D updraft cores (`updraft.updraft_alltimes`), computing $I_{\mathrm{org}}$ and $L_{\mathrm{org}}$ (`aggregation.Lorg_alltimes`), computing 2D normalized FFT autocorrelation (`autocorrelation.normalized_autocorrelation_alltimes`), and measuring convective anisotropy via multi-angle 2D Gaussian convolution and periodic 1D peak fitting (`autocorrelation.anisotropy_alltimes`).
 
 To run the tutorials locally:
 ```bash
