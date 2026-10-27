@@ -2710,7 +2710,7 @@ def panel(
     if "cbarlabel_kw" not in map_kw:
         map_kw["cbarlabel_kw"] = {}
     if "label" not in map_kw["cbarlabel_kw"]:
-        map_kw["cbarlabel_kw"]["label"] = f"{data.attrs.get("long_name", "").strip()} [{data.attrs.get("units", "").strip()}]"
+        map_kw["cbarlabel_kw"]["label"] = f"{data.attrs.get('long_name', '').strip()} [{data.attrs.get('units', '').strip()}]"
 
     fig, ax, cbar = map(
         x=x, y=y, data=data_it,
