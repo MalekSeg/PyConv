@@ -46,7 +46,8 @@ Special thanks to Giovanni Biagioli for sharing the organization index script : 
 
 ## Installation
 
-`PyConv` requires **Python $\ge$ 3.9**. All required dependencies are specified in [`pyproject.toml`](pyproject.toml) and are installed automatically via `pip`.
+`PyConv` requires **Python $\ge$ 3.9**. All required dependencies are specified in [`pyproject.toml`](pyproject.toml) and are installed automatically via `pip`. If you already have a Python installation or
+know how to install an environment then you can skip the prerequisite step.
 
 ### Prerequisite: Installing Python (Miniforge : Python & Conda)
 
@@ -103,11 +104,10 @@ If you do not yet have `conda` or Python installed, we recommend installing **[M
 
 2. **Upgrade `pip` and install `PyConv`:**
 
-   - **Direct installation from GitLab:**
-     ```bash
-     pip install --upgrade pip
-     pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-     ```
+   ```bash
+   pip install --upgrade pip
+   pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
+   ```
 
 ---
 
