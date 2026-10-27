@@ -11,6 +11,7 @@ Special thanks to Giovanni Biagioli for sharing the organization index script : 
 
 1. [Key Features & Modules](#key-features--modules)
 2. [Installation](#installation)
+   - [Prerequisite: Installing Miniforge (Python & Conda)](#prerequisite-installing-miniforge-python--conda)
    - [Option 1: Using Conda](#option-1-using-conda)
    - [Option 2: Using Pip & Virtualenv](#option-2-using-pip--virtualenv)
 3. [Conventions & In-Code Documentation](#conventions--in-code-documentation)
@@ -46,6 +47,26 @@ Special thanks to Giovanni Biagioli for sharing the organization index script : 
 ## Installation
 
 `PyConv` requires **Python $\ge$ 3.9**. All required dependencies are specified in [`pyproject.toml`](pyproject.toml) and are installed automatically via `pip`.
+
+### Prerequisite: Installing Python (Miniforge : Python & Conda)
+
+If you do not yet have `conda` or Python installed, we recommend installing **[Miniforge](https://github.com/conda-forge/miniforge)** (a lightweight Conda installer pre-configured with `conda-forge`):
+
+- **Linux / macOS / WSL:**
+  ```bash
+  curl -L -O "https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-$(uname)-$(uname -m).sh"
+  bash "Miniforge3-$(uname)-$(uname -m).sh"
+  ```
+  Follow the prompts, then restart your terminal (or run `source ~/.bashrc` / `source ~/.zshrc`).
+
+- **Windows:**
+  Download and run the [Miniforge3 Windows Installer (.exe)](https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Windows-x86_64.exe), or install via PowerShell using `winget`:
+  ```powershell
+  winget install CondaForge.Miniforge3
+  ```
+  Once installed, open the **Miniforge Prompt** (or initialize Conda in PowerShell with `conda init powershell`).
+
+---
 
 ### Option 1: Using Conda
 
