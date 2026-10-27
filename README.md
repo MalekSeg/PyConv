@@ -69,12 +69,13 @@ If you do not yet have `conda` or Python installed, we recommend installing **[M
 ---
 
 ### Option 1: Using Conda
+**You can also just activate your own environment and skip step 1.**
 
 1. **Create and activate a new Conda environment:**
 
    ```bash
-   conda create -n pyconv python=3.11 -y
-   conda activate pyconv
+   conda create -n test_env python=3.11 -y
+   conda activate test_env
    ```
 
 2. **Install `PyConv` (and all its dependencies) using `pip`:**
@@ -83,17 +84,10 @@ If you do not yet have `conda` or Python installed, we recommend installing **[M
      ```bash
      pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
      ```
-
-   - **Editable / Developer installation (recommended if running the tutorials or modifying code):**
-     ```bash
-     git clone https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-     cd PyConv
-     pip install -e .
-     ```
-
 ---
 
 ### Option 2: Using Pip & Virtualenv
+**You can also just activate your own environment and skip step 1.**
 
 1. **Create and activate a Python virtual environment:**
 
@@ -113,14 +107,6 @@ If you do not yet have `conda` or Python installed, we recommend installing **[M
      ```bash
      pip install --upgrade pip
      pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-     ```
-
-   - **Clone and install locally (standard or editable mode):**
-     ```bash
-     git clone https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-     cd PyConv
-     pip install --upgrade pip
-     pip install -e .
      ```
 
 ---

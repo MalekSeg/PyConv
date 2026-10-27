@@ -600,15 +600,15 @@ def open_choice(
         varnames = varnames
         ds = open_and_merge(
             files={
-                varnames["P"] :  f"{path}{base}{varnames["P"]}{zone}.nc",
-                varnames["T"] :  f"{path}{base}{varnames["T"]}{zone}.nc",
-                varnames["U"] :  f"{path}{base}{varnames["U"]}{zone}.nc",
-                varnames["V"] :  f"{path}{base}{varnames["V"]}{zone}.nc",
-                varnames["W"] :  f"{path}{base}{varnames["W"]}{zone}.nc",
-                varnames["QV"] : f"{path}{base}{varnames["QV"]}{zone}.nc",
-                varnames["QR"] : f"{path}{base}{varnames["QR"]}{zone}.nc",
-                varnames["QC"] : f"{path}{base}{varnames["QC"]}{zone}.nc",
-                varnames["QI"] : f"{path}{base}{varnames["QI"]}{zone}.nc",
+                varnames["P"] :  f"{path}{base}{varnames['P']}{zone}.nc",
+                varnames["T"] :  f"{path}{base}{varnames['T']}{zone}.nc",
+                varnames["U"] :  f"{path}{base}{varnames['U']}{zone}.nc",
+                varnames["V"] :  f"{path}{base}{varnames['V']}{zone}.nc",
+                varnames["W"] :  f"{path}{base}{varnames['W']}{zone}.nc",
+                varnames["QV"] : f"{path}{base}{varnames['QV']}{zone}.nc",
+                varnames["QR"] : f"{path}{base}{varnames['QR']}{zone}.nc",
+                varnames["QC"] : f"{path}{base}{varnames['QC']}{zone}.nc",
+                varnames["QI"] : f"{path}{base}{varnames['QI']}{zone}.nc",
             },
             decode_times=decode_times
         )
@@ -646,16 +646,16 @@ def open_choice(
     elif model == "SAM/DYAMOND":
         ds = open_and_merge(
             files={
-                "PP"          : f"{path}{day}{varnames["P"]}{zone}.nc",
-                varnames["P"] : f"{path}{day}{varnames["P"]}{zone}.nc",
-                varnames["T"] : f"{path}{day}{varnames["T"]}{zone}.nc",
-                varnames["U"] : f"{path}{day}{varnames["U"]}{zone}.nc",
-                varnames["V"] : f"{path}{day}{varnames["V"]}{zone}.nc",
-                varnames["W"] : f"{path}{day}{varnames["W"]}{zone}.nc",
-                varnames["QV"]: f"{path}{day}{varnames["QV"]}{zone}.nc",
-                varnames["QR"]: f"{path}{day}{varnames["QR"]}{zone}.nc",
-                varnames["QC"]: f"{path}{day}{varnames["QC"]}{zone}.nc",
-                varnames["QI"]: f"{path}{day}{varnames["QI"]}{zone}.nc",
+                "PP"          : f"{path}{day}{varnames['P']}{zone}.nc",
+                varnames["P"] : f"{path}{day}{varnames['P']}{zone}.nc",
+                varnames["T"] : f"{path}{day}{varnames['T']}{zone}.nc",
+                varnames["U"] : f"{path}{day}{varnames['U']}{zone}.nc",
+                varnames["V"] : f"{path}{day}{varnames['V']}{zone}.nc",
+                varnames["W"] : f"{path}{day}{varnames['W']}{zone}.nc",
+                varnames["QV"]: f"{path}{day}{varnames['QV']}{zone}.nc",
+                varnames["QR"]: f"{path}{day}{varnames['QR']}{zone}.nc",
+                varnames["QC"]: f"{path}{day}{varnames['QC']}{zone}.nc",
+                varnames["QI"]: f"{path}{day}{varnames['QI']}{zone}.nc",
             },
             decode_times=decode_times
         )
