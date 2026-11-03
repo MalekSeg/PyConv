@@ -350,7 +350,6 @@ def squallorg(
     ----------
     var : float
         Variable to quantify alignment e.g.:
-        - eccentricy
         - autocorrelation alignment with gaussian convolution
 
     Lorg : float
@@ -433,7 +432,6 @@ def squallorg_alltimes(
 
     var : xr.DataArray, shape (time)
         Variable to quantify alignment e.g.:
-        - eccentricy
         - autocorrelation alignment with gaussian convolution
 
     Lorg : xr.DataArray, shape (time)

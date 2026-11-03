@@ -8,7 +8,6 @@ from scipy.signal import correlate2d, find_peaks
 from scipy.special import wofz
 import traceback
 import xarray as xr
-from skimage import measure
 import matplotlib.pyplot as plt
 from PyConv import util
 
@@ -63,21 +62,49 @@ def numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
 def compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
     """
     Computes 2D normalized autocorrelation via Fast Fourier Transform (Wiener-Khinchin theorem).
+
+    Principle
+    ---------
+    The autocorrelation at lag (dy, dx) is  AC(dy, dx) = sum_{y,x} I(y,x) * I(y+dy, x+dx).
+    Computing it directly costs O(N^2). The Wiener-Khinchin theorem says that the AC is the
+    inverse Fourier transform of the power spectrum |F|^2, where F = FFT(I). 
+    Since |F|^2 = F * conj(F) (a complex number times its conjugate is its squared modulus,
+    a real >= 0 number), this costs only O(N log N).
     """
     util.check_ndarray(image, "image", min_ndim=2, max_ndim=2)
     ny, nx = image.shape
+
+    # Zero-padding to (2ny-1, 2nx-1): the FFT is intrinsically periodic (the image is
+    # implicitly tiled). Padding with zeros avoids wrap-around so that the AC at large
+    # lags is not contaminated by the opposite side of the image.
     pad_shape = (2 * ny - 1, 2 * nx - 1)
+
+    # Remove the mean: the AC then measures spatial covariance of the anomalies,
+    # not the (huge) contribution of the mean value.
     mean_val = np.nanmean(image)
     if np.isnan(mean_val):
         raise ValueError("image is entirely NaN")
     if np.isnan(image).any():
         image = np.nan_to_num(image, nan=0.0)
     c_img = image - mean_val
+
+    # 1) FFT of the (padded) anomaly field. rfft2 is the real-input version of fft2
+    #    (keeps only half of the spectrum, the other half is its complex conjugate).
     f = sfft.rfft2(c_img, s=pad_shape)
+
+    # 2) f * conj(f) = |f|^2 : power spectrum (real, >= 0). It has no phase information,
+    #    i.e. no information on *where* structures are, only on their scales/orientations.
+    # 3) irfft2 goes back to physical space: the result is the AC for every lag, with
+    #    lag (0, 0) at index [0, 0] and negative lags wrapped at the end of the array.
+    # 4) fftshift moves the zero lag to the center of the (2ny-1, 2nx-1) array.
     full_corr = sfft.fftshift(sfft.irfft2(f * np.conj(f), s=pad_shape))
+
+    # Crop an (ny, nx) window of lags around the center (same size as the input image).
     sy = (ny - 1) // 2 if ny % 2 != 0 else ny // 2
     sx = (nx - 1) // 2 if nx % 2 != 0 else nx // 2
     autocorr = full_corr[sy:sy + ny, sx:sx + nx]
+
+    # Normalize by the maximum, which is the zero-lag value (the variance), so AC(0,0) = 1.
     max_val = np.max(autocorr)
     if max_val <= 0:
         raise ValueError("max value of autocorrelation is equal to 0")
@@ -285,155 +312,6 @@ def normalized_autocorrelation_alltimes(image: xr.DataArray,
         print(f"normalized_autocorrelation_alltimes failed\n{traceback.format_exc()}")
         return
 
-
-def eccentricity(
-        image: np.ndarray,
-        # percentile: float,
-        threshold: float,
-        verbose: bool = True,
-    ):
-    """
-    Compute the eccentricity of a image > "percentile" on image image given.
-    
-    Parameters
-    ----------
-    image : xr.DataArray, shape (y,x)
-        Autocorrelation array (2D)
-    
-    threshold : float, between 0 and 1
-        Mask percentile on image
-    
-    verbose : bool, default True,
-        If True print details.
-
-    Returns
-    -------
-    eccentricity : float
-
-    image : np.ndarray
-        Autocorrelation image.
-    """
-    util.check_type(image, (xr.DataArray, np.ndarray), "image")
-    util.check_range(threshold, 0.0, 1.0, "threshold")
-    try :
-        if verbose:
-            start_time = timeit.time()
-            print("Eccentricity...", end="\r")
-
-        image = (image >= threshold)
-        # image = (image >= np.percentile(image, percentile)
-        props = measure.regionprops(image.astype(int))
-        if len(props) == 0:
-            return 0.0, image
-        eccentricity = props[0].eccentricity
-        
-        if verbose:
-            end_time = timeit.time()
-            print("Eccentricity... Done"+
-                    f"\t({end_time - start_time:.2f}s)")
-            
-        return eccentricity, image
-    except Exception:
-        print(f"eccentricity failed\n{traceback.format_exc()}")
-        return None, None
-
-
-def eccentricity_alltimes(dim_x: str,
-                           dim_y: str,
-                           dim_time: str,
-                           image: xr.DataArray,
-                           threshold: float,
-                        #    percentile: float,
-                           verbose = True,
-                           progress_bar = True):
-    """
-    Compute the eccentricity of a image > "percentile" on image image given.
-    
-    Parameters
-    ----------
-    dim_x : str
-        Name of the x dimension.    
-    
-    dim_y : str
-        Name of the y dimension.
-
-    dim_time : str
-        Name of the time dimension.
-
-    image : xr.DataArray, shape (time, y , x)
-        Autocorrelation 3D array.
-    
-    threshold : float
-        Mask threshold on image
-    
-    verbose : bool, default True
-        If True print details.
-    
-    progress_bar : bool, default True
-        If True and verbose True print progress_bar. 
-    
-    Returns
-    -------
-    eccentricity : xr.DataArray (time)
-    
-    eccentricity_contour : xr.DataArray (time,y,x)
-        Mask contour on image image.
-    """
-    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
-    util.check_dataarray(image, "image", required_dims=[dim_x, dim_y, dim_time])
-    util.check_range(threshold, 0.0, 1.0, "threshold")
-    try :
-        x = image[dim_x]
-        y = image[dim_y]
-        time = image[dim_time]
-
-        if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(time), position=0, leave=True, desc=f"Eccentricity")
-            else:
-                start_time = timeit.time()
-                print("Eccentricity...", end="\r")
-
-        eccentricity_contour = xr.DataArray(
-            data = np.zeros((len(time), len(y), len(x)), dtype=float),
-            dims = (dim_time, dim_y, dim_x),
-            coords = {dim_time: time, dim_y: y, dim_x: x},
-            name = "eccentricity_contour",
-            attrs = {"long_name": f"Contour of {image.name} image above threshold {threshold}", 
-                     "units":""}
-            )
-        eccentricity_da = xr.DataArray(
-            data = np.zeros((len(time)), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "eccentricity",
-            attrs = {"long_name": f"Eccentricity of {image.name} image contour above threshold {threshold}", 
-                     "units":""}
-            )
-        
-        for t in range(len(time)):
-            (eccentricity_da[{dim_time: t}],
-             eccentricity_contour[{dim_time: t}]) = eccentricity(
-                image = image.isel({dim_time: t}).values,
-                threshold = threshold,
-                verbose = False,
-            )
-            if verbose and progress_bar:
-                    pbar.update(1)
-
-        if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print("Eccentricity... Done "+
-                    f"\t({end_time - start_time:.2f}s)")
-        
-        return eccentricity_da, eccentricity_contour
-    except Exception:
-        print(f"eccentricity_alltimes failed\n{traceback.format_exc()}")
-        return None, None
-    
 
 def multivariate_gaussian(pos: np.ndarray, 
                           mu: np.ndarray, 
