@@ -2,7 +2,7 @@
 
 **Python library for convective organization, cold pool diagnostics, and propagation analysis.**
 
-`PyConv` is an `xarray`-based and `numba`-accelerated Python package designed to analyze 2D/3D cloud-resolving model (CRM) simulations (such as **SAM**, **Meso-NH**, **ICON**) and observational datasets. It provides end-to-end workflows for thermodynamic diagnostics, cold pool and gust front tracking, convective updraft clustering, spatial aggregation indices, directional alignment, and space-time propagation velocity estimation.
+`PyConv` is an `xarray`-based and `numba`-accelerated Python package designed to analyze 2D/3D cloud-resolving model (CRM) simulations (such as **SAM**, **Meso-NH**, **ICON**) and observational datasets. It provides end-to-end workflows for thermodynamic diagnostics; cold pool, gust front and convective updraft detection; spatial aggregation and alignment indices; and space-time propagation velocity estimation.
 
 Special thanks to Giovanni Biagioli for sharing the organization index script : https://github.com/giobiagioli/organization_indices
 ---
@@ -32,15 +32,15 @@ Special thanks to Giovanni Biagioli for sharing the organization index script : 
 | Module | Description |
 | :--- | :--- |
 | **`PyConv.netcdf`** | NetCDF I/O utilities, multi-file merging, variable/dimension renaming, SI unit standardization (`standardize_units`), coordinate projection (`lonlat_to_xy`), and Arakawa C-grid destaggering (`interp_to_grid`). |
-| **`PyConv.physics`** | Thermodynamic and microphysical diagnostics: air density ($\rho$), Precipitable Water ($PW$), moisture standard deviation ($\sigma_{\mathrm{PW}}$), Liquid/Ice Water Path ($LWP, IWP$), surface precipitation, condensation rate, dewpoint temperature, LCL, LFC, parcel profiles, and Numba-parallelized 3D/4D `cape_cin`. |
-| **`PyConv.coldpool`** | Cold pool and gust front detection algorithm based on *Rochetin et al. (2021)* (`launch_algorithm`, `launch_algorithm_alltimes`). Diagnoses mixed-layer height ($h_{\mathrm{mix}}$), cold pool depth ($h_{\mathrm{cp}}$), gust fronts (`GUST`), cold pool cores (`COLD`), density currents (`DENS`), environmental masks (`ENV`, `OUT`), Wake Available Potential Energy (`WAPE`), theoretical spreading speed ($C^*$), density current speed ($C_{\mathrm{DENS}}$), gust front width, lifting velocity ($W_{\mathrm{GUST}}$), and 3D vorticity. |
-| **`PyConv.updraft`** | 3D convective updraft core detection (`updraft`, `updraft_alltimes`) via buoyancy/vertical velocity criteria (*Tompkins 2001*), connected-component clustering across periodic boundaries, and convective mass flux ($M_b$). |
-| **`PyConv.aggregation`** & **`PyConv.organization_indices`** | Spatial clustering metrics: Organization Index $I_{\mathrm{org}}$ (*Tompkins & Semie 2017*), characteristic organization length scale $L_{\mathrm{org}}$ (*Biagioli & Tompkins 2023*), and squall-line organization indices (`squallorg`). |
-| **`PyConv.autocorrelation`** | Fast FFT-based 2D/3D normalized spatial autocorrelation (`normalized_autocorrelation_alltimes`), Numba-accelerated multi-angle 2D Gaussian convolution (`multi_angle_convolution_alltimes`), end-to-end directional alignment diagnostics (`alignment`, `alignment_alltimes`), and periodic 1D peak fitting (`OLD_anisotropy_alltimes`). |
-| **`PyConv.composite`** | 2D/3D/4D spatial compositing around detected centers (`composite`, `composite_times`, `composite_mask`, `composite_mask_times`), cold pool mechanical lifting (`wlift`), space-time Hovmöller compositing (`hovmoller_composite`), and propagation velocity extraction from Hovmöller composites via Multi-Angle 2D Gaussian Convolution (`autocorrelation.multi_angle_convolution`, `autocorrelation.OLD_anisotropy`). |
-| **`PyConv.plots`** | Publication-ready 2D maps (`map`), vertical cross-sections (`map_transect`), contour overlays (`contour`, `contourf`), PDFs/CDFs (`pdf_cdf`), multi-panel animations (`animate`), 3D interactive surfaces (`plotly_3D`), and interactive Jupyter exploration (`show_map_interactive_Jupyter`). |
-| **`PyConv.stats`** | Multi-simulation CSV loading, category grouping, cross-simulation scatter/regression plots (`plot_stat`, `stats_plot_dict`), and multi-simulation PDF/CDF comparisons (`stats_pdf`). |
-| **`PyConv.util`** | Grid geometry helpers (`dz`, `compute_cell_area`), Numba Disjoint-Set Union (DSU) 8-connectivity label merging across periodic boundaries (`merge_labels_periodic`), and input validation. |
+| **`PyConv.physics`** | Basic thermodynamic and microphysical diagnostics: air density ($\rho$), Precipitable Water ($PW$), moisture standard deviation ($\sigma_{\mathrm{PW}}$), Liquid/Ice Water Path ($LWP, IWP$), surface precipitation, condensation rate, dewpoint temperature, LCL, LFC, parcel profiles, and Numba-parallelized 3D/4D `cape_cin`. |
+| **`PyConv.coldpool`** | Cold pool and gust front detection algorithm based on *Rochetin et al. (2021)* (`launch_algorithm`, `launch_algorithm_alltimes`). Diagnoses mixed-layer height ($h_{\mathrm{mix}}$), cold pool depth ($h_{\mathrm{cp}}$), gust fronts (`GUST`), density currents (`DENS`) mask and many more. |
+| **`PyConv.updraft`** | 3D convective updraft core detection (`updraft`, `updraft_alltimes`) via vertical velocity criteria (*Tompkins et Semie 2017*) and convective mass flux ($M_b$). |
+| **`PyConv.aggregation`** & **`PyConv.organization_indices`** | Spatial clustering metrics: Organization Index $I_{\mathrm{org}}$ (*Tompkins & Semie 2017*), characteristic organization length scale $L_{\mathrm{org}}$ (*Biagioli & Tompkins 2023*). |
+| **`PyConv.autocorrelation`** | Fast FFT-based 2D normalized spatial autocorrelation (adapted from *Abramian et al. 2022*), multi-angle 2D Gaussian convolution (`multi_angle_convolution_alltimes`), directional alignment diagnostics (`alignment`, `alignment_alltimes`). |
+| **`PyConv.composite`** | Spatial compositing around detected centers (`composite`, `composite_times`, `composite_mask`, `composite_mask_times`) and Hovmöller diagram (`hovmoller_composite`). |
+| **`PyConv.plots`** | 2D map and plots, animations and interactive Jupyter exploration (`show_map_interactive_Jupyter`). |
+| **`PyConv.stats`** | Multi-simulation CSV loading, category grouping, cross-simulation scatter plots (`plot_stat`, `stats_plot_dict`), and multi-simulation PDF/CDF (`stats_pdf`). |
+| **`PyConv.util`** | Grid geometry helpers (`dz`, `compute_cell_area`), Disjoint-Set Union (DSU) 8-connectivity label merging across periodic boundaries (`merge_labels_periodic`). |
 
 ---
 
@@ -48,9 +48,11 @@ Special thanks to Giovanni Biagioli for sharing the organization index script : 
 
 `PyConv` requires **Python $\ge$ 3.9**. All required dependencies are specified in [`pyproject.toml`](pyproject.toml) and are installed automatically via `pip`.
 
+## If you already have Python installed and know how to install an environment, skip the Prerequisite step.
+
 ### Prerequisite: Installing Python (Miniforge : Python & Conda)
 
-If you do not yet have `conda` or Python installed, we recommend installing **[Miniforge](https://github.com/conda-forge/miniforge)** (a lightweight Conda installer pre-configured with `conda-forge`):
+If you do not yet have  Python installed, we recommend installing **[Miniforge](https://github.com/conda-forge/miniforge)** (a lightweight Conda installer pre-configured with `conda-forge`):
 
 - **Linux / macOS / WSL:**
   ```bash
@@ -73,22 +75,14 @@ If you do not yet have `conda` or Python installed, we recommend installing **[M
 1. **Create and activate a new Conda environment:**
 
    ```bash
-   conda create -n pyconv python=3.11 -y
-   conda activate pyconv
+   conda create -n test_pyconv python=3.11 -y
+   conda activate test_pyconv
    ```
 
 2. **Install `PyConv` (and all its dependencies) using `pip`:**
 
-   - **Direct installation from GitLab:**
      ```bash
      pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-     ```
-
-   - **Editable / Developer installation (recommended if running the tutorials or modifying code):**
-     ```bash
-     git clone https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-     cd PyConv
-     pip install -e .
      ```
 
 ---
@@ -109,19 +103,10 @@ If you do not yet have `conda` or Python installed, we recommend installing **[M
 
 2. **Upgrade `pip` and install `PyConv`:**
 
-   - **Direct installation from GitLab:**
-     ```bash
-     pip install --upgrade pip
-     pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-     ```
-
-   - **Clone and install locally (standard or editable mode):**
-     ```bash
-     git clone https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-     cd PyConv
-     pip install --upgrade pip
-     pip install -e .
-     ```
+   ```bash
+    pip install --upgrade pip
+    pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
+    ```
 
 ---
 
