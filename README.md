@@ -36,8 +36,8 @@ Special thanks to Giovanni Biagioli for sharing the organization index script : 
 | **`PyConv.coldpool`** | Cold pool and gust front detection algorithm based on *Rochetin et al. (2021)* (`launch_algorithm`, `launch_algorithm_alltimes`). Diagnoses mixed-layer height ($h_{\mathrm{mix}}$), cold pool depth ($h_{\mathrm{cp}}$), gust fronts (`GUST`), cold pool cores (`COLD`), density currents (`DENS`), environmental masks (`ENV`, `OUT`), Wake Available Potential Energy (`WAPE`), theoretical spreading speed ($C^*$), density current speed ($C_{\mathrm{DENS}}$), gust front width, lifting velocity ($W_{\mathrm{GUST}}$), and 3D vorticity. |
 | **`PyConv.updraft`** | 3D convective updraft core detection (`updraft`, `updraft_alltimes`) via buoyancy/vertical velocity criteria (*Tompkins 2001*), connected-component clustering across periodic boundaries, and convective mass flux ($M_b$). |
 | **`PyConv.aggregation`** & **`PyConv.organization_indices`** | Spatial clustering metrics: Organization Index $I_{\mathrm{org}}$ (*Tompkins & Semie 2017*), characteristic organization length scale $L_{\mathrm{org}}$ (*Biagioli & Tompkins 2023*), and squall-line organization indices (`squallorg`). |
-| **`PyConv.autocorrelation`** | Fast FFT-based 2D/3D normalized spatial autocorrelation (`normalized_autocorrelation_alltimes`), Numba-accelerated multi-angle 2D Gaussian convolution (`multi_angle_convolution_alltimes`), and 1D peak fitting (Gaussian, Lorentzian, Voigt) to quantify directional alignment (`anisotropy_alltimes`). |
-| **`PyConv.composite`** | 2D/3D/4D spatial compositing around detected centers (`composite`, `composite_times`, `composite_mask`, `composite_mask_times`), cold pool mechanical lifting (`wlift`), space-time Hovmöller compositing (`hovmoller_composite`), and propagation velocity extraction from Hovmöller composites via Multi-Angle 2D Gaussian Convolution (`autocorrelation.multi_angle_convolution`, `autocorrelation.anisotropy`). |
+| **`PyConv.autocorrelation`** | Fast FFT-based 2D/3D normalized spatial autocorrelation (`normalized_autocorrelation_alltimes`), Numba-accelerated multi-angle 2D Gaussian convolution (`multi_angle_convolution_alltimes`), end-to-end directional alignment diagnostics (`alignment`, `alignment_alltimes`), and periodic 1D peak fitting (`OLD_anisotropy_alltimes`). |
+| **`PyConv.composite`** | 2D/3D/4D spatial compositing around detected centers (`composite`, `composite_times`, `composite_mask`, `composite_mask_times`), cold pool mechanical lifting (`wlift`), space-time Hovmöller compositing (`hovmoller_composite`), and propagation velocity extraction from Hovmöller composites via Multi-Angle 2D Gaussian Convolution (`autocorrelation.multi_angle_convolution`, `autocorrelation.OLD_anisotropy`). |
 | **`PyConv.plots`** | Publication-ready 2D maps (`map`), vertical cross-sections (`map_transect`), contour overlays (`contour`, `contourf`), PDFs/CDFs (`pdf_cdf`), multi-panel animations (`animate`), 3D interactive surfaces (`plotly_3D`), and interactive Jupyter exploration (`show_map_interactive_Jupyter`). |
 | **`PyConv.stats`** | Multi-simulation CSV loading, category grouping, cross-simulation scatter/regression plots (`plot_stat`, `stats_plot_dict`), and multi-simulation PDF/CDF comparisons (`stats_pdf`). |
 | **`PyConv.util`** | Grid geometry helpers (`dz`, `compute_cell_area`), Numba Disjoint-Set Union (DSU) 8-connectivity label merging across periodic boundaries (`merge_labels_periodic`), and input validation. |
@@ -223,9 +223,9 @@ netcdf.write_nc(Dataset=algo_all, filename="coldpool_diagnostics", savepath="./"
 
 ---
 
-### 3. Convective Updrafts, Spatial Aggregation & Anisotropy
+### 3. Convective Updrafts, Spatial Aggregation & Alignment
 
-Quantify convective clustering ($I_{\mathrm{org}}$, $L_{\mathrm{org}}$) and directional alignment via 2D FFT autocorrelation, multi-angle rotated 2D Gaussian convolution, and periodic 1D peak fitting:
+Quantify convective clustering ($I_{\mathrm{org}}$, $L_{\mathrm{org}}$) and directional alignment via 2D FFT autocorrelation and multi-angle rotated 2D Gaussian convolution (`autocorrelation.alignment_alltimes`):
 
 ```python
 import numpy as np
@@ -244,32 +244,22 @@ Lorg_up, Iorg_up = aggregation.Lorg_alltimes(
     periodic_BCs=True, periodic_zonal=False
 )
 
-# 2. Compute Precipitable Water (PW) and its normalized 2D spatial autocorrelation
+# 2. Compute Precipitable Water (PW)
 rho = physics.density(T=ds.TABS, P=P)
 PW = physics.precipitable_water(dim_z=dim_z, QV=ds.QV, rho=rho)
 
-AC_PW = autocorrelation.normalized_autocorrelation_alltimes(
-    image=PW, dim_x=dim_x, dim_y=dim_y, dim_time=dim_time
-)
-
-# 3. Multi-angle 2D Gaussian convolution & periodic 1D peak fitting across 180 angles
+# 3. End-to-end 2D autocorrelation, multi-angle 2D Gaussian convolution & alignment score
 theta_range_rad = np.linspace(0, np.pi, 180)
 mu = np.array([0.0, 0.0])
 sigma = np.array([[1.0, -0.985], [-0.985, 1.0]])
 
-gauss_PW, multi_conv_PW = autocorrelation.multi_angle_convolution_alltimes(
+(AC_PW, gauss_PW, gauss_max_PW, multi_conv_PW,
+ convomax_angle_rad_PW, convomax_PW, alignment_score_PW) = autocorrelation.alignment_alltimes(
     dim_x=dim_x, dim_y=dim_y, dim_time=dim_time,
-    autocorrelation=AC_PW, theta_range_rad=theta_range_rad, mu=mu, sigma=sigma
+    image=PW, periodic=True,
+    theta_range_rad=theta_range_rad, mu=mu, sigma=sigma
 )
-
-multi_conv_offset = multi_conv_PW - multi_conv_PW.min(dim=["angle"])
-(fit, fit_R, fit_amp, fit_std_deg,
- fit_mean_deg, convomax, convomax_angle) = autocorrelation.anisotropy_alltimes(
-    dim_time=dim_time,
-    multi_angle_convolution=multi_conv_offset,
-    theta_range_rad=theta_range_rad,
-    fit_function="gauss",  # "gauss", "lorentz", or "voigt"
-)
+convomax_angle_PW = convomax_angle_rad_PW * 180.0 / np.pi
 ```
 
 ---
@@ -317,7 +307,7 @@ gaussians, multi_conv = autocorrelation.multi_angle_convolution(
 # 4. Fit the convolution curve vs angle to get the dominant orientation in the (x, time) plane
 (fit, fit_R, fit_amplitude,
  fit_std_deg, fit_mean_deg,
- convomax, convomax_angle) = autocorrelation.anisotropy(
+ convomax, convomax_angle) = autocorrelation.OLD_anisotropy(
     multi_angle_convolution=multi_conv - multi_conv.min(),
     theta_range_rad=theta_range_rad,
     fit_function="gauss",
@@ -375,7 +365,7 @@ The [`tutorial/`](tutorial/) directory contains two step-by-step Jupyter Noteboo
 1. **[`tutorial/tutorial_coldpool.ipynb`](tutorial/tutorial_coldpool.ipynb)** — *Cold Pool Detection Algorithm*:
    - Standardizing SI units, projecting staggered C-grid velocities (`netcdf.interp_to_grid`), running `coldpool.launch_algorithm` and `coldpool.launch_algorithm_alltimes`, and plotting mixed-layer height ($h_{\mathrm{mix}}$), cold pool depth ($h_{\mathrm{cp}}$), virtual potential temperature ($\theta_{v,\mathrm{mix}}$), and vertical lifting along gust fronts.
 2. **[`tutorial/tutorial_organization.ipynb`](tutorial/tutorial_organization.ipynb)** — *Quantifying Convective Aggregation and Alignment*:
-   - Detecting 3D updraft cores (`updraft.updraft_alltimes`), computing $I_{\mathrm{org}}$ and $L_{\mathrm{org}}$ (`aggregation.Lorg_alltimes`), computing 2D normalized FFT autocorrelation (`autocorrelation.normalized_autocorrelation_alltimes`), and measuring convective alignment via multi-angle 2D Gaussian convolution and periodic 1D peak fitting (`autocorrelation.anisotropy_alltimes`).
+   - Detecting 3D updraft cores (`updraft.updraft_alltimes`), computing $I_{\mathrm{org}}$ and $L_{\mathrm{org}}$ (`aggregation.Lorg_alltimes`), computing 2D normalized FFT autocorrelation (`autocorrelation.normalized_autocorrelation_alltimes`), and measuring convective alignment via multi-angle 2D Gaussian convolution (`autocorrelation.alignment_alltimes`).
 
 ## Scientific References
 

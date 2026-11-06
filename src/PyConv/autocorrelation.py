@@ -59,9 +59,21 @@ def numba_multi_angle_conv_alltimes_nb(autocorr_3d, gaussians_3d):
     return conv_out
 
 
-def compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
+def compute_fast_autocorr_2d(image: np.ndarray, periodic: bool) -> np.ndarray:
     """
     Computes 2D normalized autocorrelation via Fast Fourier Transform (Wiener-Khinchin theorem).
+
+    Parameters
+    ----------
+    image : np.ndarray, shape (ny, nx)
+        2D field.
+
+    periodic : bool
+        If True the domain is considered periodic in x and y: circular autocorrelation
+        (no padding, every lag sums over all pixels, what leaves on one side re-enters
+        on the other).
+        If False the image is zero-padded: the autocorrelation at lag (dy, dx) only sums
+        over the pixels that overlap, so it decays artificially toward large lags.
 
     Principle
     ---------
@@ -74,11 +86,6 @@ def compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
     util.check_ndarray(image, "image", min_ndim=2, max_ndim=2)
     ny, nx = image.shape
 
-    # Zero-padding to (2ny-1, 2nx-1): the FFT is intrinsically periodic (the image is
-    # implicitly tiled). Padding with zeros avoids wrap-around so that the AC at large
-    # lags is not contaminated by the opposite side of the image.
-    pad_shape = (2 * ny - 1, 2 * nx - 1)
-
     # Remove the mean: the AC then measures spatial covariance of the anomalies,
     # not the (huge) contribution of the mean value.
     mean_val = np.nanmean(image)
@@ -88,21 +95,39 @@ def compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
         image = np.nan_to_num(image, nan=0.0)
     c_img = image - mean_val
 
-    # 1) FFT of the (padded) anomaly field. rfft2 is the real-input version of fft2
-    #    (keeps only half of the spectrum, the other half is its complex conjugate).
-    f = sfft.rfft2(c_img, s=pad_shape)
+    if periodic:
+        # Circular AC: no padding, the FFT is intrinsically periodic (the image is
+        # implicitly tiled) which is exactly what a periodic domain is.
+        # 1) FFT of the anomaly field (rfft2 = real-input FFT, keeps half of the spectrum).
+        # 2) f * conj(f) = |f|^2 : power spectrum (real, >= 0, no phase information).
+        # 3) irfft2 goes back to physical space: AC for every lag, with lag (0, 0) at
+        #    index [0, 0] and negative lags wrapped at the end of the array.
+        #    s=(ny, nx) is needed to recover the right size when nx is odd.
+        f = sfft.rfft2(c_img)
+        full_corr = sfft.irfft2(f * np.conj(f), s=(ny, nx))
+        # 4) Roll the zero lag to index ((ny-1)//2, (nx-1)//2), the same location as in
+        #    the non periodic case, so the autocorrelation is centered identically.
+        autocorr = np.roll(full_corr, ((ny - 1) // 2, (nx - 1) // 2), axis=(0, 1))
+    else:
+        # Zero-padding to (2ny-1, 2nx-1): the FFT is intrinsically periodic (the image is
+        # implicitly tiled). Padding with zeros avoids wrap-around so that the AC at large
+        # lags is not contaminated by the opposite side of the image.
+        pad_shape = (2 * ny - 1, 2 * nx - 1)
 
-    # 2) f * conj(f) = |f|^2 : power spectrum (real, >= 0). It has no phase information,
-    #    i.e. no information on *where* structures are, only on their scales/orientations.
-    # 3) irfft2 goes back to physical space: the result is the AC for every lag, with
-    #    lag (0, 0) at index [0, 0] and negative lags wrapped at the end of the array.
-    # 4) fftshift moves the zero lag to the center of the (2ny-1, 2nx-1) array.
-    full_corr = sfft.fftshift(sfft.irfft2(f * np.conj(f), s=pad_shape))
+        # 1) FFT of the (padded) anomaly field.
+        f = sfft.rfft2(c_img, s=pad_shape)
 
-    # Crop an (ny, nx) window of lags around the center (same size as the input image).
-    sy = (ny - 1) // 2 if ny % 2 != 0 else ny // 2
-    sx = (nx - 1) // 2 if nx % 2 != 0 else nx // 2
-    autocorr = full_corr[sy:sy + ny, sx:sx + nx]
+        # 2) f * conj(f) = |f|^2 : power spectrum (real, >= 0). It has no phase information,
+        #    i.e. no information on *where* structures are, only on their scales/orientations.
+        # 3) irfft2 goes back to physical space: the result is the AC for every lag, with
+        #    lag (0, 0) at index [0, 0] and negative lags wrapped at the end of the array.
+        # 4) fftshift moves the zero lag to the center of the (2ny-1, 2nx-1) array.
+        full_corr = sfft.fftshift(sfft.irfft2(f * np.conj(f), s=pad_shape))
+
+        # Crop an (ny, nx) window of lags around the center (same size as the input image).
+        sy = (ny - 1) // 2 if ny % 2 != 0 else ny // 2
+        sx = (nx - 1) // 2 if nx % 2 != 0 else nx // 2
+        autocorr = full_corr[sy:sy + ny, sx:sx + nx]
 
     # Normalize by the maximum, which is the zero-lag value (the variance), so AC(0,0) = 1.
     max_val = np.max(autocorr)
@@ -111,24 +136,34 @@ def compute_fast_autocorr_2d(image: np.ndarray) -> np.ndarray:
     return autocorr / max_val
 
 
-def compute_fast_autocorr_3d(image_3d: np.ndarray) -> np.ndarray:
+def compute_fast_autocorr_3d(image_3d: np.ndarray, periodic: bool) -> np.ndarray:
     """
     Computes batched 3D normalized autocorrelation across all timesteps via vectorized FFT.
+    See compute_fast_autocorr_2d for the meaning of `periodic` (circular AC if True,
+    zero-padded AC if False).
     """
     util.check_ndarray(image_3d, "image_3d", min_ndim=3, max_ndim=3)
     nt, ny, nx = image_3d.shape
-    pad_shape = (2 * ny - 1, 2 * nx - 1)
     means = np.nanmean(image_3d, axis=(-2, -1), keepdims=True)
     if np.isnan(image_3d).any():
         image_3d = np.nan_to_num(image_3d, nan=0.0)
     c_data = image_3d - means
-    F = sfft.rfft2(c_data, s=pad_shape, axes=(-2, -1))
-    power = F * np.conj(F)
-    full_corr = sfft.irfft2(power, s=pad_shape, axes=(-2, -1))
-    full_corr = sfft.fftshift(full_corr, axes=(-2, -1))
-    sy = (ny - 1) // 2 if ny % 2 != 0 else ny // 2
-    sx = (nx - 1) // 2 if nx % 2 != 0 else nx // 2
-    autocorr = full_corr[:, sy:sy + ny, sx:sx + nx]
+    if periodic:
+        # Circular AC (no padding), zero lag rolled to ((ny-1)//2, (nx-1)//2)
+        F = sfft.rfft2(c_data, axes=(-2, -1))
+        power = F * np.conj(F)
+        full_corr = sfft.irfft2(power, s=(ny, nx), axes=(-2, -1))
+        autocorr = np.roll(full_corr, ((ny - 1) // 2, (nx - 1) // 2), axis=(-2, -1))
+    else:
+        # Zero-padded AC
+        pad_shape = (2 * ny - 1, 2 * nx - 1)
+        F = sfft.rfft2(c_data, s=pad_shape, axes=(-2, -1))
+        power = F * np.conj(F)
+        full_corr = sfft.irfft2(power, s=pad_shape, axes=(-2, -1))
+        full_corr = sfft.fftshift(full_corr, axes=(-2, -1))
+        sy = (ny - 1) // 2 if ny % 2 != 0 else ny // 2
+        sx = (nx - 1) // 2 if nx % 2 != 0 else nx // 2
+        autocorr = full_corr[:, sy:sy + ny, sx:sx + nx]
     maxs = np.max(autocorr, axis=(-2, -1), keepdims=True)
     with np.errstate(invalid="ignore", divide="ignore"):
         autocorr = np.where(maxs > 0, autocorr / maxs, np.nan)
@@ -143,6 +178,7 @@ max_amplitude = 1 / (np.sqrt((2*np.pi)**2 * np.linalg.det(sigma)))
 
 def normalized_autocorrelation(
         image: np.array,
+        periodic: bool,
         verbose: bool = True
 ):
     """
@@ -153,6 +189,10 @@ def normalized_autocorrelation(
     ----------
     image : 2D np.array
         Data (2D) on which to perform autocorrelation.
+
+    periodic : bool
+        If True the domain is periodic: circular autocorrelation (no padding).
+        If False the image is zero-padded (regular autocorrelation).
     
     verbose : bool, default True,
         If True print details.
@@ -164,6 +204,7 @@ def normalized_autocorrelation(
     Credits : A. Hennequin, S. Abramian
     """
     util.check_type(image, (xr.DataArray, np.ndarray), "image")
+    util.check_type(periodic, (bool, np.bool_), "periodic")
     try:
         if verbose:
             start_time = timeit.time()
@@ -174,7 +215,7 @@ def normalized_autocorrelation(
 
         # Fast 2D FFT-based Autocorrelation
         img_np = image.values if hasattr(image, "values") else np.asarray(image)
-        autocorrelation = compute_fast_autocorr_2d(img_np)
+        autocorrelation = compute_fast_autocorr_2d(img_np, periodic)
         
         if verbose:
             end_time = timeit.time()
@@ -191,6 +232,7 @@ def normalized_autocorrelation_alltimes(image: xr.DataArray,
                                          dim_x: str,
                                          dim_y: str,
                                          dim_time: str,
+                                         periodic: bool,
                                          verbose = True,
                                          progress_bar = True):
     """
@@ -213,6 +255,10 @@ def normalized_autocorrelation_alltimes(image: xr.DataArray,
     dim_time : str
         Name of the time dimension.
 
+    periodic : bool
+        If True the domain is periodic: circular autocorrelation (no padding).
+        If False the images are zero-padded (regular autocorrelation).
+
     verbose : bool, default True
         If True print details.
     
@@ -226,6 +272,7 @@ def normalized_autocorrelation_alltimes(image: xr.DataArray,
     """
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
     util.check_dataarray(image, "image", required_dims=[dim_x, dim_y, dim_time])
+    util.check_type(periodic, (bool, np.bool_), "periodic")
     # =========================================================================
     # ANCIENT CODE (Kept for reference):
     # =========================================================================
@@ -288,7 +335,7 @@ def normalized_autocorrelation_alltimes(image: xr.DataArray,
         data_3d = image.transpose(dim_time, dim_y, dim_x).values.astype(np.float64)
 
         # Batch 3D FFT autocorrelation across all timesteps simultaneously
-        autocorr_data = compute_fast_autocorr_3d(data_3d)
+        autocorr_data = compute_fast_autocorr_3d(data_3d, periodic)
 
         if verbose and progress_bar:
             pbar.update(len(time))
@@ -823,7 +870,349 @@ _FIT_FUNCS = {
     "voigt": (voigt_1d, 4),         # (amp, mean, std, gamma)
 }
 
-def anisotropy(
+def alignment(
+        image: xr.DataArray,
+        dim_x: str,
+        dim_y: str,
+        periodic: bool,
+        theta_range_rad: np.ndarray,
+        mu: np.ndarray,
+        sigma: np.ndarray,
+        origin = 'lower',
+        direction = 'trigonometric',
+        verbose: bool = True,
+    ):
+    """
+    Alignment of a 2D field: computes its normalized autocorrelation, then the
+    scalar product of the autocorrelation with an elongated 2D Gaussian rotated
+    over a range of angles (see multi_angle_convolution). The angle of the maximum
+    of the convolution is the dominant orientation of the structures in the field.
+
+    Parameters
+    ----------
+    image : xr.DataArray, shape (y, x)
+        2D field. Any preprocessing (clipping, transformation...) must be done beforehand.
+
+    dim_x : str
+        Name of the x dimension.
+
+    dim_y : str
+        Name of the y dimension.
+
+    periodic : bool
+        If True the domain is periodic: circular autocorrelation.
+        If False the image is zero-padded (regular autocorrelation).
+
+    theta_range_rad : np.ndarray
+        Angles [rad] of the Gaussian filter, between 0 and pi.
+
+    mu : np.ndarray
+        1D vector of size 2 with x mean and y mean of the Gaussian.
+
+    sigma : np.ndarray
+        2*2 covariance matrix (between x and y) of the Gaussian.
+
+    origin : str
+        see "convolution_with_gaussian" function for more details
+
+    direction : str
+        see "convolution_with_gaussian" function for more details
+
+    verbose : bool, default True
+        If True print details.
+
+    Returns
+    -------
+    autocorrelation : xr.DataArray, shape (y, x)
+        Normalized autocorrelation field, same dims and coords as input.
+
+    gaussians : xr.DataArray, shape (angle, y, x)
+        Gaussian filter for every angle in theta_range_rad.
+
+    gaussian_max : xr.DataArray, shape (y, x)
+        Gaussian filter at the angle of the convolution maximum.
+
+    convolution : xr.DataArray, shape (angle)
+        Scalar product between the autocorrelation and the Gaussian, for every angle.
+
+    convolution_max_angle : xr.DataArray (scalar)
+        Angle [rad] of the convolution maximum.
+
+    convolution_max : xr.DataArray (scalar)
+        Value of the convolution maximum.
+
+    alignment_score : xr.DataArray (scalar)
+        Normalized alignment score (C_max - C_min) / mean(gaussian_max).
+    """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
+    util.check_dataarray(image, "image", required_dims=[dim_x, dim_y])
+    util.check_type(periodic, (bool, np.bool_), "periodic")
+    util.check_type(theta_range_rad, (xr.DataArray, np.ndarray, list, tuple), "theta_range_rad")
+    try:
+        if image.ndim != 2:
+            raise ValueError("image must be a 2D xr.DataArray (y, x)")
+        if verbose:
+            start_time = timeit.time()
+            print("Alignment...", end="\r")
+
+        x = image[dim_x]
+        y = image[dim_y]
+        theta = np.asarray(theta_range_rad, dtype=float)
+        name = image.name if image.name else "field"
+
+        # 1) Normalized autocorrelation, array ordered (y, x)
+        img_np = image.transpose(dim_y, dim_x).values.astype(np.float64)
+        autocorr_np = compute_fast_autocorr_2d(img_np, periodic)
+
+        # 2) Convolution with the Gaussian rotated over all angles
+        gaussians_np, convolution_np = multi_angle_convolution(
+            autocorrelation = autocorr_np,
+            theta_range_rad = theta,
+            mu              = mu,
+            sigma           = sigma,
+            origin          = origin,
+            direction       = direction,
+        )
+        if gaussians_np is None:
+            raise RuntimeError("multi_angle_convolution failed")
+
+        # 3) Maximum of the convolution
+        imax = int(np.argmax(convolution_np))
+
+        autocorrelation = xr.DataArray(
+            data = autocorr_np,
+            dims = (dim_y, dim_x),
+            coords = {dim_y: y, dim_x: x},
+            name = f"Autocorr_{name}",
+            attrs = {"long_name": f"Autocorrelation from {name} map", "units": ""},
+        )
+        gaussians = xr.DataArray(
+            data = gaussians_np,
+            dims = ("angle", dim_y, dim_x),
+            coords = {"angle": theta, dim_y: y, dim_x: x},
+            name = "Gaussians",
+            attrs = {"long_name": "Gaussians along angles", "units": ""},
+        )
+        gaussian_max = gaussians.isel(angle=imax, drop=True).rename("Gaussian_max")
+        gaussian_max.attrs = {"long_name": "Gaussian at the convolution maximum angle", "units": ""}
+        convolution = xr.DataArray(
+            data = convolution_np,
+            dims = ("angle",),
+            coords = {"angle": theta},
+            name = f"Convolution_{name}",
+            attrs = {"long_name": f"Convolution between Autocorr_{name} and gaussian along angles",
+                     "units": ""},
+        )
+        convolution_max_angle = xr.DataArray(
+            data = float(theta[imax]),
+            name = f"Convolution_max_angle_{name}",
+            attrs = {"long_name": "Angle of the convolution maximum", "units": "rad"},
+        )
+        convolution_max = xr.DataArray(
+            data = float(convolution_np[imax]),
+            name = f"Convolution_max_{name}",
+            attrs = {"long_name": "Value of the convolution maximum", "units": ""},
+        )
+        g_mean = float(np.mean(gaussians_np[imax]))
+        score_val = float((convolution_np[imax] - np.min(convolution_np)) / g_mean) if g_mean > 0 else np.nan
+        alignment_score = xr.DataArray(
+            data = score_val,
+            name = f"Alignment_score_{name}",
+            attrs = {"long_name": "Normalized alignment score (C_max - C_min) / mean(Gaussian_max)", "units": ""},
+        )
+
+        if verbose:
+            end_time = timeit.time()
+            print("Alignment... Done" + f"\t({end_time - start_time:.2f}s)")
+
+        return (autocorrelation, gaussians, gaussian_max,
+                convolution, convolution_max_angle, convolution_max,
+                alignment_score)
+    except Exception:
+        print(f"alignment failed\n{traceback.format_exc()}")
+        return None, None, None, None, None, None, None
+
+
+def alignment_alltimes(
+        image: xr.DataArray,
+        dim_x: str,
+        dim_y: str,
+        dim_time: str,
+        periodic: bool,
+        theta_range_rad: np.ndarray,
+        mu: np.ndarray,
+        sigma: np.ndarray,
+        origin = 'lower',
+        direction = 'trigonometric',
+        verbose: bool = True,
+        progress_bar: bool = True,
+    ):
+    """
+    Alignment of a 3D (time, y, x) field across all timesteps: computes its
+    normalized 2D autocorrelation at each timestep (vectorized 3D FFT), then the
+    scalar product with an elongated 2D Gaussian rotated over all angles in
+    theta_range_rad (Numba parallel), and extracts the maximum convolution value
+    and angle at each timestep.
+
+    Parameters
+    ----------
+    image : xr.DataArray, shape (time, y, x)
+        3D field with dimensions (dim_time, dim_y, dim_x).
+
+    dim_x : str
+        Name of the x dimension.
+
+    dim_y : str
+        Name of the y dimension.
+
+    dim_time : str
+        Name of the time dimension.
+
+    periodic : bool
+        If True the domain is periodic: circular autocorrelation.
+        If False the images are zero-padded (regular autocorrelation).
+
+    theta_range_rad : np.ndarray
+        Angles [rad] of the Gaussian filter, between 0 and pi.
+
+    mu : np.ndarray
+        1D vector of size 2 with x mean and y mean of the Gaussian.
+
+    sigma : np.ndarray
+        2*2 covariance matrix (between x and y) of the Gaussian.
+
+    origin : str
+        see "convolution_with_gaussian" function for more details
+
+    direction : str
+        see "convolution_with_gaussian" function for more details
+
+    verbose : bool, default True
+        If True print details.
+
+    progress_bar : bool, default True
+        If True and verbose True print progress_bar.
+
+    Returns
+    -------
+    autocorrelation : xr.DataArray, shape (time, y, x)
+        Normalized autocorrelation field for each timestep.
+
+    gaussians : xr.DataArray, shape (angle, y, x)
+        Gaussian filter for every angle in theta_range_rad.
+
+    gaussian_max : xr.DataArray, shape (time, y, x)
+        Gaussian filter at the angle of the convolution maximum for each timestep.
+
+    convolution : xr.DataArray, shape (time, angle)
+        Scalar product between the autocorrelation and the Gaussian, for every angle and timestep.
+
+    convolution_max_angle : xr.DataArray, shape (time)
+        Angle [rad] of the convolution maximum for each timestep.
+
+    convolution_max : xr.DataArray, shape (time)
+        Value of the convolution maximum for each timestep.
+
+    alignment_score : xr.DataArray, shape (time)
+        Normalized alignment score (C_max - C_min) / mean(gaussian_max) for each timestep.
+    """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
+    util.check_dataarray(image, "image", required_dims=[dim_x, dim_y, dim_time])
+    util.check_type(periodic, (bool, np.bool_), "periodic")
+    util.check_type(theta_range_rad, (xr.DataArray, np.ndarray, list, tuple), "theta_range_rad")
+    try:
+        if verbose:
+            start_time = timeit.time()
+            print("Alignment alltimes...", end="\r")
+
+        x = image[dim_x]
+        y = image[dim_y]
+        time = image[dim_time]
+        theta = np.asarray(theta_range_rad, dtype=float)
+        name = image.name if image.name else "field"
+
+        # 1) Normalized autocorrelation across all timesteps
+        autocorrelation = normalized_autocorrelation_alltimes(
+            image        = image,
+            dim_x        = dim_x,
+            dim_y        = dim_y,
+            dim_time     = dim_time,
+            periodic     = periodic,
+            verbose      = False,
+            progress_bar = False,
+        )
+        if autocorrelation is None:
+            raise RuntimeError("normalized_autocorrelation_alltimes failed")
+
+        # 2) Multi-angle Gaussian convolution across all timesteps
+        gaussians, convolution = multi_angle_convolution_alltimes(
+            dim_x           = dim_x,
+            dim_y           = dim_y,
+            dim_time        = dim_time,
+            autocorrelation = autocorrelation,
+            theta_range_rad = theta,
+            mu              = mu,
+            sigma           = sigma,
+            origin          = origin,
+            direction       = direction,
+            verbose         = False,
+            progress_bar    = False,
+        )
+        if gaussians is None or convolution is None:
+            raise RuntimeError("multi_angle_convolution_alltimes failed")
+
+        # 3) Maximum of the convolution per timestep
+        conv_np = convolution.values
+        imax = np.argmax(conv_np, axis=-1)
+        max_angles = theta[imax]
+        max_vals = np.max(conv_np, axis=-1)
+
+        gaussian_max_np = gaussians.values[imax]
+        gaussian_max = xr.DataArray(
+            data   = gaussian_max_np,
+            dims   = (dim_time, dim_y, dim_x),
+            coords = {dim_time: time, dim_y: y, dim_x: x},
+            name   = f"Gaussian_max_{name}",
+            attrs  = {"long_name": "Gaussian at the convolution maximum angle", "units": ""},
+        )
+        convolution_max_angle = xr.DataArray(
+            data   = max_angles,
+            dims   = (dim_time,),
+            coords = {dim_time: time},
+            name   = f"Convolution_max_angle_{name}",
+            attrs  = {"long_name": "Angle of the convolution maximum", "units": "rad"},
+        )
+        convolution_max = xr.DataArray(
+            data   = max_vals,
+            dims   = (dim_time,),
+            coords = {dim_time: time},
+            name   = f"Convolution_max_{name}",
+            attrs  = {"long_name": "Value of the convolution maximum", "units": ""},
+        )
+        min_vals = np.min(conv_np, axis=-1)
+        g_means = np.mean(gaussian_max_np, axis=(-2, -1))
+        score_vals = np.where(g_means > 0, (max_vals - min_vals) / g_means, np.nan)
+        alignment_score = xr.DataArray(
+            data   = score_vals,
+            dims   = (dim_time,),
+            coords = {dim_time: time},
+            name   = f"Alignment_score_{name}",
+            attrs  = {"long_name": "Normalized alignment score (C_max - C_min) / mean(Gaussian_max)", "units": ""},
+        )
+
+        if verbose:
+            end_time = timeit.time()
+            print("Alignment alltimes... Done" + f"\t({end_time - start_time:.2f}s)")
+
+        return (autocorrelation, gaussians, gaussian_max,
+                convolution, convolution_max_angle, convolution_max,
+                alignment_score)
+    except Exception:
+        print(f"alignment_alltimes failed\n{traceback.format_exc()}")
+        return None, None, None, None, None, None, None
+
+
+def OLD_anisotropy(
         multi_angle_convolution: np.ndarray,
         theta_range_rad: np.ndarray,
         fit_function: str = "gauss",
@@ -1012,7 +1401,7 @@ def anisotropy(
         return empty_return
 
 
-def anisotropy_alltimes(
+def OLD_anisotropy_alltimes(
         dim_time: str,
         multi_angle_convolution: xr.DataArray,
         theta_range_rad: np.ndarray,
@@ -1150,7 +1539,7 @@ def anisotropy_alltimes(
              fit_std_deg[{dim_time: t}],
              fit_mean_deg[{dim_time: t}],
              convomax[{dim_time: t}],
-             convomax_angle[{dim_time: t}]) = anisotropy(
+             convomax_angle[{dim_time: t}]) = OLD_anisotropy(
                  multi_angle_convolution = multi_angle_convolution.isel({dim_time: t}).values,
                  theta_range_rad = theta_range_rad,
                  fit_function = fit_function,
