@@ -232,20 +232,26 @@ Lorg_up, Iorg_up = aggregation.Lorg_alltimes(
     periodic_BCs=True, periodic_zonal=False
 )
 
-# 2. Compute Precipitable Water (PW)
+# 2. Compute Precipitable Water (PW) and floor at the 80th percentile
 rho = physics.density(T=ds.TABS, P=P)
 PW = physics.precipitable_water(dim_z=dim_z, QV=ds.QV, rho=rho)
+image_PW = PW.clip(
+    PW.quantile(0.80, dim=[dim_x, dim_y]),
+    PW.quantile(0.999, dim=[dim_x, dim_y]),
+)
 
 # 3. End-to-end 2D autocorrelation, multi-angle 2D Gaussian convolution & alignment score
 theta_range_rad = np.linspace(0, np.pi, 180)
 mu = np.array([0.0, 0.0])
 sigma = np.array([[1.0, -0.985], [-0.985, 1.0]])
+gaussian_length = [-1, 1]
 
 (AC_PW, gauss_PW, gauss_max_PW, multi_conv_PW,
  convomax_angle_rad_PW, convomax_PW, alignment_score_PW) = autocorrelation.alignment_alltimes(
     dim_x=dim_x, dim_y=dim_y, dim_time=dim_time,
-    image=PW, periodic=True,
-    theta_range_rad=theta_range_rad, mu=mu, sigma=sigma
+    image=image_PW, periodic=True,
+    theta_range_rad=theta_range_rad, mu=mu, sigma=sigma,
+    gaussian_length=gaussian_length,
 )
 convomax_angle_PW = convomax_angle_rad_PW * 180.0 / np.pi
 ```
@@ -284,14 +290,17 @@ hov_anom = hov_anom.where(~is_core, 0.0)
 mu = np.array([0.0, 0.0])
 sigma = np.array([[1.0, -0.985], [-0.985, 1.0]])
 theta_range_rad = np.linspace(0, np.pi, 180)
+gaussian_length = [-1, 1]
 
 gaussians, multi_conv = autocorrelation.multi_angle_convolution(
     autocorrelation=hov_anom,
     theta_range_rad=theta_range_rad,
     mu=mu,
     sigma=sigma,
+    gaussian_length=gaussian_length,
 )
-
+convomax = float(multi_conv.max())
+convomax_angle = float(theta_range_rad[int(multi_conv.argmax())] * 180.0 / np.pi)
 ```
 
 ---
