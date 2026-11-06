@@ -82,6 +82,7 @@ If you do not yet have  Python installed, we recommend installing **[Miniforge](
 2. **Install `PyConv` (and all its dependencies) using `pip`:**
 
      ```bash
+     pip install --upgrade pip
      pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
      ```
 
@@ -93,12 +94,12 @@ If you do not yet have  Python installed, we recommend installing **[Miniforge](
 
    ```bash
    # Linux / macOS
-   python3 -m venv .venv
-   source .venv/bin/activate
+   python3 -m venv .test_pyconv
+   source .test_pyconv/bin/activate
 
    # Windows (PowerShell)
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
+   python -m venv .test_pyconv
+   .\.test_pyconv\Scripts\Activate.ps1
    ```
 
 2. **Upgrade `pip` and install `PyConv`:**
@@ -134,8 +135,8 @@ help(autocorrelation.multi_angle_convolution)
    - Coordinates ($x, y, z$) in $\mathrm{m}$ and velocities ($U, V, W$) in $\mathrm{m/s}$
    - Use `netcdf.standardize_units()` upon loading datasets to convert units automatically.
 2. **Single-Timestep vs. Multi-Timestep Functions**:
-   - `<function>(...)` operates on a single timestep (2D horizontal or 3D spatial array).
-   - `<function>_alltimes(...)` operates across all timesteps (3D or 4D array along `dim_time`), utilizing vectorized FFTs, Numba parallel loops, or `tqdm` progress bars.
+   - most `<function>(...)` operate on a single timestep (2D horizontal or 3D spatial array).
+   - every `<function>_alltimes(...)` operate across all timesteps (3D or 4D array along `dim_time`), using vectorized FFTs, Numba parallel loops.
 3. **Staggered Grids & Periodic Boundaries**:
    - Functions natively account for **Arakawa C-grids** (`grid_staggered=True`, `xgrid_position="edge"`, `ygrid_position="edge"`, `zgrid_position="interface"`) and **doubly periodic domains** (`periodic=True`).
 
@@ -143,7 +144,7 @@ help(autocorrelation.multi_angle_convolution)
 
 ## Quick-Start Usage Examples
 
-### 1. Data Loading, SI Unit Standardization & Grid Destaggering
+### 1. Data Loading, SI Unit Standardization
 
 ```python
 from PyConv import netcdf
@@ -163,8 +164,10 @@ ds = netcdf.standardize_units(
     },
     verbose=True,
 )
+```
 
-# Optional: Project staggered Arakawa C-grid velocities onto cell centers for visualization
+Optional: Project staggered Arakawa C-grid velocities onto cell centers
+```python
 ds["U_mid"] = netcdf.interp_to_grid(ds.U, dim="x", periodic=True)
 ds["V_mid"] = netcdf.interp_to_grid(ds.V, dim="y", periodic=True)
 ds["W_mid"] = netcdf.interp_to_grid(ds.W, dim="z", periodic=False)
@@ -174,7 +177,7 @@ ds["W_mid"] = netcdf.interp_to_grid(ds.W, dim="z", periodic=False)
 
 ### 2. Cold Pool & Gust Front Detection
 
-Based on *Rochetin et al. (2021)*, `coldpool.launch_algorithm` (single timestep) and `coldpool.launch_algorithm_alltimes` (full time series) compute boundary-layer mixed-layer depth ($h_{\mathrm{mix}}$), cold pool height ($h_{\mathrm{cp}}$), gust front masks (`GUST`), cold pool masks (`COLD`), and labeled density currents (`DENS`):
+Based on *Rochetin et al. (2021)*, `coldpool.launch_algorithm` (single timestep) and `coldpool.launch_algorithm_alltimes` (full time series) compute boundary-layer mixed-layer depth ($h_{\mathrm{mix}}$), cold pool height ($h_{\mathrm{cp}}$), gust front masks (`GUST`), cold pool masks (`COLD`), and labeled density currents mask (`DENS`):
 
 ```python
 from PyConv import coldpool, netcdf
@@ -198,10 +201,10 @@ algo_all = coldpool.launch_algorithm_alltimes(
     zgrid_position="midpoint",
     verbose=True,
 )
+```
 
-# Inspect output variables: hmix, hcp, theta_v_mix, hadv_thtv_mix, divUV_mix, GUST, ENV, COLD, DENS, nDENS, OUT
-print(algo_all)
-
+Optional: save diagnostics in NetCDF
+```python
 # Save diagnostics to NetCDF
 netcdf.write_nc(Dataset=algo_all, filename="coldpool_diagnostics", savepath="./", erase=True)
 ```
@@ -210,7 +213,7 @@ netcdf.write_nc(Dataset=algo_all, filename="coldpool_diagnostics", savepath="./"
 
 ### 3. Convective Updrafts, Spatial Aggregation & Alignment
 
-Quantify convective clustering ($I_{\mathrm{org}}$, $L_{\mathrm{org}}$) and directional alignment via 2D FFT autocorrelation and multi-angle rotated 2D Gaussian convolution (`autocorrelation.alignment_alltimes`):
+Quantify convective clustering (`aggregation.Lorg_alltimes`) and directional alignment via 2D FFT autocorrelation and multi-angle rotated 2D Gaussian convolution (`autocorrelation.alignment_alltimes`):
 
 ```python
 import numpy as np
@@ -251,13 +254,13 @@ convomax_angle_PW = convomax_angle_rad_PW * 180.0 / np.pi
 
 ### 4. Space-Time Hovmöller Composites & Propagation Velocity
 
-Track the propagation speed of convective systems around extreme precipitation centers using space-time Hovmöller composites and a velocity estimators (Multi-Angle 2D Gaussian Convolution):
+Able to estimate the speed of a given fields around given center points on average. Here is an example with precipitable water evolution through the x axis relative to precipitation extremes points:
 
 ```python
 import numpy as np
 from PyConv import composite, autocorrelation
 
-# 1. Identify convective extreme centers (e.g., top 0.1% of surface precipitation)
+# 1. Define center points as the 0.1% most extreme precipitations
 centers = (ds.PREC >= ds.PREC.quantile(0.999, dim=["x", "y"]))
 
 # 2. Build space-time Hovmöller composite (±24 timesteps, ±25 grid points)
@@ -289,20 +292,6 @@ gaussians, multi_conv = autocorrelation.multi_angle_convolution(
     sigma=sigma,
 )
 
-# 4. Fit the convolution curve vs angle to get the dominant orientation in the (x, time) plane
-(fit, fit_R, fit_amplitude,
- fit_std_deg, fit_mean_deg,
- convomax, convomax_angle) = autocorrelation.OLD_anisotropy(
-    multi_angle_convolution=multi_conv - multi_conv.min(),
-    theta_range_rad=theta_range_rad,
-    fit_function="gauss",
-)
-
-# 5. Convert the angle to a propagation velocity: v = Dx / (Dt * tan(angle))
-Dx = abs(float(hov_pw["x"][-1] - hov_pw["x"][0]))        # [km]
-Dt = abs(float(hov_pw["time"][-1] - hov_pw["time"][0]))  # [h]
-velocity = Dx / (Dt * np.tan(np.radians(fit_mean_deg)))
-print(f"Propagation Velocity: {velocity:+.2f} km/h (fit R2: {fit_R:.2f})")
 ```
 
 ---
@@ -347,22 +336,24 @@ plots.show_map_interactive_Jupyter(
 
 The [`tutorial/`](tutorial/) directory contains two step-by-step Jupyter Notebooks along with a sample NetCDF dataset ([`tutorial/tutorial.nc`](tutorial/tutorial.nc)) demonstrating complete analysis and visualization pipelines:
 
-1. **[`tutorial/tutorial_coldpool.ipynb`](tutorial/tutorial_coldpool.ipynb)** — *Cold Pool Detection Algorithm*:
-   - Standardizing SI units, projecting staggered C-grid velocities (`netcdf.interp_to_grid`), running `coldpool.launch_algorithm` and `coldpool.launch_algorithm_alltimes`, and plotting mixed-layer height ($h_{\mathrm{mix}}$), cold pool depth ($h_{\mathrm{cp}}$), virtual potential temperature ($\theta_{v,\mathrm{mix}}$), and vertical lifting along gust fronts.
+1. **[`tutorial/tutorial_coldpool.ipynb`](tutorial/tutorial_coldpool.ipynb)** — *Cold Pool Detection Algorithm*
+   - Characterization of cold pools, density currents and computing different fields with *Rochetin et al. 2021* methodology.
 2. **[`tutorial/tutorial_organization.ipynb`](tutorial/tutorial_organization.ipynb)** — *Quantifying Convective Aggregation and Alignment*:
-   - Detecting 3D updraft cores (`updraft.updraft_alltimes`), computing $I_{\mathrm{org}}$ and $L_{\mathrm{org}}$ (`aggregation.Lorg_alltimes`), computing 2D normalized FFT autocorrelation (`autocorrelation.normalized_autocorrelation_alltimes`), and measuring convective alignment via multi-angle 2D Gaussian convolution (`autocorrelation.alignment_alltimes`).
+   - Computing the aggregation index *Lorg* from *Biagioli and Tompkins 2023*
+   - Computing the alignment score from *Segueni and al. in prep*
 
 ## Scientific References
 
-- **Cold Pool & Gust Front Detection**: Rochetin, N., Hohenegger, C., & Touzé, B. (2021). *Cold pool dynamics and their impact on convective organization*. Journal of the Atmospheric Sciences.
-- **Updraft Core Detection**: Tompkins, A. M. (2001). *Organization of tropical convection in low vertical wind shears: The role of cold pools*. Journal of the Atmospheric Sciences, 58(13), 1650–1672.
-- **Organization Index ($I_{\mathrm{org}}$)**: Tompkins, A. M., & Semie, A. G. (2017). *Organization of tropical convection in low vertical wind shears: Role of updraft entrainment*. Journal of Advances in Modeling Earth Systems, 9(2), 1046–1068.
-- **Organization Length Scale ($L_{\mathrm{org}}$)**: Biagioli, G., & Tompkins, A. M. (2023). *Dimensionless parameters for convective self-aggregation*. Journal of Advances in Modeling Earth Systems.
-- **Thermodynamic Relationships**: Bolton, D. (1980). *The computation of equivalent potential temperature*. Monthly Weather Review, 108(7), 1046–1053.
+- **Cold Pool & Gust Front Detection**: Rochetin, N., Hohenegger, C., & Touzé, B. (2021). *Cold pool dynamics and their impact on convective organization*. Journal of the Atmospheric Sciences
+- **Updraft Core Detection**: Tompkins, A. M., Semie, A. G. (2017). *Organization of tropical convection in low vertical wind shears: The role of cold pools*. Journal of the Atmospheric Sciences
+- **Organization Index ($I_{\mathrm{org}}$)**: Tompkins, A. M., & Semie, A. G. (2017). *Organization of tropical convection in low vertical wind shears: Role of updraft entrainment*. Journal of Advances in Modeling Earth Systems
+- **Organization Length Scale ($L_{\mathrm{org}}$)**: Biagioli, G., & Tompkins, A. M. (2023). *Dimensionless parameters for convective self-aggregation*. Journal of Advances in Modeling Earth Systems
+<!-- - **Alignment Score**: Segueni, M., Risi, C., Rochetin, N. (2026). *Can We Predict the Occurrence and Propagation Speed of Squall Lines From Wind Profiles and Cold Pool Properties? Object-Oriented Study With a Cloud-Resolving Model*. Journal of Advances in Modeling Earth Systems -->
+- **Thermodynamic Relationships**: Bolton, D. (1980). *The computation of equivalent potential temperature*. Monthly Weather Review
 
 ---
 
 ## License & Contact
 
-- **Author**: Malek Segueni ([malek.segueni@lmd.ipsl.fr](mailto:malek.segueni@lmd.ipsl.fr)) — Laboratoire de Météorologie Dynamique (LMD / IPSL)
+- **Author**: Malek Segueni ([malek.segueni@lmd.ipsl.fr](mailto:malek.segueni@lmd.ipsl.fr)) — Laboratoire de Météorologie Dynamique (LMD / IPSL / Sorbonne Université)
 - **License**: Distributed under the **MIT License**. See [`pyproject.toml`](pyproject.toml) for package metadata.

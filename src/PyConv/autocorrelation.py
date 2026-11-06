@@ -491,7 +491,7 @@ def convolution_with_gaussian(
         sigma: np.ndarray, 
         origin = 'lower', 
         direction = 'trigonometric', 
-        gaussian_length = [-3, 3],
+        gaussian_length = [-1, 1],
         plot_gaussian = False,
         cmap="seismic",
     ):
@@ -561,8 +561,9 @@ def convolution_with_gaussian(
                                                         +'(top right, bottom right) are not currently supported.')
         length = autocorrelation.shape[1]
         width = autocorrelation.shape[0]
-        x = np.linspace(gaussian_length[0], gaussian_length[1], length)
-        y = np.linspace(gaussian_length[0], gaussian_length[1], width)
+        # [-1, 1] maps to [-3, 3] (full domain); [-0.5, 0.5] maps to [-6, 6] (half length, 1/4 domain area)
+        x = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], length)
+        y = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], width)
         x, y = np.meshgrid(x, y)
         
         # positions will store x,y coordinates of desired points
@@ -610,7 +611,7 @@ def multi_angle_convolution(
         sigma: np.ndarray, 
         origin = 'lower', 
         direction = 'trigonometric',
-        gaussian_length = [-3, 3],
+        gaussian_length = [-1, 1],
     ):
     """
     Computes the convolution between a 2D autocorrelated image e.g. the variable data
@@ -637,9 +638,9 @@ def multi_angle_convolution(
     direction : str
         see "convolution_with_gaussian" function for more details
 
-    gaussian_length : list or tuple of 2 floats, default [-3, 3]
-        Bounds of the normalized grid over which the 2D Gaussian is evaluated
-        (e.g. [-3, 3] spans the full domain; [-6, 6] makes the Gaussian half as long).
+    gaussian_length : list or tuple of 2 floats, default [-1, 1]
+        Relative extent of the 2D Gaussian wrt the domain: [-1, 1] spans the full
+        domain; [-0.5, 0.5] spans half the domain length (1/4 of the domain area).
     
     Returns
     -------
@@ -654,8 +655,9 @@ def multi_angle_convolution(
         # Precompute the stack of rotated Gaussians
         length = autocorrelation.shape[1]
         width = autocorrelation.shape[0]
-        x = np.linspace(gaussian_length[0], gaussian_length[1], length)
-        y = np.linspace(gaussian_length[0], gaussian_length[1], width)
+        # [-1, 1] maps to [-3, 3] (full domain); [-0.5, 0.5] maps to [-6, 6] (half length, 1/4 domain area)
+        x = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], length)
+        y = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], width)
         xx, yy = np.meshgrid(x, y)
         positions = np.empty(xx.shape + (2,))
         positions[:, :, 0] = xx
@@ -704,7 +706,7 @@ def multi_angle_convolution_alltimes(
         sigma: np.ndarray, 
         origin = 'lower', 
         direction = 'trigonometric',
-        gaussian_length = [-3, 3],
+        gaussian_length = [-1, 1],
         verbose = True,
         progress_bar = True
     ):
@@ -743,9 +745,9 @@ def multi_angle_convolution_alltimes(
     direction : str
         see "convolution_with_gaussian" function for more details
 
-    gaussian_length : list or tuple of 2 floats, default [-3, 3]
-        Bounds of the normalized grid over which the 2D Gaussian is evaluated
-        (e.g. [-3, 3] spans the full domain; [-6, 6] makes the Gaussian half as long).
+    gaussian_length : list or tuple of 2 floats, default [-1, 1]
+        Relative extent of the 2D Gaussian wrt the domain: [-1, 1] spans the full
+        domain; [-0.5, 0.5] spans half the domain length (1/4 of the domain area).
     
     verbose : bool, default True
         If True print details.
@@ -775,8 +777,9 @@ def multi_angle_convolution_alltimes(
         # Precompute the stack of rotated Gaussians once (shape: n_angles, len(y), len(x))
         length = len(x)
         width = len(y)
-        xx = np.linspace(gaussian_length[0], gaussian_length[1], length)
-        yy = np.linspace(gaussian_length[0], gaussian_length[1], width)
+        # [-1, 1] maps to [-3, 3] (full domain); [-0.5, 0.5] maps to [-6, 6] (half length, 1/4 domain area)
+        xx = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], length)
+        yy = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], width)
         xx_mesh, yy_mesh = np.meshgrid(xx, yy)
         positions = np.empty(xx_mesh.shape + (2,))
         positions[:, :, 0] = xx_mesh
@@ -891,7 +894,7 @@ def alignment(
         sigma: np.ndarray,
         origin = 'lower',
         direction = 'trigonometric',
-        gaussian_length = [-3, 3],
+        gaussian_length = [-1, 1],
         verbose: bool = True,
     ):
     """
@@ -1061,7 +1064,7 @@ def alignment_alltimes(
         sigma: np.ndarray,
         origin = 'lower',
         direction = 'trigonometric',
-        gaussian_length = [-3, 3],
+        gaussian_length = [-1, 1],
         verbose: bool = True,
         progress_bar: bool = True,
     ):
