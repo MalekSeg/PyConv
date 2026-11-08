@@ -131,7 +131,7 @@ help(autocorrelation.multi_angle_convolution)
 1. **Strict SI Units**: All physical functions expect inputs in standard SI units:
    - Pressure $P$ in $\mathrm{Pa}$
    - Temperature $T$ in $\mathrm{K}$
-   - Mixing ratios ($QV, QC, QR, QI$) in $\mathrm{kg/kg}$
+   - Mixing ratios ($QV, QR$) in $\mathrm{kg/kg}$
    - Coordinates ($x, y, z$) in $\mathrm{m}$ and velocities ($U, V, W$) in $\mathrm{m/s}$
    - Use `netcdf.standardize_units()` upon loading datasets to convert units automatically.
 2. **Single-Timestep vs. Multi-Timestep Functions**:
@@ -159,14 +159,12 @@ ds = netcdf.standardize_units(
         "p":  {"factor": 100.0,   "to": "Pa"},
         "QV": {"factor": 1e-3,    "to": "kg/kg"},
         "QR": {"factor": 1e-3,    "to": "kg/kg"},
-        "QC": {"factor": 1e-3,    "to": "kg/kg"},
-        "QI": {"factor": 1e-3,    "to": "kg/kg"},
     },
     verbose=True,
 )
 ```
 
-Optional: Project staggered Arakawa C-grid velocities onto cell centers
+Optional: Project staggered velocities onto cell centers
 ```python
 ds["U_mid"] = netcdf.interp_to_grid(ds.U, dim="x", periodic=True)
 ds["V_mid"] = netcdf.interp_to_grid(ds.V, dim="y", periodic=True)
@@ -232,26 +230,26 @@ Lorg_up, Iorg_up = aggregation.Lorg_alltimes(
     periodic_BCs=True, periodic_zonal=False
 )
 
-# 2. Compute Precipitable Water (PW) and floor at the 80th percentile
+# 2. Compute Precipitable Water (PW) and highlight active regions
 rho = physics.density(T=ds.TABS, P=P)
 PW = physics.precipitable_water(dim_z=dim_z, QV=ds.QV, rho=rho)
 image_PW = PW.clip(
-    PW.quantile(0.80, dim=[dim_x, dim_y]),
-    PW.quantile(0.999, dim=[dim_x, dim_y]),
+    PW.quantile(0.9, dim=[dim_x, dim_y]),
+    PW.quantile(1.0, dim=[dim_x, dim_y]),
 )
 
 # 3. End-to-end 2D autocorrelation, multi-angle 2D Gaussian convolution & alignment score
-theta_range_rad = np.linspace(0, np.pi, 180)
-mu = np.array([0.0, 0.0])
-sigma = np.array([[1.0, -0.985], [-0.985, 1.0]])
-gaussian_length = [-1, 1]
-
 (AC_PW, gauss_PW, gauss_max_PW, multi_conv_PW,
  convomax_angle_rad_PW, convomax_PW, alignment_score_PW) = autocorrelation.alignment_alltimes(
-    dim_x=dim_x, dim_y=dim_y, dim_time=dim_time,
-    image=image_PW, periodic=True,
-    theta_range_rad=theta_range_rad, mu=mu, sigma=sigma,
-    gaussian_length=gaussian_length,
+    dim_x           = dim_x,
+    dim_y           = dim_y,
+    dim_time        = dim_time,
+    image           = image_PW,
+    periodic        = True,
+    theta_range_rad = np.linspace(0, np.pi, 180),
+    mu              = np.array([0.0, 0.0]),
+    sigma           = np.array([[1.0, -0.985], [-0.985, 1.0]]),
+    gaussian_length = [-1, 1],
 )
 convomax_angle_PW = convomax_angle_rad_PW * 180.0 / np.pi
 ```
