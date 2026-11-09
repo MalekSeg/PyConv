@@ -441,6 +441,12 @@ def rotate_sigma(sigma: np.ndarray,
     theta : float
         angle wrt. the horizontal axis of the reference frame
     
+    direction : str, default 'trigonometric'
+        Rotation direction ('trigonometric' or 'clockwise').
+    
+    origin : str, default 'lower'
+        Origin of the image ('lower' or 'upper').
+    
     Returns
     -------
     rotated_sigma : np.array
@@ -542,8 +548,14 @@ def convolution_with_gaussian(
         R(-\theta). If set to 'clockwise', the rotation is performed anti-trigonometrically
         (clockwise) with the rotation matrix R(\theta).
     
+    gaussian_length : list, default [-1, 1]
+        Half-domain extent along each axis used to evaluate the Gaussian filter.
+    
     plot_gaussian : bool, default to False
         If True plots a 2D plot of the calculated gaussian before convolution
+    
+    cmap : str, default "seismic"
+        Colormap used when plot_gaussian is True.
     
     Returns
     -------

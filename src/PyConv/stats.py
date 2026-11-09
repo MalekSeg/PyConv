@@ -255,13 +255,15 @@ def plot_stat(
         Figure size in inches.
     annotate : bool, optional, default False
         If True, displays the simulation index next to each point.
+    annotate_kw : dict, optional
+        Keyword arguments passed to ax.annotate.
+    annotate_sim : list, optional
+        Optional subset of simulation indices or keys to annotate.
     mean : bool, optional, default False
         If True, computes the temporal mean for each simulation and plots
         the 99% confidence interval as error bars.
     plot_kw : dict, optional
         Keyword arguments passed to ax.errorbar (mean=True) or ax.scatter (mean=False).
-    annotate_kw : dict, optional
-        Keyword arguments passed to ax.annotate.
     title_kw : dict, optional
         Keyword arguments passed to ax.set_title.
     xlabel_kw : dict, optional

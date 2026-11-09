@@ -297,6 +297,9 @@ def hmix_interpolate(
     threshold_theta_v : xr.DataArray, shape(z, y, x)
         Virtual potential temperature threshold.
     
+    zmax : float, default 3000
+        Maximum altitude [m] if no point satisfies the condition.
+    
     Returns
     -------
     hmix : xr.DataArray, shape(y, x)
@@ -1924,6 +1927,9 @@ def divUV_mix_alltimes(
     dim_z : str
         Name of the z dimension.
 
+    dim_time : str
+        Name of the time dimension.
+
     U : xr.DataArray, shape (x,y,z,time)
         X wind component [m/s].
     
@@ -2119,6 +2125,12 @@ def GUST(
 
     verbose : bool, default True
         If True print details.
+
+    progress_bar : bool, default True
+        If True and verbose True print progress_bar.
+
+    plot : bool, default False
+        If True, plot intermediate gust detection diagnostics.
 
     Returns
     -------
@@ -3024,6 +3036,9 @@ def COLD_alltimes(
         average over hmix [K].
         Mandatory for advanced method.
     
+    gust_percentile : float, default 0.25
+        Gust theta_v_mix distribution percentile under which cold pools are identified.
+    
     periodic : bool, default False
         Set to True if periodic array.
     
@@ -3313,6 +3328,9 @@ def hcp(
     dim_z : str
         Name of the z dimension.
     
+    hmix : xr.DataArray, shape (y, x)
+        Mixed-layer height [m].
+    
     theta_v : xr.DataArray, shape(t, z, y, x)
         Virtual potential temperature [K].
     
@@ -3465,6 +3483,9 @@ def hcp_alltimes(
 
     dim_time : str
         Name of the time dimension.
+    
+    hmix : xr.DataArray, shape (t, y, x)
+        Mixed-layer height [m].
     
     theta_v : xr.DataArray, shape(t, z, y, x)
         Virtual potential temperature [K].
@@ -5731,6 +5752,9 @@ def WGUST(
     verbose : bool, default True
         If True print details.
 
+    plot : bool, default False
+        If True, plot intermediate WGUST diagnostics.
+
     Returns
     -------
     WGUSTmean : xr.DataArray, shape()
@@ -6381,6 +6405,12 @@ def launch_algorithm(
     
     verbose : bool, default True
         If True print details.
+
+    progress_bar : bool, default True
+        If True and verbose True print progress_bar.
+
+    plot : bool, default False
+        If True, plot intermediate gust detection diagnostics.
 
     Returns
     -------
@@ -7091,6 +7121,12 @@ def fields(
     zgrid_position : str, default "midpoint"
         Vertical grid position ('midpoint' or 'edge').
     
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+
+    periodic : bool, default True
+        Set to True if periodic horizontal domain.
+
     verbose : bool, default True
         If True print details.
 
@@ -7307,6 +7343,12 @@ def fields_alltimes(
     zgrid_position : str, default "midpoint"
         Vertical grid position ('midpoint' or 'edge').
     
+    grid_staggered : bool, default True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+
+    periodic : bool, default True
+        Set to True if periodic horizontal domain.
+
     verbose : bool, default True
         If True print details.
 

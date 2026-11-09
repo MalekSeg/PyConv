@@ -117,6 +117,15 @@ def updraft(
         sUPavg = float(sUP.mean()) if nUP > 0 else 0.0
         sUPstd = float(sUP.std()) if nUP > 0 else 0.0
 
+        if isinstance(mask_updraft, xr.DataArray):
+            UP = xr.DataArray(
+                data=UP,
+                dims=mask_updraft.dims,
+                coords=mask_updraft.coords,
+                name="UP",
+                attrs={"long_name": "Updrafts contours", "units": ""},
+            )
+
         return UP, nUP, dUP, sUPtot, sUPavg, sUPstd
     except Exception:
         print(f"updraft failed\n{traceback.format_exc()}")
@@ -168,22 +177,16 @@ def updraft_alltimes(
     W : xr.DataArray, shape (time, z, y, x)
         Vertical (x) wind speed [m/s].
     
-    method : str, optionnal
-        Method of detection {Tompkins, Becker}
+    method : str, optional
+        Method of detection {"Tompkins", "Becker", "W"}
     
-    T : xr.DataArray
-        Temperature [K].
+    QC : xr.DataArray, optional
+        Cloud Water mixing ratio [kg/kg] (required for "Becker").
     
-    QC : xr.DataArray
-        Cloud Water mixing ratio [kg/kg].
+    QI : xr.DataArray, optional
+        Cloud Ice mixing ratio [kg/kg] (required for "Becker").
     
-    QI : xr.DataArray
-        Cloud Ice mixing ratio [kg/kg].
-    
-    QR : xr.DataArray
-        Rain Water mixing ratio [kg/kg].
-    
-    periodic : bool
+    periodic : bool, default False
         Set to True if periodic array.
     
     merge : bool
@@ -433,7 +436,28 @@ def Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.Data
     
     Parameters
     ----------
-    verbose : bool
+    x : xr.DataArray
+        1D array of x coordinates [m].
+    
+    y : xr.DataArray
+        1D array of y coordinates [m].
+    
+    z : xr.DataArray
+        1D array of z coordinates [m].
+    
+    time : xr.DataArray
+        1D array of time coordinates.
+    
+    W : xr.DataArray, shape (time, z, y, x)
+        Vertical wind speed component [m/s].
+    
+    rho : xr.DataArray, shape (time, z, y, x)
+        Density [kg/m3].
+    
+    updraft : xr.DataArray, shape (time, y, x)
+        Labeled updraft objects.
+    
+    verbose : bool, default True
         If True print details.
     
     Returns

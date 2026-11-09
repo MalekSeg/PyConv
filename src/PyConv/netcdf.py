@@ -304,6 +304,9 @@ def standardize_dim_names(ds: xr.Dataset,
         ...
         }
     
+    verbose : bool, default True
+        If True print details.
+    
     Returns
     -------
     ds : xr.Dataset
@@ -353,6 +356,9 @@ def standardize_var_names(ds: xr.Dataset,
         ...
         }
     
+    verbose : bool, default True
+        If True print details.
+    
     Returns
     -------
     ds : xr.Dataset
@@ -400,6 +406,9 @@ def standardize_units(ds: xr.Dataset,
         ...
         ...
         }
+    
+    verbose : bool, default True
+        If True print details.
     
     Returns
     -------

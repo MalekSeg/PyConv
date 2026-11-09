@@ -815,6 +815,9 @@ def composite_mask_times(
     verbose: bool = True
         If True print details.
 
+    progress_bar: bool = True
+        If True and verbose True print progress_bar.
+
     Returns
     -------
     comp : xr.DataArray or None

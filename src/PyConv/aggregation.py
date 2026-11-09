@@ -128,73 +128,95 @@ def iorg_alltimes(
 
 
 def Lorg(
-        dxy: np.ndarray, 
-        mask: np.ndarray, 
-        rmax: float, 
-        bins: np.ndarray, 
-        periodic_BCs, 
-        periodic_zonal=False,
-        clustering_algo=False,
-        binomial_continuous=False,
-        binomial_discrete=True
+        mask: xr.DataArray,
+        dim_x: str,
+        periodic_BCs: bool = False,
+        periodic_zonal: bool = False,
+        clustering_algo: bool = False,
+        binomial_continuous: bool = False,
+        binomial_discrete: bool = True,
+        verbose: bool = True,
+        dim_y: str | None = None,
 ):
     """
-    Computes the organization index 
+    Computes the organization indices Lorg and Iorg for a single 2D field
     (Tompkins et Semie 2017, Biagioli et Tompkins 2023).
     
     Parameters
     ----------
     mask : xr.DataArray
-        True/False 3D Array of identified 2D objects.
+        True/False 2D DataArray of identified objects, shape (y, x).
     
     dim_x : str
-        Name of the x dimension.    
+        Name of the x dimension.
     
-    dim_y : str
-        Name of the y dimension.
-
-    dim_time : str
-        Name of the time dimension.
-
     periodic_BCs : bool, default False
-        Set to True if double periodic domain.
-
+        Set to True if doubly periodic domain.
+    
     periodic_zonal : bool, default False
-        Set to True if only zonal periodic domain.
-        Must also set periodic_BCs to True.
+        Set to True if only zonally periodic domain (periodic_BCs must be False).
     
     clustering_algo : bool, default False
         Set to True to consider adjacent objects as one.
+    
+    binomial_continuous : bool, default False
+        Set to True to use the continuous binomial reference distribution.
+    
+    binomial_discrete : bool, default True
+        Set to True to use the discrete binomial reference distribution.
+    
+    verbose : bool, default True
+        If True, print warning messages when fewer than 2 objects are present.
+    
+    dim_y : str, optional
+        Name of the y dimension.
     
     Returns
     -------
     Lorg : float
         Organization index (Biagioli et Tompkins 2023).
-
+    
     Iorg : float
         Organization index (Tompkins et Semie 2017).
     """
-    util.check_type(mask, (xr.DataArray, np.ndarray), "mask")
-    util.check_positive(rmax, "rmax")
+    req_dims = [dim_x]
+    if dim_y is not None:
+        util.check_dim_names((dim_y, "dim_y"))
+        req_dims.append(dim_y)
+    util.check_dim_names((dim_x, "dim_x"))
+    util.check_dataarray(mask, "mask", required_dims=req_dims)
     util.check_type(periodic_BCs, bool, "periodic_BCs")
+    util.check_type(periodic_zonal, bool, "periodic_zonal")
+    util.check_type(clustering_algo, bool, "clustering_algo")
+    util.check_type(binomial_continuous, bool, "binomial_continuous")
+    util.check_type(binomial_discrete, bool, "binomial_discrete")
+    util.check_type(verbose, bool, "verbose")
     try:
-        if bool((mask == 0).all()):
-            print("no objects, cannot compute (Lorg,Iorg), returns (0,0)")
+        x = mask[dim_x]
+        dxy = float(np.abs(x.diff(dim=dim_x).mean().values))
+        bins = np.sort(x.values - float(x.min().values))
+        rmax = float(bins.max())
+
+        mask_vals = mask.values
+        if bool((mask_vals == 0).all()):
+            if verbose:
+                print("no objects, cannot compute (Lorg,Iorg), returns (0,0)")
             return 0, 0
         
-        labeled, nobj = label(mask)
+        labeled, nobj = label(mask_vals)
 
         if nobj < 2:
-            print("less than 2 objects, cannot compute (Lorg,Iorg), returns (0,0)")
+            if verbose:
+                print("less than 2 objects, cannot compute (Lorg,Iorg), returns (0,0)")
             return 0, 0
         
         i_dict = organization_indices.compute_organization(
             dxy = dxy, # Resolution
-            cnv_idx = mask, # mask (np.ndarray) : bool
+            cnv_idx = mask_vals, # mask (np.ndarray) : bool
             rmax = rmax if periodic_BCs else rmax*2, # domain size | *2 if open
             bins = bins if periodic_BCs else bins*2, # domain grid | *2 if open
-            periodic_BCs = periodic_BCs, # True if periodic
-            periodic_zonal = periodic_zonal, # True if only periodic zonal (periodicBCs must be True)
+            periodic_BCs = periodic_BCs, # True if doubly periodic
+            periodic_zonal = periodic_zonal, # True if only periodic zonal (periodic_BCs must be False)
             clustering_algo = clustering_algo, # True = merge adjacent objects
             binomial_continuous = binomial_continuous, # Pas touche
             binomial_discrete = binomial_discrete,  # Pas touche
@@ -219,22 +241,24 @@ def Lorg_alltimes(
         mask: xr.DataArray,
         dim_x: str,
         dim_time: str,
-        periodic_BCs = False,
-        periodic_zonal = False,
-        clustering_algo = False,
-        verbose = True,
-        progress_bar = True,
+        periodic_BCs: bool = False,
+        periodic_zonal: bool = False,
+        clustering_algo: bool = False,
+        binomial_continuous: bool = False,
+        binomial_discrete: bool = True,
+        verbose: bool = True,
+        progress_bar: bool = True,
         dim_y: str | None = None
 ):
     """
-    Computes the organization index 
+    Computes the organization indices Lorg and Iorg
     (Tompkins et al. 2017, Biagioli et Tompkins 2023) 
     for each time step.
     
     Parameters
     ----------
     mask : xr.DataArray
-        True/False 3D Array of identified 2D objects.
+        True/False 3D DataArray of identified 2D objects, shape (time, y, x).
     
     dim_x : str
         Name of the x dimension.
@@ -243,14 +267,19 @@ def Lorg_alltimes(
         Name of the time dimension.
 
     periodic_BCs : bool, default False
-        Set to True if double periodic domain.
+        Set to True if doubly periodic domain.
 
     periodic_zonal : bool, default False
-        Set to True if only zonal periodic domain.
-        Must also set periodic_BCs to True.
+        Set to True if only zonally periodic domain (periodic_BCs must be False).
     
     clustering_algo : bool, default False
         Set to True to consider adjacent objects as one.
+
+    binomial_continuous : bool, default False
+        Set to True to use the continuous binomial reference distribution.
+
+    binomial_discrete : bool, default True
+        Set to True to use the discrete binomial reference distribution.
 
     verbose : bool, default True
         If True print details.
@@ -276,8 +305,11 @@ def Lorg_alltimes(
     util.check_dim_names((dim_x, "dim_x"), (dim_time, "dim_time"))
     util.check_dataarray(mask, "mask", required_dims=req_dims)
     util.check_type(periodic_BCs, bool, "periodic_BCs")
+    util.check_type(periodic_zonal, bool, "periodic_zonal")
+    util.check_type(clustering_algo, bool, "clustering_algo")
+    util.check_type(binomial_continuous, bool, "binomial_continuous")
+    util.check_type(binomial_discrete, bool, "binomial_discrete")
     try:
-        x = mask[dim_x]
         time = mask[dim_time]
 
         if verbose:
@@ -286,11 +318,6 @@ def Lorg_alltimes(
             else:
                 start_time = timeit.time()
                 print(f"Lorg ...", end="\r")
-
-        # dxy = x.diff(dim=dim_x)[0].values
-        dxy = float(np.abs(x.diff(dim=dim_x).mean().values))
-        bins = np.sort(x.values - float(x.min().values))
-        rmax = float(bins.max())
 
         Iorg = xr.DataArray(
             data = np.zeros((len(time)), dtype=float),
@@ -312,15 +339,15 @@ def Lorg_alltimes(
         for t in range(len(time)):
             (Lorg_da[{dim_time: t}],
             Iorg[{dim_time: t}]) = Lorg(
-                dxy                 = dxy, 
-                mask                = mask.isel({dim_time: t}).values,
-                rmax                = rmax, 
-                bins                = bins,
+                mask                = mask.isel({dim_time: t}),
+                dim_x               = dim_x,
                 periodic_BCs        = periodic_BCs,
                 periodic_zonal      = periodic_zonal,
                 clustering_algo     = clustering_algo,
-                binomial_continuous = False,
-                binomial_discrete   = True
+                binomial_continuous = binomial_continuous,
+                binomial_discrete   = binomial_discrete,
+                verbose             = verbose,
+                dim_y               = dim_y
             )
             
             if verbose and progress_bar:
