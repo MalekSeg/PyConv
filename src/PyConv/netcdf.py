@@ -509,9 +509,9 @@ def lonlat_to_xy(
     x2d, y2d = transformer.transform(lons2d, lats2d)
     x = xr.DataArray(x2d[0, :], dims="x", attrs={'units': 'm'})
     y = xr.DataArray(y2d[:, 0], dims="y", attrs={'units': 'm'})
-    ds = ds.rename({"lon": "x", "lat": "y"})
+    ds = ds.rename({lon: "x", lat: "y"})
     ds = ds.assign_coords({"x": x, "y": y})
-    ds = ds.assign_coords({"lon": lon_vals, "lat": lat_vals})
+    ds = ds.assign_coords({lon: lon_vals, lat: lat_vals})
 
     return ds
 

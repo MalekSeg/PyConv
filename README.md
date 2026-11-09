@@ -131,9 +131,11 @@ help(autocorrelation.multi_angle_convolution)
 1. **Strict SI Units**: All physical functions expect inputs in standard SI units:
    - Pressure $P$ in $\mathrm{Pa}$
    - Temperature $T$ in $\mathrm{K}$
-   - Mixing ratios ($QV, QC, QR, QI$) in $\mathrm{kg/kg}$
-   - Coordinates ($x, y, z$) in $\mathrm{m}$ and velocities ($U, V, W$) in $\mathrm{m/s}$
-   - Use `netcdf.standardize_units()` upon loading datasets to convert units automatically.
+   - Water vapor mixing ratio ($QV$) in $\mathrm{kg/kg}$
+   - Coordinates ($x, y, z$) in $\mathrm{m}$
+   - Velocities ($U, V, W$) in $\mathrm{m/s}$
+   - You can use `netcdf.standardize_units()` upon loading datasets to convert units automatically.
+   - You can use `netcdf.lonlat_to_xy()` upon loading datasets to convert units automatically.
 2. **Single-Timestep vs. Multi-Timestep Functions**:
    - most `<function>(...)` operate on a single timestep (2D horizontal or 3D spatial array).
    - every `<function>_alltimes(...)` operate across all timesteps (3D or 4D array along `dim_time`), using vectorized FFTs, Numba parallel loops.
