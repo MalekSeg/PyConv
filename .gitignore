@@ -5,7 +5,9 @@ __pycache__/
 
 # NetCDF and large data files
 *.nc
-!tutorial/tutorial.nc
+!tutorial/tutorial_sam.nc
+!tutorial/tutorial_ifs.nc
+!tutorial/tutorial_mesonh.nc
 *.nc4
 *.h5
 *.hdf5
