@@ -311,13 +311,17 @@ def Lorg_alltimes(
         
         for t in range(len(time)):
             (Lorg_da[{dim_time: t}],
-            Iorg[{dim_time: t}]) = Lorg(dxy=dxy, mask=mask.isel({dim_time: t}).values,
-                                         rmax=rmax, bins=bins,
-                                         periodic_BCs=periodic_BCs,
-                                         periodic_zonal=periodic_zonal,
-                                         clustering_algo=clustering_algo,
-                                         binomial_continuous=False,
-                                         binomial_discrete=True)
+            Iorg[{dim_time: t}]) = Lorg(
+                dxy                 = dxy, 
+                mask                = mask.isel({dim_time: t}).values,
+                rmax                = rmax, 
+                bins                = bins,
+                periodic_BCs        = periodic_BCs,
+                periodic_zonal      = periodic_zonal,
+                clustering_algo     = clustering_algo,
+                binomial_continuous = False,
+                binomial_discrete   = True
+            )
             
             if verbose and progress_bar:
                     pbar.update(1)

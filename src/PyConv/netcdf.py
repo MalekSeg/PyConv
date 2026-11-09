@@ -608,7 +608,6 @@ def open_choice(
                 varnames["QV"] : f"{path}{base}{varnames['QV']}{zone}.nc",
                 varnames["QR"] : f"{path}{base}{varnames['QR']}{zone}.nc",
                 varnames["QC"] : f"{path}{base}{varnames['QC']}{zone}.nc",
-                varnames["QI"] : f"{path}{base}{varnames['QI']}{zone}.nc",
             },
             decode_times=decode_times
         )
