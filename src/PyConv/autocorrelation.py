@@ -933,9 +933,9 @@ def alignment(
     direction : str
         see "convolution_with_gaussian" function for more details
 
-    gaussian_length : list or tuple of 2 floats, default [-3, 3]
-        Bounds of the normalized grid over which the 2D Gaussian is evaluated
-        (e.g. [-3, 3] spans the full domain; [-6, 6] makes the Gaussian half as long).
+    gaussian_length : list or tuple of 2 floats, default [-1, 1]
+        Relative extent of the 2D Gaussian wrt the domain: [-1, 1] spans the full
+        domain; [-0.5, 0.5] spans half the domain length (1/4 of the domain area).
 
     verbose : bool, default True
         If True print details.
@@ -996,9 +996,6 @@ def alignment(
         if gaussians_np is None:
             raise RuntimeError("multi_angle_convolution failed")
 
-        # 3) Maximum of the convolution
-        imax = int(np.argmax(convolution_np))
-
         autocorrelation = xr.DataArray(
             data = autocorr_np,
             dims = (dim_y, dim_x),
@@ -1013,8 +1010,6 @@ def alignment(
             name = "Gaussians",
             attrs = {"long_name": "Gaussians along angles", "units": ""},
         )
-        gaussian_max = gaussians.isel(angle=imax, drop=True).rename("Gaussian_max")
-        gaussian_max.attrs = {"long_name": "Gaussian at the convolution maximum angle", "units": ""}
         convolution = xr.DataArray(
             data = convolution_np,
             dims = ("angle",),
@@ -1023,23 +1018,23 @@ def alignment(
             attrs = {"long_name": f"Convolution between Autocorr_{name} and gaussian along angles",
                      "units": ""},
         )
-        convolution_max_angle = xr.DataArray(
-            data = float(theta[imax]),
-            name = f"Convolution_max_angle_{name}",
-            attrs = {"long_name": "Angle of the convolution maximum", "units": "rad"},
-        )
-        convolution_max = xr.DataArray(
-            data = float(convolution_np[imax]),
-            name = f"Convolution_max_{name}",
-            attrs = {"long_name": "Value of the convolution maximum", "units": ""},
-        )
-        g_mean = float(np.mean(gaussians_np[imax]))
-        score_val = float((convolution_np[imax] - np.min(convolution_np)) / g_mean) if g_mean > 0 else np.nan
-        alignment_score = xr.DataArray(
-            data = score_val,
-            name = f"Alignment_score_{name}",
-            attrs = {"long_name": "Normalized alignment score (C_max - C_min) / mean(Gaussian_max)", "units": ""},
-        )
+
+        # 3) Maximum of the convolution and alignment score
+        imax = convolution.argmax(dim="angle")
+
+        gaussian_max = gaussians.isel(angle=imax, drop=True).rename(f"Gaussian_max_{name}")
+        gaussian_max.attrs = {"long_name": "Gaussian at the convolution maximum angle", "units": ""}
+
+        convolution_max_angle = convolution["angle"].isel(angle=imax, drop=True).rename(f"Convolution_max_angle_{name}")
+        convolution_max_angle.attrs = {"long_name": "Angle of the convolution maximum", "units": "rad"}
+
+        convolution_max = convolution.max(dim="angle").rename(f"Convolution_max_{name}")
+        convolution_max.attrs = {"long_name": "Value of the convolution maximum", "units": ""}
+
+        convolution_min = convolution.min(dim="angle")
+        gaussian_max_mean = gaussian_max.mean(dim=(dim_y, dim_x))
+        alignment_score = ((convolution_max - convolution_min) / gaussian_max_mean).rename(f"Alignment_score_{name}")
+        alignment_score.attrs = {"long_name": "Normalized alignment score (C_max - C_min) / mean(Gaussian_max)", "units": ""}
 
         if verbose:
             end_time = timeit.time()
@@ -1108,9 +1103,9 @@ def alignment_alltimes(
     direction : str
         see "convolution_with_gaussian" function for more details
 
-    gaussian_length : list or tuple of 2 floats, default [-3, 3]
-        Bounds of the normalized grid over which the 2D Gaussian is evaluated
-        (e.g. [-3, 3] spans the full domain; [-6, 6] makes the Gaussian half as long).
+    gaussian_length : list or tuple of 2 floats, default [-1, 1]
+        Relative extent of the 2D Gaussian wrt the domain: [-1, 1] spans the full
+        domain; [-0.5, 0.5] spans half the domain length (1/4 of the domain area).
 
     verbose : bool, default True
         If True print details.
@@ -1187,44 +1182,22 @@ def alignment_alltimes(
         if gaussians is None or convolution is None:
             raise RuntimeError("multi_angle_convolution_alltimes failed")
 
-        # 3) Maximum of the convolution per timestep
-        conv_np = convolution.values
-        imax = np.argmax(conv_np, axis=-1)
-        max_angles = theta[imax]
-        max_vals = np.max(conv_np, axis=-1)
+        # 3) Maximum of the convolution and alignment score per timestep
+        imax = convolution.argmax(dim="angle")
 
-        gaussian_max_np = gaussians.values[imax]
-        gaussian_max = xr.DataArray(
-            data   = gaussian_max_np,
-            dims   = (dim_time, dim_y, dim_x),
-            coords = {dim_time: time, dim_y: y, dim_x: x},
-            name   = f"Gaussian_max_{name}",
-            attrs  = {"long_name": "Gaussian at the convolution maximum angle", "units": ""},
-        )
-        convolution_max_angle = xr.DataArray(
-            data   = max_angles,
-            dims   = (dim_time,),
-            coords = {dim_time: time},
-            name   = f"Convolution_max_angle_{name}",
-            attrs  = {"long_name": "Angle of the convolution maximum", "units": "rad"},
-        )
-        convolution_max = xr.DataArray(
-            data   = max_vals,
-            dims   = (dim_time,),
-            coords = {dim_time: time},
-            name   = f"Convolution_max_{name}",
-            attrs  = {"long_name": "Value of the convolution maximum", "units": ""},
-        )
-        min_vals = np.min(conv_np, axis=-1)
-        g_means = np.mean(gaussian_max_np, axis=(-2, -1))
-        score_vals = np.where(g_means > 0, (max_vals - min_vals) / g_means, np.nan)
-        alignment_score = xr.DataArray(
-            data   = score_vals,
-            dims   = (dim_time,),
-            coords = {dim_time: time},
-            name   = f"Alignment_score_{name}",
-            attrs  = {"long_name": "Normalized alignment score (C_max - C_min) / mean(Gaussian_max)", "units": ""},
-        )
+        gaussian_max = gaussians.isel(angle=imax, drop=True).rename(f"Gaussian_max_{name}")
+        gaussian_max.attrs = {"long_name": "Gaussian at the convolution maximum angle", "units": ""}
+
+        convolution_max_angle = convolution["angle"].isel(angle=imax, drop=True).rename(f"Convolution_max_angle_{name}")
+        convolution_max_angle.attrs = {"long_name": "Angle of the convolution maximum", "units": "rad"}
+
+        convolution_max = convolution.max(dim="angle").rename(f"Convolution_max_{name}")
+        convolution_max.attrs = {"long_name": "Value of the convolution maximum", "units": ""}
+
+        convolution_min = convolution.min(dim="angle")
+        gaussian_max_mean = gaussian_max.mean(dim=(dim_y, dim_x))
+        alignment_score = ((convolution_max - convolution_min) / gaussian_max_mean).rename(f"Alignment_score_{name}")
+        alignment_score.attrs = {"long_name": "Normalized alignment score (C_max - C_min) / mean(Gaussian_max)", "units": ""}
 
         if verbose:
             end_time = timeit.time()
