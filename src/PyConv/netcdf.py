@@ -424,7 +424,7 @@ def standardize_units(ds: xr.Dataset,
         
         # Log
         if verbose:
-            print(f"'{name}' from {var.units.strip()} to {meta['to']} (factor={meta['factor']})")
+            print(f"'{name}' from {var.attrs.get('units', 'unknown').strip()} to {meta['to']} (factor={meta['factor']})")
         
         # Save attributes
         attrs = var.attrs.copy()

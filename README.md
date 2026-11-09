@@ -152,7 +152,7 @@ help(autocorrelation.multi_angle_convolution)
 from PyConv import netcdf
 
 # Open the sample NetCDF file from the tutorial directory
-ds, filename = netcdf.open(path="tutorial/", rule="tutorial.nc")
+ds, filename = netcdf.open(path="tutorial/", rule="tutorial_sam.nc")
 
 # Standardize units to SI (Pa, kg/kg, m, K)
 ds = netcdf.standardize_units(
@@ -232,13 +232,9 @@ Lorg_up, Iorg_up = aggregation.Lorg_alltimes(
     periodic_BCs=True, periodic_zonal=False
 )
 
-# 2. Compute Precipitable Water (PW) and highlight active regions
+# 2. Compute Precipitable Water (PW)
 rho = physics.density(T=ds.TABS, P=P)
 PW = physics.precipitable_water(dim_z=dim_z, QV=ds.QV, rho=rho)
-image_PW = PW.clip(
-    PW.quantile(0.9, dim=[dim_x, dim_y]),
-    PW.quantile(1.0, dim=[dim_x, dim_y]),
-)
 
 # 3. End-to-end 2D autocorrelation, multi-angle 2D Gaussian convolution & alignment score
 (AC_PW, gauss_PW, gauss_max_PW, multi_conv_PW,
@@ -246,7 +242,7 @@ image_PW = PW.clip(
     dim_x           = dim_x,
     dim_y           = dim_y,
     dim_time        = dim_time,
-    image           = image_PW,
+    image           = PW,
     periodic        = True,
     theta_range_rad = np.linspace(0, np.pi, 180),
     mu              = np.array([0.0, 0.0]),
@@ -343,7 +339,7 @@ plots.show_map_interactive_Jupyter(
 
 ## Tutorials
 
-The [`tutorial/`](tutorial/) directory contains two step-by-step Jupyter Notebooks along with a sample NetCDF dataset ([`tutorial/tutorial.nc`](tutorial/tutorial.nc)) demonstrating complete analysis and visualization pipelines:
+The [`tutorial/`](tutorial/) directory contains two step-by-step Jupyter Notebooks along with two sample NetCDF datasets ([`tutorial/tutorial_sam.nc`](tutorial/tutorial_sam.nc) and [`tutorial/tutorial_ifs.nc`](tutorial/tutorial_ifs.nc)) demonstrating complete analysis and visualization pipelines:
 
 1. **[`tutorial/tutorial_coldpool.ipynb`](tutorial/tutorial_coldpool.ipynb)** — *Cold Pool Detection Algorithm*
    - Characterization of cold pools, density currents and computing different fields with *Rochetin et al. 2021* methodology.

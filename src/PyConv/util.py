@@ -675,7 +675,7 @@ def compute_cell_area(
     else:
         raise ValueError(f"Unknown ygrid_position '{ygrid_position}'. Expected 'midpoint' or 'edge'.")
 
-    return dy[:, np.newaxis] * dx[np.newaxis, :]  # (ny, nx)
+    return np.abs(dy[:, np.newaxis] * dx[np.newaxis, :])  # (ny, nx)
 
 
 def find_nearest_index(

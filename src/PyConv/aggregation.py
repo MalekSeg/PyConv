@@ -288,9 +288,9 @@ def Lorg_alltimes(
                 print(f"Lorg ...", end="\r")
 
         # dxy = x.diff(dim=dim_x)[0].values
-        dxy = float(x.diff(dim=dim_x).mean().values)
-        rmax = float(x.max().values)
-        bins = x.values
+        dxy = float(np.abs(x.diff(dim=dim_x).mean().values))
+        bins = np.sort(x.values - float(x.min().values))
+        rmax = float(bins.max())
 
         Iorg = xr.DataArray(
             data = np.zeros((len(time)), dtype=float),
