@@ -238,7 +238,8 @@ PW = physics.precipitable_water(dim_z=dim_z, QV=ds.QV, rho=rho)
 
 # 3. End-to-end 2D autocorrelation, multi-angle 2D Gaussian convolution & alignment score
 (AC_PW, gauss_PW, gauss_max_PW, multi_conv_PW,
- convomax_angle_rad_PW, convomax_PW, alignment_score_PW) = autocorrelation.alignment_alltimes(
+ convomax_angle_rad_PW, convomax_PW, convomin_PW,
+ gauss_max_mean_PW, alignment_score_PW) = autocorrelation.alignment_alltimes(
     dim_x           = dim_x,
     dim_y           = dim_y,
     dim_time        = dim_time,

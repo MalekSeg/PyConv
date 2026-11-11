@@ -972,8 +972,14 @@ def alignment(
     convolution_max : xr.DataArray (scalar)
         Value of the convolution maximum.
 
+    convolution_min : xr.DataArray (scalar)
+        Value of the convolution minimum.
+
+    gaussian_max_mean : xr.DataArray (scalar)
+        Spatial mean of the Gaussian filter at the angle of the convolution maximum.
+
     alignment_score : xr.DataArray (scalar)
-        Normalized alignment score (C_max - C_min) / mean(gaussian_max).
+        Normalized alignment score C_max / mean(gaussian_max).
     """
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
     util.check_dataarray(image, "image", required_dims=[dim_x, dim_y])
@@ -1043,10 +1049,14 @@ def alignment(
         convolution_max = convolution.max(dim="angle").rename(f"Convolution_max_{name}")
         convolution_max.attrs = {"long_name": "Value of the convolution maximum", "units": ""}
 
-        convolution_min = convolution.min(dim="angle")
-        gaussian_max_mean = gaussian_max.mean(dim=(dim_y, dim_x))
-        alignment_score = ((convolution_max - convolution_min) / gaussian_max_mean).rename(f"Alignment_score_{name}")
-        alignment_score.attrs = {"long_name": "Normalized alignment score (C_max - C_min) / mean(Gaussian_max)", "units": ""}
+        convolution_min = convolution.min(dim="angle").rename(f"Convolution_min_{name}")
+        convolution_min.attrs = {"long_name": "Value of the convolution minimum", "units": ""}
+
+        gaussian_max_mean = gaussian_max.mean(dim=(dim_y, dim_x)).rename(f"Gaussian_max_mean_{name}")
+        gaussian_max_mean.attrs = {"long_name": "Spatial mean of the Gaussian at the convolution maximum angle", "units": ""}
+
+        alignment_score = (convolution_max / gaussian_max_mean).rename(f"Alignment_score_{name}")
+        alignment_score.attrs = {"long_name": "Normalized alignment score C_max / mean(Gaussian_max)", "units": ""}
 
         if verbose:
             end_time = timeit.time()
@@ -1054,10 +1064,10 @@ def alignment(
 
         return (autocorrelation, gaussians, gaussian_max,
                 convolution, convolution_max_angle, convolution_max,
-                alignment_score)
+                convolution_min, gaussian_max_mean, alignment_score)
     except Exception:
         print(f"alignment failed\n{traceback.format_exc()}")
-        return None, None, None, None, None, None, None
+        return None, None, None, None, None, None, None, None, None
 
 
 def alignment_alltimes(
@@ -1145,8 +1155,14 @@ def alignment_alltimes(
     convolution_max : xr.DataArray, shape (time)
         Value of the convolution maximum for each timestep.
 
+    convolution_min : xr.DataArray, shape (time)
+        Value of the convolution minimum for each timestep.
+
+    gaussian_max_mean : xr.DataArray, shape (time)
+        Spatial mean of the Gaussian filter at the angle of the convolution maximum for each timestep.
+
     alignment_score : xr.DataArray, shape (time)
-        Normalized alignment score (C_max - C_min) / mean(gaussian_max) for each timestep.
+        Normalized alignment score C_max / mean(gaussian_max) for each timestep.
     """
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
     util.check_dataarray(image, "image", required_dims=[dim_x, dim_y, dim_time])
@@ -1161,7 +1177,7 @@ def alignment_alltimes(
         y = image[dim_y]
         time = image[dim_time]
         theta = np.asarray(theta_range_rad, dtype=float)
-        name = image.name if image.name else "field"
+        name = image.name if image.name else ""
 
         # 1) Normalized autocorrelation across all timesteps
         autocorrelation = normalized_autocorrelation_alltimes(
@@ -1206,10 +1222,14 @@ def alignment_alltimes(
         convolution_max = convolution.max(dim="angle").rename(f"Convolution_max_{name}")
         convolution_max.attrs = {"long_name": "Value of the convolution maximum", "units": ""}
 
-        convolution_min = convolution.min(dim="angle")
-        gaussian_max_mean = gaussian_max.mean(dim=(dim_y, dim_x))
-        alignment_score = ((convolution_max - convolution_min) / gaussian_max_mean).rename(f"Alignment_score_{name}")
-        alignment_score.attrs = {"long_name": "Normalized alignment score (C_max - C_min) / mean(Gaussian_max)", "units": ""}
+        convolution_min = convolution.min(dim="angle").rename(f"Convolution_min_{name}")
+        convolution_min.attrs = {"long_name": "Value of the convolution minimum", "units": ""}
+
+        gaussian_max_mean = gaussian_max.mean(dim=(dim_y, dim_x)).rename(f"Gaussian_max_mean_{name}")
+        gaussian_max_mean.attrs = {"long_name": "Spatial mean of the Gaussian at the convolution maximum angle", "units": ""}
+
+        alignment_score = (convolution_max / gaussian_max_mean).rename(f"Alignment_score_{name}")
+        alignment_score.attrs = {"long_name": "Normalized alignment score C_max / mean(Gaussian_max)", "units": ""}
 
         if verbose:
             end_time = timeit.time()
@@ -1217,10 +1237,10 @@ def alignment_alltimes(
 
         return (autocorrelation, gaussians, gaussian_max,
                 convolution, convolution_max_angle, convolution_max,
-                alignment_score)
+                convolution_min, gaussian_max_mean, alignment_score)
     except Exception:
         print(f"alignment_alltimes failed\n{traceback.format_exc()}")
-        return None, None, None, None, None, None, None
+        return None, None, None, None, None, None, None, None, None
 
 
 def OLD_anisotropy(
