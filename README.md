@@ -69,28 +69,16 @@ If you do not yet have  Python installed, we recommend installing **[Miniforge](
   Once installed, open the **Miniforge Prompt** (or initialize Conda in PowerShell with `conda init powershell`).
 
 ---
-
-### Option 1: Using Conda
-
-1. **Create and activate a new Conda environment:**
+### Create an environment
+**Option 1: Using Conda**
 
    ```bash
    conda create -n test_pyconv python=3.11 -y
    conda activate test_pyconv
    ```
 
-2. **Install `PyConv` (and all its dependencies) using `pip`:**
 
-     ```bash
-     pip install --upgrade pip
-     pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-     ```
-
----
-
-### Option 2: Using Pip & Virtualenv
-
-1. **Create and activate a Python virtual environment:**
+**Option 2: Using Pip & Virtualenv**
 
    ```bash
    # Linux / macOS
@@ -102,19 +90,19 @@ If you do not yet have  Python installed, we recommend installing **[Miniforge](
    .\.test_pyconv\Scripts\Activate.ps1
    ```
 
-2. **Upgrade `pip` and install `PyConv`:**
-
-   ```bash
-    pip install --upgrade pip
-    pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
-    ```
-
 ---
+
+### Install `PyConv` (and all its dependencies) using `pip` :
+
+     ```bash
+     pip install --upgrade pip
+     pip install git+https://gitlab.in2p3.fr/malek.segueni/PyConv.git
+     ```
 
 ## Conventions & In-Code Documentation
 
 ### Accessing Function Docstrings
-Every function in `PyConv` includes a comprehensive docstring detailing the physical methodology, mathematical equations, required input dimensions, expected SI units, and returned `xarray.DataArray` / `xarray.Dataset` structures. You can inspect any function directly in Python, IPython, or Jupyter:
+Most functions in `PyConv` includes a comprehensive docstring detailing the physical methodology, mathematical equations, required input dimensions, expected SI units, and returned `xarray.DataArray` / `xarray.Dataset` structures. You can inspect any function directly in Python, IPython, or Jupyter:
 
 ```python
 from PyConv import coldpool, composite, autocorrelation
@@ -134,13 +122,11 @@ help(autocorrelation.multi_angle_convolution)
    - Water vapor mixing ratio ($QV$) in $\mathrm{kg/kg}$
    - Coordinates ($x, y, z$) in $\mathrm{m}$
    - Velocities ($U, V, W$) in $\mathrm{m/s}$
-   - You can use `netcdf.standardize_units()` upon loading datasets to convert units automatically.
-   - You can use `netcdf.lonlat_to_xy()` upon loading datasets to convert units automatically.
 2. **Single-Timestep vs. Multi-Timestep Functions**:
    - most `<function>(...)` operate on a single timestep (2D horizontal or 3D spatial array).
    - every `<function>_alltimes(...)` operate across all timesteps (3D or 4D array along `dim_time`), using vectorized FFTs, Numba parallel loops.
 3. **Staggered Grids & Periodic Boundaries**:
-   - Functions natively account for **Arakawa C-grids** (`grid_staggered=True`, `xgrid_position="edge"`, `ygrid_position="edge"`, `zgrid_position="interface"`) and **doubly periodic domains** (`periodic=True`).
+   - Functions can natively account for **Arakawa C-grids** (`grid_staggered=True`, `xgrid_position="edge"`, `ygrid_position="edge"`, `zgrid_position="interface"`) and **doubly periodic domains** (`periodic=True`).
 
 ---
 
@@ -164,13 +150,6 @@ ds = netcdf.standardize_units(
     },
     verbose=True,
 )
-```
-
-Optional: Project staggered velocities onto cell centers
-```python
-ds["U_mid"] = netcdf.interp_to_grid(ds.U, dim="x", periodic=True)
-ds["V_mid"] = netcdf.interp_to_grid(ds.V, dim="y", periodic=True)
-ds["W_mid"] = netcdf.interp_to_grid(ds.W, dim="z", periodic=False)
 ```
 
 ---
