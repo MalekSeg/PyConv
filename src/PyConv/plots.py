@@ -151,14 +151,28 @@ def build_title(
     if (dim_time is not None) and (dim_time in data.dims):
         times = data[dim_time].values
         tval = times[it]
-        if np.issubdtype(tval.dtype, np.datetime64):
-            title += f"time = {np.datetime64(tval).astype('datetime64[m]')}"
-        elif np.issubdtype(times.dtype, np.number):
+        if (
+            (hasattr(tval, "dtype") and np.issubdtype(tval.dtype, np.datetime64))
+            or (hasattr(times, "dtype") and np.issubdtype(times.dtype, np.datetime64))
+            or (hasattr(times, "dtype") and getattr(times.dtype, "kind", None) == "M")
+            or str(getattr(times, "dtype", "")).startswith(("<M8", ">M8", "=M8", "M8", "datetime64"))
+            or isinstance(tval, np.datetime64)
+        ):
+            t_dt = np.datetime64(tval)
+            if str(t_dt.astype("datetime64[s]")).endswith(":00"):
+                t_datetime = t_dt.astype("datetime64[m]")
+            else:
+                t_datetime = t_dt.astype("datetime64[s]")
+            title += f"time = {str(t_datetime)}"
+        elif hasattr(tval, "strftime"):
+            if hasattr(tval, "second") and tval.second != 0:
+                title += f"time = {tval.strftime('%Y-%m-%d %H:%M:%S')}"
+            else:
+                title += f"time = {tval.strftime('%Y-%m-%d %H:%M')}"
+        elif hasattr(times, "dtype") and np.issubdtype(times.dtype, np.number):
             day = int(np.floor(tval))
             hour = (tval - day) * 24
             title += f"day {day} — t = {hour:.2f} h"
-        elif hasattr(tval, "strftime"):
-            title += f"{tval.strftime('%Y-%m-%d %H:%M')}"
         else:
             title += f"time index = {it}"
 
@@ -1144,18 +1158,30 @@ def show_map(
             data_at_time = data.isel({dim_time: time_index})
             data_at_time_altitude = data_at_altitude.isel({dim_time: time_index})
             t_val = times[time_index]
-            # Case 1: datetime64
-            if np.issubdtype(times.dtype, np.datetime64):
-                t_datetime = np.datetime64(t_val).astype('datetime64[m]')
+            # Case 1: datetime64 (including numpy '<M8[ns]', datetime64[ns], etc.)
+            if (
+                np.issubdtype(times.dtype, np.datetime64)
+                or (hasattr(times.dtype, "kind") and times.dtype.kind == "M")
+                or str(times.dtype).startswith(("<M8", ">M8", "=M8", "M8", "datetime64"))
+                or isinstance(t_val, np.datetime64)
+            ):
+                t_dt = np.datetime64(t_val)
+                if str(t_dt.astype("datetime64[s]")).endswith(":00"):
+                    t_datetime = t_dt.astype("datetime64[m]")
+                else:
+                    t_datetime = t_dt.astype("datetime64[s]")
                 title += f"{str(t_datetime)}\n"
-            # Case 2: float or int (e.g., days since t=0)
+            # Case 2: cftime object or pandas Timestamp or python datetime
+            elif hasattr(t_val, 'strftime'):
+                if hasattr(t_val, "second") and t_val.second != 0:
+                    title += f"{t_val.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                else:
+                    title += f"{t_val.strftime('%Y-%m-%d %H:%M')}\n"
+            # Case 3: float or int (e.g., days since t=0)
             elif np.issubdtype(times.dtype, np.number):
                 day = int(np.floor(t_val))
                 hour = (t_val - day) * 24
                 title += f"day {day} — t = {hour:.2f} h\n"
-            # Case 3: cftime object (e.g., Datetime360Day, DatetimeNoLeap, etc.)
-            elif hasattr(t_val, 'strftime'):
-                title += f"{t_val.strftime('%Y-%m-%d %H:%M')}\n"
             # Case 4: fallback
             else:
                 title += f"time index = {time_index}\n"
