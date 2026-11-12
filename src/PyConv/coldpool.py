@@ -1452,7 +1452,7 @@ def get_theta_v_mix_alltimes(
         return
 
 
-def hadv_flux_yx_periodic(
+def get_hadv_flux_yx_periodic(
         theta: np.ndarray,
         U: np.ndarray,
         V: np.ndarray,
@@ -2044,8 +2044,6 @@ def get_GUST(
     dim_y                   : str,
     hadv_thtv_mix           : xr.DataArray, 
     hadv_thtv_mix_threshold : float,
-    divUV_mix               : xr.DataArray | None = None,
-    divUV_mix_threshold     : float | None = None, 
     merge                   : bool = True,
     periodic                : bool = False,
     xgrid_position          : str = "edge",
@@ -2055,13 +2053,9 @@ def get_GUST(
     plot                    : bool = False,
     ):
     """
-    Detect gust fronts based on Rochetin et al. (2021) 
-    2 options:
-    
-    - hadv_thtv_mix > hadv_thtv_mix_threshold
-    - If divUV_mix and divUV_mix_threshold given:
-        - | hadv_thtv_mix | > hadv_thtv_mix_threshold
-        -     divUV_mix < divUV_mix_threshold
+    Detect gust fronts based on Rochetin et al. (2021)
+    using a threshold on horizontal advection of theta_v_mix:
+    hadv_thtv_mix > hadv_thtv_mix_threshold
     
     Parameters
     ----------
@@ -2076,12 +2070,6 @@ def get_GUST(
     
     hadv_thtv_mix_threshold : float
         Threshold value used to detect gusts based on the advection of θv [K/s].
-
-    divUV_mix : xr.DataArray, shape (x,y)
-        Horizontal wind divergence mass-weighted average in the mixed layer [/s].
-    
-    divUV_mix_threshold : float
-        Threshold value used to detect gusts based on divergence [/s].
     
     merge : bool, default True
         Set to True to merge adjacent objects.
@@ -2126,8 +2114,6 @@ def get_GUST(
     """
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
     util.check_dataarray(hadv_thtv_mix, "hadv_thtv_mix", required_dims=[dim_y, dim_x])
-    if divUV_mix is not None:
-        util.check_dataarray(divUV_mix, "divUV_mix", required_dims=[dim_y, dim_x])
     util.check_option(xgrid_position, ["edge", "midpoint"], "xgrid_position")
     util.check_option(ygrid_position, ["edge", "midpoint"], "ygrid_position")
     try:
@@ -2141,51 +2127,20 @@ def get_GUST(
         y = hadv_thtv_mix[dim_y].values
 
         # Create binary mask for gusts
-        if (divUV_mix is not None) and (divUV_mix_threshold is not None):
-            crit1 = (np.abs(hadv_thtv_mix) > np.abs(hadv_thtv_mix_threshold))
-            crit2 = (divUV_mix < divUV_mix_threshold)
-            GUST_mask = crit1 & crit2
-            
-            if plot:
-                fig, ax = plt.subplots(1,3, figsize=(35,10))
-                ax1, ax2, ax3 = ax
-                
-                sc1 = ax1.pcolormesh(hadv_thtv_mix, cmap="RdBu_r", vmin=-2e-3, vmax=2e-3)
-                # ax1.contour(crit1)
-                # ax1.pcolormesh(np.ma.masked_where(~crit1, crit1), cmap="Greens", vmin=0, vmax=1)
-                ax1.pcolormesh(np.ma.masked_where(crit1, np.ones_like(crit1)), 
-                cmap="gray", vmin=0, vmax=1, alpha=0.7)
-                cbar1 = fig.colorbar(sc1, ax=ax1, label="K/s")
-                ax1.set_title(f"advection thtv_mix & np.abs() > {np.abs(hadv_thtv_mix_threshold)}")
-                
-                sc2 = ax2.pcolormesh(divUV_mix, cmap="RdBu_r", vmin=-2e-3, vmax=2e-3)
-                # ax2.contour(crit2)
-                # ax2.pcolormesh(np.ma.masked_where(~crit2, crit2), cmap="Greens", vmin=0, vmax=1)
-                ax2.pcolormesh(np.ma.masked_where(crit2, np.ones_like(crit2)), 
-                cmap="gray", vmin=0, vmax=1, alpha=0.7)
-                cbar2 = fig.colorbar(sc2, ax=ax2, label="/s")
-                ax2.set_title(f"divUV_mix & < {divUV_mix_threshold}")
-                
-                ax3.pcolormesh(GUST_mask > 0)
-                ax3.set_title("GUST")
-                fig.tight_layout()
-                plt.show()
-        else:
-            GUST_mask = hadv_thtv_mix > hadv_thtv_mix_threshold
+        GUST_mask = hadv_thtv_mix > hadv_thtv_mix_threshold
 
-            if plot:
-                fig, ax = plt.subplots(1,2,figsize=(25,10))
-                ax1, ax2 = ax
-                sc1 = ax1.pcolormesh(hadv_thtv_mix, cmap="RdBu_r", vmin=-2e-3, vmax=2e-3)
-                # ax1.pcolormesh(np.ma.masked_where(~GUST_mask, GUST_mask), cmap="Greens", vmin=0, vmax=1)
-                ax1.pcolormesh(np.ma.masked_where(GUST_mask, np.ones_like(GUST_mask)), 
-                cmap="gray", vmin=0, vmax=1, alpha=0.5)
-                cbar1 = fig.colorbar(sc1, ax=ax1, label="K/s")
-                ax1.set_title(f"advection thtv_mix & > {hadv_thtv_mix_threshold}")
-                ax2.pcolormesh(GUST_mask > 0)
-                ax2.set_title("GUST")
-                fig.tight_layout()
-                plt.show()
+        if plot:
+            fig, ax = plt.subplots(1,2,figsize=(25,10))
+            ax1, ax2 = ax
+            sc1 = ax1.pcolormesh(hadv_thtv_mix, cmap="RdBu_r", vmin=-2e-3, vmax=2e-3)
+            ax1.pcolormesh(np.ma.masked_where(GUST_mask, np.ones_like(GUST_mask)), 
+            cmap="gray", vmin=0, vmax=1, alpha=0.5)
+            cbar1 = fig.colorbar(sc1, ax=ax1, label="K/s")
+            ax1.set_title(f"advection thtv_mix & > {hadv_thtv_mix_threshold}")
+            ax2.pcolormesh(GUST_mask > 0)
+            ax2.set_title("GUST")
+            fig.tight_layout()
+            plt.show()
 
         # Identify & count gusts
         GUST_labeled, _ = label(GUST_mask.values)
@@ -2279,8 +2234,6 @@ def get_GUST_alltimes(
     dim_time                : str, 
     hadv_thtv_mix           : xr.DataArray, 
     hadv_thtv_mix_threshold : float,
-    divUV_mix               : xr.DataArray | None = None,
-    divUV_mix_threshold     : float | None = None, 
     merge                   : bool = True,
     periodic                : bool = False,
     xgrid_position          : str = "edge",
@@ -2289,13 +2242,9 @@ def get_GUST_alltimes(
     progress_bar            : bool = True
     ):
     """
-    Detect gust fronts based on Rochetin et al. (2021) 
-    2 options:
-    
-    - hadv_thtv_mix > hadv_thtv_mix_threshold
-    - If divUV and divUV_mix_threshold given:
-        - | hadv_thtv_mix | > hadv_thtv_mix_threshold
-        -     divergence < divUV_mix_threshold
+    Detect gust fronts across all timesteps based on Rochetin et al. (2021) 
+    using a threshold on horizontal advection of theta_v_mix:
+    hadv_thtv_mix > hadv_thtv_mix_threshold
     
     Parameters
     ----------
@@ -2313,12 +2262,6 @@ def get_GUST_alltimes(
     
     hadv_thtv_mix_threshold : float
         Threshold value used to detect gusts based on the advection of θv [K/s].
-
-    divUV_mix : xr.DataArray, shape (x,y,t)
-        Horizontal wind divergence mass-weighted average in the mixed layer [/s].
-    
-    divUV_mix_threshold : float
-        Threshold value used to detect gusts based on divergence [/s].
     
     merge : bool, default True
         Set to True to merge adjacent objects.
@@ -2360,8 +2303,6 @@ def get_GUST_alltimes(
     """
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
     util.check_dataarray(hadv_thtv_mix, "hadv_thtv_mix", required_dims=[dim_time, dim_y, dim_x])
-    if divUV_mix is not None:
-        util.check_dataarray(divUV_mix, "divUV_mix", required_dims=[dim_time, dim_y, dim_x])
     util.check_option(xgrid_position, ["edge", "midpoint"], "xgrid_position")
     util.check_option(ygrid_position, ["edge", "midpoint"], "ygrid_position")
     try:
@@ -2449,8 +2390,6 @@ def get_GUST_alltimes(
                 dim_y = dim_y,
                 hadv_thtv_mix = hadv_thtv_mix.isel({dim_time: t}),
                 hadv_thtv_mix_threshold = hadv_thtv_mix_threshold,
-                divUV_mix = divUV_mix.isel({dim_time: t}) if divUV_mix is not None else None,
-                divUV_mix_threshold = divUV_mix_threshold if divUV_mix is not None else None,
                 merge = merge,
                 periodic = periodic,
                 xgrid_position = xgrid_position,
@@ -3600,8 +3539,8 @@ def get_DENS(
         dim_y: str,
         GUST: xr.DataArray,
         COLD: xr.DataArray,
-        hmix: xr.DataArray,
-        hcp: xr.DataArray,
+        hmix: xr.DataArray | None = None,
+        hcp: xr.DataArray | None = None,
         filter_hcp: bool = False,
         periodic: bool = False,
         xgrid_position: str = "edge",
@@ -3629,18 +3568,19 @@ def get_DENS(
     COLD : xr.DataArray, shape(y, x)
         Cold pools labeled mask.
     
-    hmix : xr.DataArray, shape(y, x)
+    hmix : xr.DataArray, shape(y, x), optional
         Mixed layer height [m].
-        Mandatory if filter is set to True.
+        Required only if filter_hcp is set to True.
     
-    hcp : xr.DataArray, shape(y, x)
+    hcp : xr.DataArray, shape(y, x), optional
         Altitude [m] where the virtual potential temperature "theta_v" in the cold pool 
         is equal to the virtual potential temperature mass-weighted average 
-        in the environment mixed layer "theta_v_env_mix"
-        Mandatory if filter is set to True.
+        in the environment mixed layer "theta_v_env_mix".
+        Required only if filter_hcp is set to True.
 
     filter_hcp : bool, default False
         If True, filters out density currents where dstrat(mean) < dmix(mean).
+        Requires hmix and hcp.
 
     periodic : bool, default False
         Set to True if periodic domain.
@@ -3679,9 +3619,18 @@ def get_DENS(
         util.check_dataarray(GUST, "GUST")
     if not (isinstance(COLD, (int, float)) and COLD == 0):
         util.check_dataarray(COLD, "COLD")
-    util.check_dataarray(hmix, "hmix")
-    if filter_hcp and hcp is not None:
-        util.check_dataarray(hcp, "hcp")
+    if filter_hcp:
+        if hmix is None:
+            raise ValueError("hmix cannot be None when filter_hcp=True.")
+        if hcp is None:
+            raise ValueError("hcp cannot be None when filter_hcp=True.")
+        util.check_dataarray(hmix, "hmix", required_dims=[dim_y, dim_x])
+        util.check_dataarray(hcp, "hcp", required_dims=[dim_y, dim_x])
+    else:
+        if hmix is not None:
+            util.check_dataarray(hmix, "hmix")
+        if hcp is not None:
+            util.check_dataarray(hcp, "hcp")
     util.check_type(filter_hcp, "filter_hcp", bool)
     util.check_type(periodic, "periodic", bool)
     util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
@@ -3693,8 +3642,9 @@ def get_DENS(
             start_time = timeit.time()
             print("DENS...", end="\r")
 
-        x = hmix[dim_x].values
-        y = hmix[dim_y].values
+        ref = COLD if isinstance(COLD, xr.DataArray) else (GUST if isinstance(GUST, xr.DataArray) else hmix)
+        x = ref[dim_x].values
+        y = ref[dim_y].values
 
         if filter_hcp:
             if hcp is None:
@@ -3713,15 +3663,15 @@ def get_DENS(
         ):
             if verbose:
                 print("COLD or GUST mask is empty, no object to compute (DENS), returns empty density current metrics")
-            DENS = np.zeros_like(hmix.values, dtype=int)
+            DENS = np.zeros_like(ref.values, dtype=int)
         else:
             # Keep cold pools containing a gust front only
             DENS = util.keep_touching_labels(COLD, GUST)
 
         DENS = xr.DataArray(
             data    = DENS,
-            dims    = hmix.dims,
-            coords  = hmix.coords,
+            dims    = ref.dims,
+            coords  = ref.coords,
             name    = "DENS",
             attrs   = {"long_name": "Density currents labeled mask",
                        "units":""}
@@ -3814,8 +3764,8 @@ def get_DENS_alltimes(
         theta_v_mix: xr.DataArray,
         GUST: xr.DataArray,
         COLD: xr.DataArray, 
-        hmix: xr.DataArray,
-        hcp: xr.DataArray,
+        hmix: xr.DataArray | None = None,
+        hcp: xr.DataArray | None = None,
         filter_hcp: bool = False,
         periodic: bool = False,
         xgrid_position: str = "edge",
@@ -3853,18 +3803,19 @@ def get_DENS_alltimes(
     COLD : xr.DataArray, shape (t,x,y)
         Cold pools mask.
     
-    hmix : xr.DataArray, shape (t,x,y)
+    hmix : xr.DataArray, shape (t,x,y), optional
         Mixed Layer height [m].
-        Mandatory if filter_hcp is set to True.
+        Required only if filter_hcp is set to True.
     
-    hcp : xr.DataArray, shape (t,x,y)
+    hcp : xr.DataArray, shape (t,x,y), optional
         Altitude [m] where the virtual potential temperature "theta_v" in the cold pool 
         is equal to the virtual potential temperature mass-weighted average 
         in the environment mixed layer "theta_v_env_mix".
-        Mandatory if filter_hcp is set to True.
+        Required only if filter_hcp is set to True.
 
     filter_hcp : bool, default False
         If True, filter out object where mean(hcp) < mean(hmix).
+        Requires hmix and hcp.
     
     periodic : bool, default False
         Set to True if periodic domain.
@@ -3901,9 +3852,18 @@ def get_DENS_alltimes(
         util.check_dataarray(GUST, "GUST")
     if not (isinstance(COLD, (int, float)) and COLD == 0):
         util.check_dataarray(COLD, "COLD")
-    util.check_dataarray(hmix, "hmix")
-    if filter_hcp and hcp is not None:
+    if filter_hcp:
+        if hmix is None:
+            raise ValueError("hmix cannot be None when filter_hcp=True.")
+        if hcp is None:
+            raise ValueError("hcp cannot be None when filter_hcp=True.")
+        util.check_dataarray(hmix, "hmix")
         util.check_dataarray(hcp, "hcp")
+    else:
+        if hmix is not None:
+            util.check_dataarray(hmix, "hmix")
+        if hcp is not None:
+            util.check_dataarray(hcp, "hcp")
     util.check_type(filter_hcp, "filter_hcp", bool)
     util.check_type(periodic, "periodic", bool)
     util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
@@ -3972,7 +3932,7 @@ def get_DENS_alltimes(
             attrs = {"long_name": "Standard deviation of area per DENS", 
                      "units": "m2"}
         )
-        if hcp is not None:
+        if hcp is not None and hmix is not None:
             dstrat = (hcp - hmix)
             dstrat.attrs = {"long_name": "Stratified layer depth", "units" : "m"}
             dstrat = dstrat.rename("dstrat")
@@ -3982,8 +3942,8 @@ def get_DENS_alltimes(
         for t in range(len(time)):
             GUST_t = GUST.isel({dim_time: t}) if isinstance(GUST, xr.DataArray) else GUST
             COLD_t = COLD.isel({dim_time: t}) if isinstance(COLD, xr.DataArray) else COLD
-            hmix_t = hmix.isel({dim_time: t}) if isinstance(hmix, xr.DataArray) else hmix
-            hcp_t = hcp.isel({dim_time: t}) if isinstance(hcp, xr.DataArray) else hcp
+            hmix_t = hmix.isel({dim_time: t}) if isinstance(hmix, xr.DataArray) else None
+            hcp_t = hcp.isel({dim_time: t}) if isinstance(hcp, xr.DataArray) else None
             (DENS[{dim_time: t}],
              nDENS[{dim_time: t}],
              dDENS[{dim_time: t}],
@@ -5532,7 +5492,7 @@ def get_CDENS_alltimes(
         return None
 
 
-def compute_gust_width(
+def get_gust_width(
         dim_x: str, 
         dim_y: str, 
         GUST: xr.DataArray
@@ -5571,7 +5531,7 @@ def compute_gust_width(
     return mean_width, width_da
 
 
-def compute_gust_width_alltimes(
+def get_gust_width_alltimes(
         dim_x: str,
         dim_y: str,
         dim_time: str,
@@ -5635,7 +5595,7 @@ def compute_gust_width_alltimes(
         )
         for t in range(len(time)):
             GUST_t = GUST.isel({dim_time: t}) if isinstance(GUST, xr.DataArray) else GUST
-            mean_width, _ = compute_gust_width(
+            mean_width, _ = get_gust_width(
                 dim_x = dim_x,
                 dim_y = dim_y,
                 GUST = GUST_t,
@@ -5653,7 +5613,7 @@ def compute_gust_width_alltimes(
 
         return dgust
     except Exception:
-        print(f"compute_gust_width_alltimes failed\n{traceback.format_exc()}")
+        print(f"get_gust_width_alltimes failed\n{traceback.format_exc()}")
         return None
 
 
@@ -6215,9 +6175,7 @@ def launch_algorithm(
     zmax_hmix: float = 5e3,
     threshold_hmix: float = 0.2,
     zmax_hcp: float = 0,
-    gust_by_convergence: bool = False,
     hadv_thtv_mix_threshold: float = 1e-3,
-    divUV_mix_threshold: float = -2e-3,
     gust_percentile: float = 0.25,
     cp_hmix_threshold: float = 400,
     merge: bool = True,
@@ -6282,21 +6240,10 @@ def launch_algorithm(
     
     zmax_hcp : float, default = 0
         Maximum altitude to search for hcp [m].
-    
-    gust_by_convergence : bool, default = False
-        If True detect gust by threshold on absolute
-        value of horizontal advection of θv mass-weighted 
-        average in the mixed layer and by a threshold on convergence.
-        If False revert to threshold on horizontal advection 
-        of θv mass-weighted average in the mixed layer
-        (cf Rochetin et al. 2021).
 
     hadv_thtv_mix_threshold : float, default = 1e-3
-        Threshold to detect gust as h_adv > h_adv_threshold
+        Threshold to detect gust as h_adv > hadv_thtv_mix_threshold
         (cf Rochetin et al. 2021).
-
-    divUV_mix_threshold : float, default = 0
-        Threshold to detect gust as divUV < divUV_mix_threshold.
     
     gust_percentile : float, default = 0.25,
         Percentile on theta_v_mix distribution inside GUST region to 
@@ -6361,13 +6308,11 @@ def launch_algorithm(
     util.check_type(threshold_hmix, (int, float), "threshold_hmix")
     util.check_type(zmax_hcp, (int, float), "zmax_hcp")
     util.check_type(hadv_thtv_mix_threshold, (int, float), "hadv_thtv_mix_threshold")
-    util.check_type(divUV_mix_threshold, (int, float), "divUV_mix_threshold")
     util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
     util.check_positive(cp_hmix_threshold=cp_hmix_threshold)
     util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
     util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
     util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
-    util.check_type(gust_by_convergence, bool, "gust_by_convergence")
     util.check_type(merge, bool, "merge")
     util.check_type(periodic, bool, "periodic")
     util.check_type(grid_staggered, bool, "grid_staggered")
@@ -6464,13 +6409,11 @@ def launch_algorithm(
         zgrid_position = zgrid_position,
         verbose = verbose,
     )
-    (GUST, nGUST, dGUST,sGUSTtot, sGUSTavg, sGUSTstd) = get_GUST(
+    (GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd) = get_GUST(
         dim_x = dim_x,
         dim_y = dim_y,
         hadv_thtv_mix = h_adv,
         hadv_thtv_mix_threshold = hadv_thtv_mix_threshold,
-        divUV_mix = divUV_mix if gust_by_convergence else None,
-        divUV_mix_threshold = divUV_mix_threshold if gust_by_convergence else None,
         merge = merge,
         periodic = periodic,
         xgrid_position = xgrid_position,
@@ -6578,9 +6521,7 @@ def launch_algorithm_alltimes(
     zmax_hmix: float = 5e3,
     threshold_hmix: float = 0.2,
     zmax_hcp: float = 0,
-    gust_by_convergence: bool = False,
     hadv_thtv_mix_threshold: float = 1e-3,
-    divUV_mix_threshold: float = -2e-3,
     gust_percentile: float = 0.25,
     cp_hmix_threshold: float = 400,
     merge: bool = True,
@@ -6654,20 +6595,9 @@ def launch_algorithm_alltimes(
     zmax_hcp : float, default = 0
         if hcp not found, default to this value.
 
-    gust_by_convergence : bool, default True
-        If True detect gust by threshold on absolute
-        value of horizontal advection of θv mass-weighted 
-        average in the mixed layer and by a threshold on convergence.
-        If False revert to threshold on horizontal advection 
-        of θv mass-weighted average in the mixed layer
-        (cf Rochetin et al. 2021).
-
     hadv_thtv_mix_threshold : float, default = 1e-3
         Threshold to detect gust as h_adv > h_adv_threshold
         (cf Rochetin et al. 2021).
-
-    divUV_mix_threshold : float, default = 0
-        Threshold to detect gust as divUV < divUV_mix_threshold.
     
     gust_percentile : float, default = 0.25,
         Percentile on theta_v_mix distribution inside GUST 
@@ -6729,13 +6659,11 @@ def launch_algorithm_alltimes(
     util.check_type(threshold_hmix, (int, float), "threshold_hmix")
     util.check_type(zmax_hcp, (int, float), "zmax_hcp")
     util.check_type(hadv_thtv_mix_threshold, (int, float), "hadv_thtv_mix_threshold")
-    util.check_type(divUV_mix_threshold, (int, float), "divUV_mix_threshold")
     util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
     util.check_positive(cp_hmix_threshold=cp_hmix_threshold)
     util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
     util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
     util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
-    util.check_type(gust_by_convergence, bool, "gust_by_convergence")
     util.check_type(merge, bool, "merge")
     util.check_type(periodic, bool, "periodic")
     util.check_type(grid_staggered, bool, "grid_staggered")
@@ -6792,7 +6720,7 @@ def launch_algorithm_alltimes(
         dim_z = dim_z,
         dim_time = dim_time,
         hmix = hmix,
-        U = U_anomaly if (U_anomaly is not None and not gust_by_convergence) else U,
+        U = U_anomaly if U_anomaly is not None else U,
         V = V,
         interpolate = interpolate,
         verbose = verbose,
@@ -6803,7 +6731,7 @@ def launch_algorithm_alltimes(
         dim_y = dim_y, 
         dim_z = dim_z, 
         dim_time = dim_time, 
-        U=U_anomaly if (U_anomaly is not None and not gust_by_convergence) else U,
+        U = U_anomaly if U_anomaly is not None else U,
         V = V,
         rho = rho,
         hmix = hmix, 
@@ -6856,8 +6784,6 @@ def launch_algorithm_alltimes(
         dim_time = dim_time,
         hadv_thtv_mix = h_adv,
         hadv_thtv_mix_threshold = hadv_thtv_mix_threshold,
-        divUV_mix = divUV_mix if gust_by_convergence else None,
-        divUV_mix_threshold = divUV_mix_threshold if gust_by_convergence else None,
         merge = merge,
         periodic = periodic,
         xgrid_position = xgrid_position,
@@ -6951,6 +6877,445 @@ def launch_algorithm_alltimes(
     
     end_time = timeit.time()
     print(f"Total time: ({end_time - start_time:.2f}s)")
+    return dataset
+
+
+def launch_algorithm_2D(
+    dim_x: str,
+    dim_y: str,
+    theta_v_mix: xr.DataArray,
+    Umix: xr.DataArray,
+    Vmix: xr.DataArray,
+    hmix: xr.DataArray,
+    hcp: xr.DataArray | None = None,
+    hadv_thtv_mix_threshold: float = 1e-3,
+    gust_percentile: float = 0.25,
+    cp_hmix_threshold: float = 400,
+    merge: bool = True,
+    periodic: bool = False,
+    grid_staggered: bool = True,
+    xgrid_position: str = "edge",
+    ygrid_position: str = "edge",
+    filter_hcp: bool = True,
+    verbose: bool = True,
+    plot: bool = False,
+    ):
+    """
+    Cold Pool algorithm using precomputed 2D fields.
+    Computes horizontal advection of virtual potential temperature from Umix, Vmix, and theta_v_mix,
+    then detects cold pools, gust fronts, and environmental state without requiring 3D fields.
+    
+    Parameters
+    ----------
+    dim_x : str
+        Name of the x dimension.    
+    
+    dim_y : str
+        Name of the y dimension.
+
+    theta_v_mix : xr.DataArray, shape (y,x)
+        Virtual potential temperature in the mixed layer [K].
+
+    Umix : xr.DataArray, shape (y,x)
+        Mixed layer zonal wind component [m/s].
+
+    Vmix : xr.DataArray, shape (y,x)
+        Mixed layer meridional wind component [m/s].
+
+    hmix : xr.DataArray, shape (y,x)
+        Mixed layer height [m], used to detect COLD_byhmix.
+
+    hcp : xr.DataArray, shape (y,x), optional
+        Cold pool height [m]. If provided with hmix and filter_hcp=True,
+        density current (DENS) objects are filtered where dstrat <= dmix.
+
+    hadv_thtv_mix_threshold : float, default = 1e-3
+        Threshold to detect gust as h_adv > hadv_thtv_mix_threshold [K/s].
+
+    gust_percentile : float, default = 0.25
+        Percentile on theta_v_mix distribution inside GUST region to detect cold pools.
+
+    cp_hmix_threshold : float, default = 400
+        Threshold on hmix to detect cold pools (COLD_byhmix) [m].
+
+    merge : bool, default = True
+        Set to True to merge adjacent objects.
+
+    periodic : bool, default = False
+        Set to True if periodic array.
+
+    grid_staggered : bool, default = True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+
+    xgrid_position : str, default = "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default = "edge"
+        Grid position for y ('edge' or 'midpoint').
+
+    filter_hcp : bool, default = True
+        Set to True to filter DENS by keeping only those where dstrat > dmix on average (requires hmix and hcp).
+
+    verbose : bool, default = True
+        If True print details.
+
+    plot : bool, default = False
+        If True, plot intermediate gust detection diagnostics.
+
+    Returns
+    -------
+    ds : xr.Dataset
+        Dataset containing all 2D diagnostic variables.
+    """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
+    util.check_dataarray(theta_v_mix, "theta_v_mix", required_dims=[dim_y, dim_x])
+    util.check_dataarray(Umix, "Umix", required_dims=[dim_y, dim_x])
+    util.check_dataarray(Vmix, "Vmix", required_dims=[dim_y, dim_x])
+    util.check_dataarray(hmix, "hmix", required_dims=[dim_y, dim_x])
+    if hcp is not None:
+        util.check_dataarray(hcp, "hcp", required_dims=[dim_y, dim_x])
+    util.check_type(hadv_thtv_mix_threshold, (int, float), "hadv_thtv_mix_threshold")
+    util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
+    util.check_positive(cp_hmix_threshold=cp_hmix_threshold)
+    util.check_option(xgrid_position, ["edge", "midpoint"], "xgrid_position")
+    util.check_option(ygrid_position, ["edge", "midpoint"], "ygrid_position")
+    util.check_type(merge, bool, "merge")
+    util.check_type(periodic, bool, "periodic")
+    util.check_type(grid_staggered, bool, "grid_staggered")
+    util.check_type(filter_hcp, bool, "filter_hcp")
+    util.check_type(verbose, bool, "verbose")
+    util.check_type(plot, bool, "plot")
+
+    if isinstance(hmix, xr.DataArray) and hmix.name is None:
+        hmix = hmix.rename("hmix")
+    if isinstance(theta_v_mix, xr.DataArray) and theta_v_mix.name is None:
+        theta_v_mix = theta_v_mix.rename("theta_v_mix")
+    if isinstance(Umix, xr.DataArray) and Umix.name is None:
+        Umix = Umix.rename("Umix")
+    if isinstance(Vmix, xr.DataArray) and Vmix.name is None:
+        Vmix = Vmix.rename("Vmix")
+    if isinstance(hcp, xr.DataArray) and hcp.name is None:
+        hcp = hcp.rename("hcp")
+
+    start_time = timeit.time()
+
+    h_adv = get_hadv_thtv_mix(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        Umix = Umix,
+        Vmix = Vmix,
+        theta_v_mix = theta_v_mix,
+        periodic = periodic, 
+        grid_staggered = grid_staggered,
+        test = False,
+        verbose = verbose
+    )
+
+    (GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd) = get_GUST(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        hadv_thtv_mix = h_adv,
+        hadv_thtv_mix_threshold = hadv_thtv_mix_threshold,
+        merge = merge,
+        periodic = periodic,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
+        verbose = verbose,
+        plot = plot,
+    )
+    ENV = get_ENV(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        GUST = GUST,
+        theta_v_mix = theta_v_mix,
+        gust_percentile = gust_percentile, 
+        verbose = verbose
+    )
+    (COLD, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd) = get_COLD(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        GUST = GUST,
+        theta_v_mix = theta_v_mix,
+        gust_percentile = gust_percentile,
+        periodic = periodic,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
+        verbose = verbose,
+    )
+    COLD_byhmix = get_COLD_byhmix(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        hmix = hmix,
+        hmix_threshold = cp_hmix_threshold,
+        periodic = periodic,
+        verbose = verbose,
+    )
+
+    should_filter_hcp = filter_hcp and (hcp is not None)
+    (DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd) = get_DENS(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        GUST = GUST,
+        COLD = COLD,
+        hmix = hmix,
+        hcp = hcp, 
+        filter_hcp = should_filter_hcp,
+        periodic = periodic,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
+        verbose = verbose,
+    )
+    if isinstance(hcp, xr.DataArray):
+        dstrat = (hcp - hmix)
+        dstrat.attrs = {"long_name": "Stratified layer depth", "units": "m"}
+        dstrat = dstrat.rename("dstrat")
+    else:
+        dstrat = None
+
+    OUT = get_OUT(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        GUST = GUST,
+        theta_v_mix = theta_v_mix,
+        verbose = verbose
+    )
+
+    vars_to_merge = [
+        hmix, Umix, Vmix, theta_v_mix, h_adv,
+        GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
+        ENV, COLD, COLD_byhmix, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd,
+        hcp, dstrat, OUT, DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd
+    ]
+    dataset = xr.merge([v for v in vars_to_merge if isinstance(v, (xr.DataArray, xr.Dataset))], join="outer")
+    
+    if verbose:
+        end_time = timeit.time()
+        print(f"Total time: ({end_time - start_time:.2f}s)")
+    
+    return dataset
+
+
+def launch_algorithm_2D_alltimes(
+    dim_x: str,
+    dim_y: str,
+    dim_time: str,
+    theta_v_mix: xr.DataArray,
+    Umix: xr.DataArray,
+    Vmix: xr.DataArray,
+    hmix: xr.DataArray,
+    hcp: xr.DataArray | None = None,
+    hadv_thtv_mix_threshold: float = 1e-3,
+    gust_percentile: float = 0.25,
+    cp_hmix_threshold: float = 400,
+    merge: bool = True,
+    periodic: bool = False,
+    grid_staggered: bool = True,
+    xgrid_position: str = "edge",
+    ygrid_position: str = "edge",
+    filter_hcp: bool = True,
+    verbose: bool = True,
+    progress_bar: bool = True
+    ):
+    """
+    Launches cold pool detection algorithm for all timesteps using precomputed 2D fields.
+    Saves all variables in a dataset.
+
+    Parameters
+    ----------
+    dim_x : str
+        Name of the x dimension.    
+    
+    dim_y : str
+        Name of the y dimension.
+
+    dim_time : str
+        Name of the time dimension.
+
+    theta_v_mix : xr.DataArray, shape (time,y,x)
+        Virtual potential temperature in the mixed layer [K].
+
+    Umix : xr.DataArray, shape (time,y,x)
+        Mixed layer zonal wind component [m/s].
+
+    Vmix : xr.DataArray, shape (time,y,x)
+        Mixed layer meridional wind component [m/s].
+
+    hmix : xr.DataArray, shape (time,y,x)
+        Mixed layer height [m], used to detect COLD_byhmix.
+
+    hcp : xr.DataArray, shape (time,y,x), optional
+        Cold pool height [m]. If provided with hmix and filter_hcp=True,
+        density current (DENS) objects are filtered where dstrat <= dmix.
+
+    hadv_thtv_mix_threshold : float, default = 1e-3
+        Threshold to detect gust as h_adv > hadv_thtv_mix_threshold [K/s].
+
+    gust_percentile : float, default = 0.25
+        Percentile on theta_v_mix distribution inside GUST region to detect cold pools.
+
+    cp_hmix_threshold : float, default = 400
+        Threshold on hmix to detect cold pools (COLD_byhmix) [m].
+
+    merge : bool, default = True
+        Set to True to merge adjacent objects.
+
+    periodic : bool, default = False
+        Set to True if periodic array.
+
+    grid_staggered : bool, default = True
+        Set to True if winds are staggered on cell interfaces (C-grid).
+
+    xgrid_position : str, default = "edge"
+        Grid position for x ('edge' or 'midpoint').
+
+    ygrid_position : str, default = "edge"
+        Grid position for y ('edge' or 'midpoint').
+
+    filter_hcp : bool, default = True
+        Set to True to filter DENS by keeping only those where dstrat > dmix on average (requires hmix and hcp).
+
+    verbose : bool, default = True
+        If True print details.
+
+    progress_bar : bool, default = True
+        If True and verbose True print progress_bar.
+
+    Returns
+    -------
+    ds : xr.Dataset
+        Dataset containing all 2D diagnostic variables across all timesteps.
+    """
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_time, "dim_time"))
+    util.check_dataarray(theta_v_mix, "theta_v_mix", required_dims=[dim_time, dim_y, dim_x])
+    util.check_dataarray(Umix, "Umix", required_dims=[dim_time, dim_y, dim_x])
+    util.check_dataarray(Vmix, "Vmix", required_dims=[dim_time, dim_y, dim_x])
+    util.check_dataarray(hmix, "hmix", required_dims=[dim_time, dim_y, dim_x])
+    if hcp is not None:
+        util.check_dataarray(hcp, "hcp", required_dims=[dim_time, dim_y, dim_x])
+    util.check_type(hadv_thtv_mix_threshold, (int, float), "hadv_thtv_mix_threshold")
+    util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
+    util.check_positive(cp_hmix_threshold=cp_hmix_threshold)
+    util.check_option(xgrid_position, ["edge", "midpoint"], "xgrid_position")
+    util.check_option(ygrid_position, ["edge", "midpoint"], "ygrid_position")
+    util.check_type(merge, bool, "merge")
+    util.check_type(periodic, bool, "periodic")
+    util.check_type(grid_staggered, bool, "grid_staggered")
+    util.check_type(filter_hcp, bool, "filter_hcp")
+    util.check_type(verbose, bool, "verbose")
+    util.check_type(progress_bar, bool, "progress_bar")
+
+    if isinstance(hmix, xr.DataArray) and hmix.name is None:
+        hmix = hmix.rename("hmix")
+    if isinstance(theta_v_mix, xr.DataArray) and theta_v_mix.name is None:
+        theta_v_mix = theta_v_mix.rename("theta_v_mix")
+    if isinstance(Umix, xr.DataArray) and Umix.name is None:
+        Umix = Umix.rename("Umix")
+    if isinstance(Vmix, xr.DataArray) and Vmix.name is None:
+        Vmix = Vmix.rename("Vmix")
+    if isinstance(hcp, xr.DataArray) and hcp.name is None:
+        hcp = hcp.rename("hcp")
+
+    start_time = timeit.time()
+
+    h_adv = get_hadv_thtv_mix_alltimes(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        dim_time = dim_time,
+        Umix = Umix,
+        Vmix = Vmix,
+        theta_v_mix = theta_v_mix,
+        periodic = periodic,
+        grid_staggered = grid_staggered,
+        verbose = verbose,
+        progress_bar = progress_bar
+    )
+
+    (GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd) = get_GUST_alltimes(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        dim_time = dim_time,
+        hadv_thtv_mix = h_adv,
+        hadv_thtv_mix_threshold = hadv_thtv_mix_threshold,
+        merge = merge,
+        periodic = periodic,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
+        verbose = verbose,
+        progress_bar = progress_bar
+    )
+    ENV = get_ENV_alltimes(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        dim_time = dim_time,
+        theta_v_mix = theta_v_mix,
+        GUST = GUST, 
+        gust_percentile = gust_percentile,
+        verbose = verbose, 
+        progress_bar = progress_bar
+    )
+    (COLD, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd) = get_COLD_alltimes(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        dim_time = dim_time,
+        theta_v_mix = theta_v_mix,
+        GUST = GUST,
+        gust_percentile = gust_percentile,
+        periodic = periodic,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
+        verbose = verbose,
+        progress_bar = progress_bar
+    )
+    COLD_byhmix = get_COLD_byhmix_alltimes(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        dim_time = dim_time,
+        hmix = hmix,
+        hmix_threshold = cp_hmix_threshold,
+        periodic = periodic,
+        verbose = verbose,
+        progress_bar = progress_bar
+    )
+
+    should_filter_hcp = filter_hcp and (hcp is not None)
+    (dstrat, DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd) = get_DENS_alltimes(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        dim_time = dim_time,
+        theta_v_mix = theta_v_mix,
+        GUST = GUST,
+        COLD = COLD,
+        hmix = hmix,
+        hcp = hcp,
+        filter_hcp = should_filter_hcp,
+        periodic = periodic,
+        xgrid_position = xgrid_position,
+        ygrid_position = ygrid_position,
+        verbose = verbose,
+        progress_bar = progress_bar
+    )
+
+    OUT = get_OUT_alltimes(
+        dim_x = dim_x,
+        dim_y = dim_y,
+        dim_time = dim_time, 
+        theta_v_mix = theta_v_mix,
+        GUST = GUST, 
+        verbose = verbose,
+        progress_bar = progress_bar
+    )
+    vars_to_merge = [
+        hmix, Umix, Vmix, theta_v_mix, h_adv,
+        GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
+        COLD, COLD_byhmix, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd,
+        DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd,
+        OUT, ENV, hcp, dstrat
+    ]
+    dataset = xr.merge([v for v in vars_to_merge if isinstance(v, (xr.DataArray, xr.Dataset))], join="outer")
+    
+    if verbose:
+        end_time = timeit.time()
+        print(f"Total time: ({end_time - start_time:.2f}s)")
     return dataset
 
 
@@ -7129,7 +7494,7 @@ def get_fields(
         GUST = GUST,
         verbose = verbose
     )
-    dgust, _ = compute_gust_width(
+    dgust, _ = get_gust_width(
         dim_x = dim_x,
         dim_y = dim_y,
         GUST = GUST,
@@ -7363,7 +7728,7 @@ def get_fields_alltimes(
         verbose = verbose,
         progress_bar = progress_bar,
     )
-    dgust = compute_gust_width_alltimes(
+    dgust = get_gust_width_alltimes(
         dim_x = dim_x,
         dim_y = dim_y,
         dim_time = dim_time,
@@ -7393,3 +7758,8 @@ def get_fields_alltimes(
     dataset = xr.merge([v for v in vars_to_merge if isinstance(v, (xr.DataArray, xr.Dataset))], join="outer")
     
     return dataset
+
+
+# Backward compatibility aliases
+launch_algorithm_alltimes_2D = launch_algorithm_2D_alltimes
+
