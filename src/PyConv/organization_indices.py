@@ -126,7 +126,7 @@ def compute_neighbor_distances(base_pt, all_ids_base, all_pts, all_ids, dxy):
     delta_xy = neighbors - base_pt
     
     #Unit conversion from grid pixels to meters
-    dists = dists = np.linalg.norm(delta_xy, axis=1)*dxy
+    dists = np.linalg.norm(delta_xy, axis=1) * dxy
     
     #Prohibit multiple counting: only the duplicate with minimum distance to the base point is retained
     max_id = ids_neighbors.max() + 1
@@ -137,9 +137,10 @@ def compute_neighbor_distances(base_pt, all_ids_base, all_pts, all_ids, dxy):
     unique_ids, first_idx = np.unique(ids_neighbors[selected_ids], return_index=True)
     final_ids = selected_ids[first_idx]
 
-    #Values and components of the distances between the base points and all its neighbors 
-    unique_dists = np.sort(dists[final_ids])
-    unique_delta_xy = np.sort(delta_xy[final_ids])
+    # Sort distances and displacement vectors together along axis 0 (avoid axis=-1 sort swapping dy/dx)
+    order = np.argsort(dists[final_ids])
+    unique_dists = dists[final_ids][order]
+    unique_delta_xy = delta_xy[final_ids][order]
 
     return unique_dists, unique_delta_xy
     
@@ -318,11 +319,12 @@ def compute_indices(ncnv, NNdist, Besag_obs, Besag_theor, bins, domain_x, domain
     NNCDF_obs = np.cumsum(NNPDF)
 
     #Integration of the joint CDFs to give I_org/RI_org
-    I_org = np.trapz(NNCDF_obs, x=NNCDF_theor)
-    RI_org = np.trapz(NNCDF_obs - NNCDF_theor, x=NNCDF_theor)
+    trapz_fn = getattr(np, "trapezoid", None) or np.trapz
+    I_org = trapz_fn(NNCDF_obs, x=NNCDF_theor)
+    RI_org = trapz_fn(NNCDF_obs - NNCDF_theor, x=NNCDF_theor)
     
     #Computation of L_org
-    L_org = np.trapz(Besag_obs - Besag_theor, x=bins) / rmax
+    L_org = trapz_fn(Besag_obs - Besag_theor, x=bins) / rmax
     
     return I_org, RI_org, L_org, NNCDF_theor, NNCDF_obs
 

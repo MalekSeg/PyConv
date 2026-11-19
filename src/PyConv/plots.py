@@ -1,3 +1,6 @@
+from collections import OrderedDict
+import io
+import dask
 import xarray as xr
 import numpy as np
 import imageio.v3 as imageio
@@ -10,37 +13,117 @@ from matplotlib.patches import Rectangle
 import cartopy.crs as ccrs
 import cartopy.feature as cfeature
 import ipywidgets as widgets
-from IPython.display import display
+from IPython.display import display, clear_output, Image
 from pathlib import Path
 import traceback
-from PyConv import util
+from PyConv import util, netcdf
         
 #-----------------------------------------------------------------------------
 # Helper functions
 #-----------------------------------------------------------------------------
+def _display_jupyter_figure(fig: Figure, dpi: int) -> None:
+    """
+    Flush a rendered Matplotlib figure into the active Jupyter Output widget.
+
+    Explicitly calling plt.show() avoids relying on
+    ``ipywidgets.show_inline_matplotlib_plots()``, which checks only
+    ``'module://...backend_inline'`` and silently skips flushing when Matplotlib >= 3.9
+    reports ``'inline'`` (or when ``plt.ioff()`` / ``Agg`` is active).
+    """
+    backend = str(plt.get_backend()).lower()
+    if "inline" in backend:
+        # Triggers matplotlib_inline.backend_inline.show() inside the active
+        # Output() context and clears any pending post_execute figure queue.
+        plt.show()
+        if plt.fignum_exists(fig.number):
+            plt.close(fig)
+    elif backend == "agg":
+        # When running under Agg inside IPython (e.g. MPLBACKEND=Agg on a cluster),
+        # emit PNG bytes directly into the Output widget instead of dropping the frame.
+        try:
+            from IPython import get_ipython
+            ip = get_ipython()
+        except ImportError:
+            ip = None
+        if ip is not None:
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+            buf.seek(0)
+            display(Image(data=buf.getvalue()))
+        if plt.fignum_exists(fig.number):
+            plt.close(fig)
+    else:
+        # Interactive GUI / ipympl widget backends: render without closing the figure.
+        plt.show()
+
+
+def _batch_compute_da(items: list):
+    """
+    Evaluate all Dask-backed xr.DataArray items in ``items`` in a single scheduler call
+    so plotting a map + contours + title does not trigger repeated graph passes.
+    """
+    dask_indices = [i for i, arr in enumerate(items) if isinstance(arr, xr.DataArray) and util.is_dask(arr)]
+    if not dask_indices:
+        return items
+    computed = dask.compute(*[items[i] for i in dask_indices])
+    out = list(items)
+    for idx, val in zip(dask_indices, computed):
+        out[idx] = val
+    return out
+
+
+def _stride_slices_for_display(xdata: xr.DataArray, ydata: xr.DataArray, max_pixels: int | None):
+    """Compute (sy, sx) striding factors to cap displayed 2D maps at ``max_pixels`` per axis."""
+    if max_pixels is None or max_pixels <= 0:
+        return 1, 1
+    nx = len(xdata)
+    ny = len(ydata)
+    sx = max(1, (nx + max_pixels - 1) // max_pixels)
+    sy = max(1, (ny + max_pixels - 1) // max_pixels)
+    return sy, sx
+
+
+def _draw_contours(
+    ax,
+    xdata,
+    ydata,
+    contour1,
+    contour1_show: bool,
+    contour1_label: bool,
+    contour1_kw: dict,
+    contour2,
+    contour2_show: bool,
+    contour2_label: bool,
+    contour2_kw: dict,
+    mask_show: bool,
+    data_at_time_altitude,
+    mask_threshold: float,
+    mask_kw: dict,
+):
+    """Render contour overlays cleanly, defaulting binary masks to a single level=[0.5] pass."""
+    overlays = []
+    if contour1_show and contour1 is not None:
+        overlays.append((contour1 if contour1_label else (contour1 > 0), contour1_kw, not contour1_label))
+    if contour2_show and contour2 is not None:
+        overlays.append((contour2 if contour2_label else (contour2 > 0), contour2_kw, not contour2_label))
+    if mask_show:
+        overlays.append((data_at_time_altitude >= mask_threshold, mask_kw, True))
+
+    for arr, kw, is_binary in overlays:
+        if not np.any(arr):
+            continue
+        draw_kw = dict(kw)
+        # Binary masks (0/1) otherwise trigger ~7 redundant auto-levels in Matplotlib;
+        # drawing only the single 0.5 boundary keeps contours crisp and much faster.
+        if is_binary and "levels" not in draw_kw:
+            draw_kw["levels"] = [0.5]
+        ax.contour(xdata, ydata, arr, **draw_kw)
+
+
+
 def create_discrete_colormap(cmap: str = "RdBu_r", num_colors: int = 10):
-    """
-    Create a discrete colormap from a continuous colormap.
-    
-    Parameters
-    ----------
-    cmap : str, optional
-        The name of the continuous colormap to use. Default is "coolwarm".
-    
-    num_colors : int, optional
-        The number of discrete colors to generate. Default is 10.
-    
-    Returns
-    -------
-    discrete_cmap : matplotlib.colors.ListedColormap
-        The discrete colormap created from the specified continuous colormap.
-    """
-    util.check_type(cmap, str, "cmap")
-    util.check_type(num_colors, (int, np.integer), "num_colors")
-    util.check_positive(num_colors, "num_colors")
-    base = plt.colormaps[cmap]
-    colors = base(np.linspace(0, 1, num_colors))
-    return LinearSegmentedColormap.from_list(f"{cmap}_discrete", colors, N=num_colors)
+    """Delegate discrete colormap generation to ``util.create_discrete_colormap``."""
+    return util.create_discrete_colormap(cmap=cmap, num_colors=num_colors)
 
 def make_xarray_plottable(coords: list,
                           xarray: xr.Dataset | xr.DataArray) -> xr.DataArray | None:
@@ -91,36 +174,8 @@ def make_xarray_plottable(coords: list,
         return None
 
 def check_filename(filepath: Path | str, extension: str) -> Path:
-    """
-    Check if the given filepath already exists. If it does, append a number 
-    to the filename to avoid overwriting.
-    
-    Parameters
-    ----------
-    filepath : Path or str
-        The path of the file.
-        If extension is contained in filepath, it is replaced by 'extension' parameter.
-    
-    extension : str
-        The file extension to use, e.g., ".gif", ".png".
-    
-    Returns
-    -------
-    corrected_filepath : Path
-        The corrected filepath with the extension, ensuring it doesn't overwrite an existing file.
-    """
-    util.check_type(filepath, (str, Path), "filepath")
-    util.check_type(extension, str, "extension")
-    if isinstance(filepath, str):
-        filepath = Path(filepath)
-    
-    filepath = filepath.with_suffix(extension)
-    new_filename = filepath
-    counter = 1
-    while new_filename.exists():    # Change filename if already exists
-        new_filename = filepath.with_stem(f"{filepath.stem}_{counter}").with_suffix(extension)
-        counter += 1
-    return new_filename
+    """Delegate non-overwriting filename resolution to ``netcdf.check_filename``."""
+    return netcdf.check_filename(filepath=filepath, extension=extension)
 
 def build_title(
     data: xr.DataArray,
@@ -144,11 +199,11 @@ def build_title(
     name = (data.name or "").strip()
     title = f"\n{name}\n" if name else ""
 
-    if (dim_z is not None) and (dim_z in data.dims):
+    if (dim_z is not None) and (iz is not None) and (dim_z in data.dims):
         altitudes = data[dim_z].values
         title += f"z = {altitudes[iz]:.2f} m — "
 
-    if (dim_time is not None) and (dim_time in data.dims):
+    if (dim_time is not None) and (it is not None) and (dim_time in data.dims):
         times = data[dim_time].values
         tval = times[it]
         if (
@@ -176,17 +231,38 @@ def build_title(
         else:
             title += f"time index = {it}"
 
+    # Batch all lazy contour and subtitle evaluations in a single dask.compute() call
+    contour_slices = [
+        (contour.isel({dim_time: it}) if (dim_time in contour.dims and it is not None) else contour)
+        if contour is not None else None
+        for contour in contours
+    ]
+    sub_slices = [
+        (sub.isel({dim_time: it}) if (isinstance(sub, xr.DataArray) and dim_time in sub.dims and it is not None) else sub)
+        if (sub is not None and not isinstance(sub, str)) else sub
+        for sub in subtitles
+    ]
+    eval_list = _batch_compute_da(
+        [c for c in contour_slices if c is not None]
+        + [s for s in sub_slices if isinstance(s, xr.DataArray)]
+    )
+    eval_iter = iter(eval_list)
+
     parts = []
-    for contour in contours:
+    for contour, c_slice in zip(contours, contour_slices):
         if contour is not None:
-            n = len(np.unique(contour.isel({dim_time: it}))) - 1
+            c_mat = next(eval_iter)
+            n = len(np.unique(c_mat)) - 1
             parts.append(f"{contour.name} : {n}")
-    for sub in subtitles:
+    for sub in sub_slices:
         if sub is not None:
             if isinstance(sub, str):
                 parts.append(sub)
+            elif isinstance(sub, xr.DataArray):
+                s_mat = next(eval_iter)
+                parts.append(f"{sub.name} : {s_mat.item()}")
             else:
-                parts.append(f"{sub.name} : {sub.isel({dim_time: it}).item()}")
+                parts.append(f"{sub.name} : {np.asarray(sub).item()}")
                 
 
     if parts:
@@ -396,6 +472,11 @@ def map(
         pcolor_defaults["transform"] = data_crs
     
     pcolor_defaults.update(pcolor_kw)
+
+    # Convert 0D xarray/Dask scalars in vmin/vmax (whether passed directly or via pcolor_kw) to float
+    for _k in ("vmin", "vmax"):
+        if pcolor_defaults.get(_k) is not None:
+            pcolor_defaults[_k] = float(pcolor_defaults[_k])
     
     sc = ax.pcolormesh(x, y, data, **pcolor_defaults)
 
@@ -879,8 +960,7 @@ def map_transect(
     util.check_type(x, (xr.DataArray, np.ndarray), "x")
     util.check_type(y, (xr.DataArray, np.ndarray), "y")
     util.check_type(z, (xr.DataArray, np.ndarray), "z")
-    if map is not None:
-        util.check_dataarray(map, "map")
+    util.check_dataarray(map, "map")
     if contour is not None:
         util.check_dataarray(contour, "contour")
     if transect is not None:
@@ -911,6 +991,11 @@ def map_transect(
             "edgecolor": "green", "facecolor": "green",
             "fill": True, "alpha": 0.5, **(patch_kw or {})
         }
+        if discrete_cmap:
+            cmap = create_discrete_colormap(cmap=cmap, num_colors=num_colors)
+        x_vals = x.values if isinstance(x, xr.DataArray) else np.asarray(x)
+        y_vals = y.values if isinstance(y, xr.DataArray) else np.asarray(y)
+        z_vals = z.values if isinstance(z, xr.DataArray) else np.asarray(z)
         # =========================
         #          FIGURE 
         # =========================
@@ -944,7 +1029,7 @@ def map_transect(
             pcolor_defaults1["transform"] = data_crs
         pcolor_defaults1.update(pcolor_kw)
         
-        sc1 = ax1.pcolormesh(x, y, map[{dim_z: zmap}], **pcolor_defaults1)
+        sc1 = ax1.pcolormesh(x_vals, y_vals, map.isel({dim_z: zmap}), **pcolor_defaults1)
         cbar1 = fig.colorbar(sc1, ax=ax1, **cbar_kw)
         cbar1.set_label(**cbarlabel_kw)
         ax1.set_title(title1, **title_kw)
@@ -953,7 +1038,7 @@ def map_transect(
         ax1.set_aspect(aspect)
 
         if contour is not None:
-            ax1.contour(x, y, contour, **contour_kw)
+            ax1.contour(x_vals, y_vals, contour, **contour_kw)
         # =========================
         #         TRANSECT
         # =========================
@@ -964,28 +1049,33 @@ def map_transect(
         ymax = transect.get("ymax")
         zmin = transect.get("zmin")
         zmax = transect.get("zmax")
+        x_slice = slice(xmin, None if xmax == -1 else xmax)
+        y_slice = slice(ymin, None if ymax == -1 else ymax)
+        z_slice = slice(zmin, None if zmax == -1 else zmax)
+        tx_vals = x_vals[x_slice]
+        ty_vals = y_vals[y_slice]
+        tz = z_vals[z_slice]
         if axis == "y":
-            ax1.plot([x[xmin], x[xmin]], [y[ymin], y[ymax]], c="green", linewidth=5, linestyle="-")
+            ax1.plot([x_vals[xmin], x_vals[xmin]], [ty_vals[0], ty_vals[-1]], c="green", linewidth=5, linestyle="-")
         else:
-            ax1.plot([x[xmin], x[xmax]], [y[ymin], y[ymin]], c="green", linewidth=5, linestyle="-")
+            ax1.plot([tx_vals[0], tx_vals[-1]], [y_vals[ymin], y_vals[ymin]], c="green", linewidth=5, linestyle="-")
         # =========================
         #     MAP (z, transect)
         # =========================
-        tz = z.isel({dim_z: slice(zmin, zmax)})
         if axis == "y":
             tmap = map.isel({
-                dim_z: slice(zmin, zmax), 
-                dim_y: slice(ymin, ymax),
+                dim_z: z_slice, 
+                dim_y: y_slice,
                 dim_x: xmin
             })
-            tx = y.isel({dim_y: slice(ymin, ymax)})
+            tx = ty_vals
         else:
             tmap = map.isel({
-                dim_z: slice(zmin, zmax), 
+                dim_z: z_slice, 
                 dim_y: ymin,
-                dim_x: slice(xmin, xmax),
+                dim_x: x_slice,
             })
-            tx = x.isel({dim_x: slice(xmin, xmax)})
+            tx = tx_vals
 
         pcolor_defaults2 = dict(
             cmap=cmap,
@@ -997,7 +1087,7 @@ def map_transect(
             pcolor_defaults2["transform"] = data_crs
         pcolor_defaults2.update(pcolor_kw)
 
-        sc2 = ax2.pcolormesh( tx, tz, tmap, **pcolor_defaults2)
+        sc2 = ax2.pcolormesh(tx, tz, tmap, **pcolor_defaults2)
         cbar2 = fig.colorbar(sc2, ax=ax2, **cbar_kw)
         cbar2.set_label(**cbarlabel_kw)
         ax2.set_xlabel(xlabel2, **xlabel_kw)
@@ -1006,9 +1096,9 @@ def map_transect(
         
         if contour is not None:
             if axis == "y":
-                tcontour = contour.isel({dim_x: xmin, dim_y: slice(ymin,ymax)})
+                tcontour = contour.isel({dim_x: xmin, dim_y: y_slice})
             else:
-                tcontour = contour.isel({dim_x: slice(xmin,xmax), dim_y: ymin})
+                tcontour = contour.isel({dim_x: x_slice, dim_y: ymin})
             
             dx = np.diff(tx)
             for i in range(len(tx)-1):
@@ -1106,6 +1196,7 @@ def show_map(
         xticks_transect_kw: dict | None = None,
         yticks_transect_kw: dict | None = None,
         aspect_transect: str = "auto",
+        max_pixels: int | None = None,
     ):
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
     util.check_dataset(dataset, "dataset", required_vars=[variable])
@@ -1138,7 +1229,7 @@ def show_map(
                 coords=[dim_time, dim_z, dim_y, dim_x],
                 xarray=data
             )
-        title = f"\n{data.name.strip()}\n"
+        title = f"\n{(data.name or variable or '').strip()}\n"
         
         if "units" in data.attrs:
             units = data.units.strip()
@@ -1195,23 +1286,56 @@ def show_map(
         else:
             vmin, vmax = None, None
         
-        # Add contour name to title if selected
+        # Slice contours first, optionally stride huge 2D grids for display responsiveness,
+        # and evaluate map + contours together in one dask.compute() batch.
+        contour1 = None
+        contour2 = None
         if contour1_show:
             contour1 = dataset[contour1_name]
             if dim_time in contour1.dims:
                 contour1 = contour1.isel({dim_time: time_index})
-            number_of_objects1 = len(np.unique(contour1)) - 1    # 0 = background
-            title = title + f"{contour1_name} : {number_of_objects1} — "
-        
         if contour2_show:
             contour2 = dataset[contour2_name]
             if dim_time in contour2.dims:
                 contour2 = contour2.isel({dim_time: time_index})
+
+        xdata_full = xdata
+        ydata_full = ydata
+        sy_disp, sx_disp = _stride_slices_for_display(xdata, ydata, max_pixels)
+        if sy_disp > 1 or sx_disp > 1:
+            spatial_stride = {}
+            if dim_y in data_at_time_altitude.dims:
+                spatial_stride[dim_y] = slice(None, None, sy_disp)
+            if dim_x in data_at_time_altitude.dims:
+                spatial_stride[dim_x] = slice(None, None, sx_disp)
+            if spatial_stride:
+                data_at_time_altitude = data_at_time_altitude.isel(spatial_stride)
+            xdata = xdata.isel({dim_x: slice(None, None, sx_disp)}) if dim_x in xdata.dims else xdata[::sx_disp]
+            ydata = ydata.isel({dim_y: slice(None, None, sy_disp)}) if dim_y in ydata.dims else ydata[::sy_disp]
+            if contour1 is not None:
+                c1_stride = {d: slice(None, None, sy_disp if d == dim_y else sx_disp) for d in (dim_y, dim_x) if d in contour1.dims}
+                contour1 = contour1.isel(c1_stride) if c1_stride else contour1
+            if contour2 is not None:
+                c2_stride = {d: slice(None, None, sy_disp if d == dim_y else sx_disp) for d in (dim_y, dim_x) if d in contour2.dims}
+                contour2 = contour2.isel(c2_stride) if c2_stride else contour2
+
+        data_at_time_altitude, contour1, contour2 = _batch_compute_da([data_at_time_altitude, contour1, contour2])
+
+        c_parts = []
+        if contour1_show and contour1 is not None:
+            number_of_objects1 = len(np.unique(contour1)) - 1    # 0 = background
+            c_parts.append(f"{contour1_name} : {number_of_objects1}")
+
+        if contour2_show and contour2 is not None:
             number_of_objects2 = len(np.unique(contour2)) - 1
-            title = title + f"{contour2_name} : {number_of_objects2}"
+            c_parts.append(f"{contour2_name} : {number_of_objects2}")
+
+        if c_parts:
+            title = title + " — ".join(c_parts)
 
         if title_kw.get("label") is None:
             title_kw["label"] = title
+        cbarlabel_kw = {"label": units, **(cbarlabel_kw or {})}
         
         if not transect_show:
             # Plot single map
@@ -1244,26 +1368,13 @@ def show_map(
                 gridlabel_kw = gridlabel_kw,
             )
             
-            cbar.set_label(units)
-            
             # Add contours
-            if contour1_show:
-                if contour1_label:
-                    c1_data = contour1
-                else:
-                    c1_data = contour1 > 0
-                ax.contour(xdata, ydata, c1_data, **contour1_kw)
-            
-            if contour2_show:
-                if contour2_label:
-                    c2_data = contour2
-                else:
-                    c2_data = contour2 > 0
-                ax.contour(xdata, ydata, c2_data, **contour2_kw)
-            
-            if mask_show:
-                mask = data_at_time_altitude >= mask_threshold
-                ax.contour(xdata, ydata, mask, **mask_kw)
+            _draw_contours(
+                ax, xdata, ydata,
+                contour1, contour1_show, contour1_label, contour1_kw,
+                contour2, contour2_show, contour2_label, contour2_kw,
+                mask_show, data_at_time_altitude, mask_threshold, mask_kw,
+            )
             
             if output:
                 return fig, ax, cbar
@@ -1308,26 +1419,14 @@ def show_map(
                 data_crs = data_crs,
                 gridlabel_kw = gridlabel_kw,
             )
-            cbar1.set_label(units)
 
             # Add contours to ax1
-            if contour1_show:
-                if contour1_label:
-                    c1_data = contour1
-                else:
-                    c1_data = contour1 > 0
-                ax1.contour(xdata, ydata, c1_data, **contour1_kw)
-            
-            if contour2_show:
-                if contour2_label:
-                    c2_data = contour2
-                else:
-                    c2_data = contour2 > 0
-                ax1.contour(xdata, ydata, c2_data, **contour2_kw)
-            
-            if mask_show:
-                mask = data_at_time_altitude >= mask_threshold
-                ax1.contour(xdata, ydata, mask, **mask_kw)
+            _draw_contours(
+                ax1, xdata, ydata,
+                contour1, contour1_show, contour1_label, contour1_kw,
+                contour2, contour2_show, contour2_label, contour2_kw,
+                mask_show, data_at_time_altitude, mask_threshold, mask_kw,
+            )
 
             # Determine fixed dimension for transect
             if transect_fixed_dim is not None:
@@ -1352,10 +1451,10 @@ def show_map(
             if project:
                 line_kw["transform"] = data_crs
 
-            dim1_idx = max(0, min(transect_dim1_index, len(xdata) - 1))
-            dim2_idx = max(0, min(transect_dim2_index, len(ydata) - 1))
-            x_vals = np.asarray(xdata.values)
-            y_vals = np.asarray(ydata.values)
+            dim1_idx = max(0, min(transect_dim1_index, len(xdata_full) - 1))
+            dim2_idx = max(0, min(transect_dim2_index, len(ydata_full) - 1))
+            x_vals = np.asarray(xdata_full.values)
+            y_vals = np.asarray(ydata_full.values)
 
             if fixed_dim == "x":
                 # Fixed along X, transect cut runs along Y
@@ -1422,18 +1521,18 @@ def show_map(
                 tz = zdata if zdata is not None else dataset[dim_z]
                 if fixed_dim == "x":
                     tmap = data_at_time.isel({dim_x: dim1_idx, dim_y: slice(j_min, j_max)})
-                    tx = ydata.isel({dim_y: slice(j_min, j_max)})
+                    tx = ydata_full.isel({dim_y: slice(j_min, j_max)})
                     tx_label = ylabel_kw.get("ylabel") or dim_y
-                    fixed_desc = f"{dim_x} = {x_fixed:.2f}" if np.issubdtype(xdata.dtype, np.number) else f"{dim_x} #{dim1_idx}"
+                    fixed_desc = f"{dim_x} = {x_fixed:.2f}" if np.issubdtype(xdata_full.dtype, np.number) else f"{dim_x} #{dim1_idx}"
                     if transect_ylim is not None:
                         ax2.set_xlim((min(transect_ylim), max(transect_ylim)))
                     elif ylim is not None:
                         ax2.set_xlim(ylim)
                 else:
                     tmap = data_at_time.isel({dim_y: dim2_idx, dim_x: slice(i_min, i_max)})
-                    tx = xdata.isel({dim_x: slice(i_min, i_max)})
+                    tx = xdata_full.isel({dim_x: slice(i_min, i_max)})
                     tx_label = xlabel_kw.get("xlabel") or dim_x
-                    fixed_desc = f"{dim_y} = {y_fixed:.2f}" if np.issubdtype(ydata.dtype, np.number) else f"{dim_y} #{dim2_idx}"
+                    fixed_desc = f"{dim_y} = {y_fixed:.2f}" if np.issubdtype(ydata_full.dtype, np.number) else f"{dim_y} #{dim2_idx}"
                     if transect_xlim is not None:
                         ax2.set_xlim((min(transect_xlim), max(transect_xlim)))
                     elif xlim is not None:
@@ -1489,6 +1588,9 @@ def show_map(
                 else:
                     h_mask = np.ones(len(tx_vals), dtype=bool)
 
+                # Compute lazy transect once so colorbar limits and pcolormesh share the materialized array
+                if util.is_dask(tmap_plot):
+                    tmap_plot = tmap_plot.compute()
                 # Dynamically determine colorbar limits from visible data in transect
                 tmap_visible_arr = tmap_plot.transpose(dim_z, ...).values
                 sub_data = tmap_visible_arr[np.ix_(z_mask, h_mask)]
@@ -1550,18 +1652,18 @@ def show_map(
                 # 2D field without vertical dimension
                 if fixed_dim == "x":
                     tmap = data_at_time.isel({dim_x: dim1_idx, dim_y: slice(j_min, j_max)})
-                    tx = ydata.isel({dim_y: slice(j_min, j_max)})
+                    tx = ydata_full.isel({dim_y: slice(j_min, j_max)})
                     tx_label = ylabel_kw.get("ylabel") or dim_y
-                    fixed_desc = f"{dim_x} = {x_fixed:.2f}" if np.issubdtype(xdata.dtype, np.number) else f"{dim_x} #{dim1_idx}"
+                    fixed_desc = f"{dim_x} = {x_fixed:.2f}" if np.issubdtype(xdata_full.dtype, np.number) else f"{dim_x} #{dim1_idx}"
                     if transect_ylim is not None:
                         ax2.set_xlim((min(transect_ylim), max(transect_ylim)))
                     elif ylim is not None:
                         ax2.set_xlim(ylim)
                 else:
                     tmap = data_at_time.isel({dim_y: dim2_idx, dim_x: slice(i_min, i_max)})
-                    tx = xdata.isel({dim_x: slice(i_min, i_max)})
+                    tx = xdata_full.isel({dim_x: slice(i_min, i_max)})
                     tx_label = xlabel_kw.get("xlabel") or dim_x
-                    fixed_desc = f"{dim_y} = {y_fixed:.2f}" if np.issubdtype(ydata.dtype, np.number) else f"{dim_y} #{dim2_idx}"
+                    fixed_desc = f"{dim_y} = {y_fixed:.2f}" if np.issubdtype(ydata_full.dtype, np.number) else f"{dim_y} #{dim2_idx}"
                     if transect_xlim is not None:
                         ax2.set_xlim((min(transect_xlim), max(transect_xlim)))
                     elif xlim is not None:
@@ -1666,6 +1768,7 @@ def show_map_save(
         xticks_transect_kw: dict | None = None,
         yticks_transect_kw: dict | None = None,
         aspect_transect: str = "auto",
+        max_pixels: int | None = None,
     ) -> None:
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
     util.check_dataset(dataset, "dataset", required_vars=[variable])
@@ -1674,7 +1777,7 @@ def show_map_save(
     if zdata is not None:
         util.check_dataarray(zdata, "zdata")
     try:
-        filename = path + dataset[variable].name.strip()
+        filename = path + (dataset[variable].name or variable).strip()
         if contour1_show:
             filename = filename + f"_{contour1_name}"
         if contour2_show:
@@ -1759,6 +1862,7 @@ def show_map_save(
             xticks_transect_kw = xticks_transect_kw,
             yticks_transect_kw = yticks_transect_kw,
             aspect_transect = aspect_transect,
+            max_pixels = max_pixels,
         )
         if res is not None:
             fig = res[0]
@@ -1834,6 +1938,8 @@ def show_map_interactive_Jupyter(
         xticks_transect_kw: dict | None = None,
         yticks_transect_kw: dict | None = None,
         aspect_transect: str = "auto",
+        max_pixels: int | None = 1024,
+        max_cache_frames: int = 16,
     ) -> None:
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
     util.check_dataset(dataset, "dataset")
@@ -1979,8 +2085,8 @@ def show_map_interactive_Jupyter(
             value = xlim is not None, description = 'xlim',
             layout = widgets.Layout(width='90px', margin='0 1px 0 0')
         )
-        xmin = float(xdata.min().item())
-        xmax = float(xdata.max().item())
+        xmin = float(xdata.min())
+        xmax = float(xdata.max())
         x_step = 0.1 if (xmax - xmin) < 100 else 1.0
         xlim1_val = xlim[0] if xlim is not None else xmin
         xlim2_val = xlim[1] if xlim is not None else xmax
@@ -2007,8 +2113,8 @@ def show_map_interactive_Jupyter(
             value = ylim is not None, description = 'ylim',
             layout = widgets.Layout(width='90px', margin='0 1px 0 0')
         )
-        ymin = float(ydata.min().item())
-        ymax = float(ydata.max().item())
+        ymin = float(ydata.min())
+        ymax = float(ydata.max())
         y_step = 0.1 if (ymax - ymin) < 100 else 1.0
         ylim1_val = ylim[0] if ylim is not None else ymin
         ylim2_val = ylim[1] if ylim is not None else ymax
@@ -2037,11 +2143,11 @@ def show_map_interactive_Jupyter(
             layout = widgets.Layout(width='90px', margin='0 1px 0 0')
         )
         if zdata is not None:
-            zmin = float(zdata.min().item())
-            zmax = float(zdata.max().item())
+            zmin = float(zdata.min())
+            zmax = float(zdata.max())
         elif dim_z in dataset.dims or dim_z in dataset.coords:
-            zmin = float(dataset[dim_z].min().item())
-            zmax = float(dataset[dim_z].max().item())
+            zmin = float(dataset[dim_z].min())
+            zmax = float(dataset[dim_z].max())
         else:
             zmin, zmax = 0.0, 10000.0
 
@@ -2364,20 +2470,64 @@ def show_map_interactive_Jupyter(
                     
         # Link button to the save function
         save_button.on_click(on_save_button_clicked)
-        
+
+        # Bounded LRU cache for rendered frame slices so scrubbing styles/sliders or revisiting
+        # recent frames does not recompute Dask graphs or re-fetch remote Zarr chunks.
+        _frame_cache: OrderedDict[tuple, xr.Dataset] = OrderedDict()
+
+        def _get_cached_frame_dataset(**kw):
+            it = kw["time_index"]
+            iz = kw["altitude_index"]
+            need_c1 = kw["contour1_show"] and kw["contour1_name"] != "None"
+            need_c2 = kw["contour2_show"] and kw["contour2_name"] != "None"
+            transect_on = kw["transect_show"]
+            key = (
+                kw["variable"],
+                None if transect_on else iz,
+                it,
+                kw["contour1_name"] if need_c1 else None,
+                kw["contour2_name"] if need_c2 else None,
+                transect_on,
+            )
+            if key in _frame_cache:
+                _frame_cache.move_to_end(key)
+                return _frame_cache[key], (iz if transect_on else 0), 0
+
+            needed_vars = [kw["variable"]]
+            if need_c1 and kw["contour1_name"] not in needed_vars:
+                needed_vars.append(kw["contour1_name"])
+            if need_c2 and kw["contour2_name"] not in needed_vars:
+                needed_vars.append(kw["contour2_name"])
+
+            sub_ds = dataset[needed_vars]
+            if dim_time in sub_ds.dims:
+                sub_ds = sub_ds.isel({dim_time: [it]})
+            if (not transect_on) and (dim_z in sub_ds.dims):
+                sub_ds = sub_ds.isel({dim_z: [iz]})
+            if any(util.is_dask(sub_ds[v]) for v in needed_vars):
+                sub_ds = sub_ds.compute()
+
+            if max_cache_frames > 0:
+                _frame_cache[key] = sub_ds
+                while len(_frame_cache) > max_cache_frames:
+                    _frame_cache.popitem(last=False)
+            return sub_ds, (iz if transect_on else 0), 0
+
         def show_map_wrapper(**kw):
-            show_map(
+            frame_ds, frame_iz, frame_it = _get_cached_frame_dataset(**kw)
+            res = show_map(
                 dim_x           = dim_x, 
                 dim_y           = dim_y, 
                 dim_z           = dim_z, 
                 dim_time        = dim_time,
-                dataset         = dataset, 
+                dataset         = frame_ds, 
                 variable        = kw["variable"],
                 xdata           = xdata, 
                 ydata           = ydata,
                 zdata           = zdata,
-                altitude_index  = kw["altitude_index"],
-                time_index      = kw["time_index"],
+                altitude_index  = frame_iz,
+                time_index      = frame_it,
+                max_pixels      = max_pixels,
                 cmap            = kw["cmap"], 
                 discrete_cmap   = kw["discrete_cmap"],
                 num_colors      = kw["num_colors"], 
@@ -2415,7 +2565,7 @@ def show_map_interactive_Jupyter(
                 map_crs         = map_crs, 
                 data_crs        = data_crs,
                 gridlabel_kw    = gridlabel_kw, 
-                output          = False,
+                output          = True,
                 transect_show   = kw["transect_show"],
                 transect_fixed_dim = dim_x if kw["fix_dim"] else dim_y,
                 transect_dim1_index = kw["dim1_index"],
@@ -2439,54 +2589,67 @@ def show_map_interactive_Jupyter(
                 yticks_transect_kw = yticks_transect_kw,
                 aspect_transect = aspect_transect,
             )
+            if res is not None and res[0] is not None:
+                _display_jupyter_figure(res[0], dpi=dpi)
 
-        # Create interactive plot without displaying widgets twice
-        interactive_plot = widgets.interactive(
-            show_map_wrapper,
-            variable        = variable_dropdown,
-            altitude_index  = altitude_slider,
-            time_index      = time_slider,
-            cmap            = cmap_dropdown,
-            discrete_cmap   = discrete_cmap_checkbox,
-            num_colors      = num_color_slider,
-            fix_cbar        = fix_cbar_checkbox,
-            contour1_name   = contour_dropdown1,
-            contour1_show   = contour_checkbox1,
-            contour1_label  = label_checkbox1,
-            contour2_name   = contour_dropdown2,
-            contour2_show   = contour_checkbox2,
-            contour2_label  = label_checkbox2,
-            mask_show       = mask_checkbox,
-            mask_threshold  = mask_slider,
-            vmin            = vmin_slider,
-            vmax            = vmax_slider,
-            use_xlim        = xlim_toggle,
-            xlim1           = xlim1_slider,
-            xlim2           = xlim2_slider,
-            use_ylim        = ylim_toggle,
-            ylim1           = ylim1_slider,
-            ylim2           = ylim2_slider,
-            use_zlim        = zlim_toggle,
-            zlim1           = zlim1_slider,
-            zlim2           = zlim2_slider,
-            transect_show   = transect_checkbox,
-            fix_dim         = fix_dim_checkbox,
-            dim1_index      = dim1_slider,
-            dim2_index      = dim2_slider,
-            fix_cbar_transect = fix_cbar_transect_checkbox,
-            cmap_transect   = cmap_transect_text,
-            vmin_transect   = vmin_transect_slider,
-            vmax_transect   = vmax_transect_slider,
-            use_transect_xlim = transect_xlim_toggle,
-            transect_xlim1  = transect_xlim1_slider,
-            transect_xlim2  = transect_xlim2_slider,
-            use_transect_ylim = transect_ylim_toggle,
-            transect_ylim1  = transect_ylim1_slider,
-            transect_ylim2  = transect_ylim2_slider,
-        )
-        
-        # Display all widgets in a clean layout
-        display(controls_vbox, interactive_plot.children[-1])  # Display controls + plot only
+        # Connect all control widgets to a dedicated Output widget displayed *before*
+        # rendering the initial plot so the frontend OutputView is mounted first.
+        plot_out = widgets.Output()
+        interactive_controls = {
+            "variable"          : variable_dropdown,
+            "altitude_index"    : altitude_slider,
+            "time_index"        : time_slider,
+            "cmap"              : cmap_dropdown,
+            "discrete_cmap"     : discrete_cmap_checkbox,
+            "num_colors"        : num_color_slider,
+            "fix_cbar"          : fix_cbar_checkbox,
+            "contour1_name"     : contour_dropdown1,
+            "contour1_show"     : contour_checkbox1,
+            "contour1_label"    : label_checkbox1,
+            "contour2_name"     : contour_dropdown2,
+            "contour2_show"     : contour_checkbox2,
+            "contour2_label"    : label_checkbox2,
+            "mask_show"         : mask_checkbox,
+            "mask_threshold"    : mask_slider,
+            "vmin"              : vmin_slider,
+            "vmax"              : vmax_slider,
+            "use_xlim"          : xlim_toggle,
+            "xlim1"             : xlim1_slider,
+            "xlim2"             : xlim2_slider,
+            "use_ylim"          : ylim_toggle,
+            "ylim1"             : ylim1_slider,
+            "ylim2"             : ylim2_slider,
+            "use_zlim"          : zlim_toggle,
+            "zlim1"             : zlim1_slider,
+            "zlim2"             : zlim2_slider,
+            "transect_show"     : transect_checkbox,
+            "fix_dim"           : fix_dim_checkbox,
+            "dim1_index"        : dim1_slider,
+            "dim2_index"        : dim2_slider,
+            "fix_cbar_transect" : fix_cbar_transect_checkbox,
+            "cmap_transect"     : cmap_transect_text,
+            "vmin_transect"     : vmin_transect_slider,
+            "vmax_transect"     : vmax_transect_slider,
+            "use_transect_xlim" : transect_xlim_toggle,
+            "transect_xlim1"    : transect_xlim1_slider,
+            "transect_xlim2"    : transect_xlim2_slider,
+            "use_transect_ylim" : transect_ylim_toggle,
+            "transect_ylim1"    : transect_ylim1_slider,
+            "transect_ylim2"    : transect_ylim2_slider,
+        }
+
+        def _render_current(_change=None):
+            kw = {name: w.value for name, w in interactive_controls.items()}
+            with plot_out:
+                clear_output(wait=True)
+                show_map_wrapper(**kw)
+
+        for _w in interactive_controls.values():
+            _w.observe(_render_current, names="value")
+
+        # Display all widgets in a clean layout before triggering the initial draw
+        display(controls_vbox, plot_out)
+        _render_current()
         
         return None
     except Exception:

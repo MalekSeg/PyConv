@@ -157,8 +157,8 @@ def plot_stat(
     dpi: int = 100,
     figsize: tuple = (20, 15),
     annotate: bool = False,
+    annotate_shown_only: bool = False,
     annotate_kw: dict | None = None,
-    annotate_sim: list | None = None,
     plot_kw: dict | None = None,
     title_kw: dict | None = None,
     xlabel_kw: dict | None = None,
@@ -255,10 +255,12 @@ def plot_stat(
         Figure size in inches.
     annotate : bool, optional, default False
         If True, displays the simulation index next to each point.
+    annotate_shown_only : bool, optional, default False
+        If True, scatter plot numbers count only shown/plotted simulations (consecutive: 0, 1, 2, ...),
+        ignoring skipped/unshown simulations.
+        If False (default), numbers reflect global simulation indices in csvdata (can have jumps like 35 -> 43).
     annotate_kw : dict, optional
         Keyword arguments passed to ax.annotate.
-    annotate_sim : list, optional
-        Optional subset of simulation indices or keys to annotate.
     mean : bool, optional, default False
         If True, computes the temporal mean for each simulation and plots
         the 99% confidence interval as error bars.
@@ -479,6 +481,7 @@ def plot_stat(
         legend1_matched = {}
         legend2_info = {}
         i = -1
+        shown_i = -1
         for key, dic in csvdata.items():
             i += 1
             plot_kw_sim = dict(plot_kw)
@@ -573,19 +576,19 @@ def plot_stat(
             #      DATA EXTRACTION     
             # =========================
             if x_var not in dic:
-                if verbose:
+                if verbose and not annotate_shown_only:
                     print(f"Simu {i:>2d}: {key:<60}\tSKIP ({x_var} not found)")
                 continue
             if y_var not in dic:
-                if verbose:
+                if verbose and not annotate_shown_only:
                     print(f"Simu {i:>2d}: {key:<60}\tSKIP ({y_var} not found)")
                 continue
             if c_var is not None and c_var not in dic and legend2_config is None:
-                if verbose:
+                if verbose and not annotate_shown_only:
                     print(f"Simu {i:>2d}: {key:<60}\tSKIP ({c_var} not found)")
                 continue
             
-            if verbose:
+            if verbose and not annotate_shown_only:
                 c_info = f"\t{c_var} = {sim_cval:.2f}" if (c_var and sim_cval is not None and np.isscalar(sim_cval)) else ""
                 print(f"Simu {i:>2d}: {key:<60} {legend1_print}{legend2_print}{c_info}")
 
@@ -668,8 +671,14 @@ def plot_stat(
                     y = y[mask0]
             
             if len(x) == 0 or len(y) == 0:
-                print(f"Skip Simu {i} : All values = 0 or NaN")
+                if not annotate_shown_only:
+                    print(f"Skip Simu {i} : All values = 0 or NaN")
                 continue
+
+            shown_i += 1
+            if verbose and annotate_shown_only:
+                c_info = f"\t{c_var} = {sim_cval:.2f}" if (c_var and sim_cval is not None and np.isscalar(sim_cval)) else ""
+                print(f"Simu {shown_i:>2d}: {key:<60} {legend1_print}{legend2_print}{c_info}")
 
             # =========================
             #          AVERAGE         
@@ -742,7 +751,8 @@ def plot_stat(
                 Yerr = yscale*ysem
                 ax.errorbar(X, Y, xerr=Xerr, yerr=Yerr, zorder=curve_kw.get("zorder", 1.5) + 1.5, **plot_kw_sim)
                 if annotate:
-                    ax.annotate(str(i), xy=(X, Y), **annotate_kw)
+                    sim_number = shown_i if annotate_shown_only else i
+                    ax.annotate(str(sim_number), xy=(X, Y), **annotate_kw)
 
                 if curve and (legend1_label is not None):
                     if legend1_label not in legend1_groups:
@@ -767,13 +777,17 @@ def plot_stat(
             else:
                 X = xscale*x
                 Y = yscale*y
-                if c_var is not None and c_var in dic and not np.isscalar(sim_cval):
-                    c_for_scatter = np.array(dic[c_var], dtype=float)[mask_valid]
-                    if filter_zeros[0] is True:
-                        c_for_scatter = c_for_scatter[mask0]
-                    c_for_scatter = c_for_scatter * cscale
-                    scatter_kw = {k: v for k, v in plot_kw_sim.items() if k != "color"}
-                    ax.scatter(x=X, y=Y, c=c_for_scatter, cmap=cmap_obj, norm=cmap_norm, zorder=curve_kw.get("zorder", 1.5) + 1.5, **scatter_kw)
+                if c_var is not None and c_var in dic and not np.isscalar(sim_cval) and mask_valid is not None:
+                    c_arr = np.array(dic[c_var], dtype=float)
+                    if len(c_arr) == len(mask_valid):
+                        c_for_scatter = c_arr[mask_valid]
+                        if filter_zeros[0] is True and mask0 is not None:
+                            c_for_scatter = c_for_scatter[mask0]
+                        c_for_scatter = c_for_scatter * cscale
+                        scatter_kw = {k: v for k, v in plot_kw_sim.items() if k != "color"}
+                        ax.scatter(x=X, y=Y, c=c_for_scatter, cmap=cmap_obj, norm=cmap_norm, zorder=curve_kw.get("zorder", 1.5) + 1.5, **scatter_kw)
+                    else:
+                        ax.scatter(x=X, y=Y, zorder=curve_kw.get("zorder", 1.5) + 1.5, **plot_kw_sim)
                 else:
                     ax.scatter(x=X, y=Y, zorder=curve_kw.get("zorder", 1.5) + 1.5, **plot_kw_sim)
 
@@ -1146,9 +1160,11 @@ def stats_plot_dict(
             else:
                 color = cmap_obj(0.5)
             
+            x_plot = xscale * xval
+            y_plot = yscale * yval
             ax.scatter(
-                xval,
-                yval,
+                x_plot,
+                y_plot,
                 marker='o',
                 color=color,
                 alpha=alpha,
@@ -1156,7 +1172,7 @@ def stats_plot_dict(
             )
                 
             if annotate:
-                ax.annotate(str(i), xy=(xval, yval), fontsize=8,
+                ax.annotate(str(i), xy=(x_plot, y_plot), fontsize=8,
                             textcoords="offset points", xytext=(1, 2))
 
             if legend_config and (legend_label is not None) and (legend_label not in legend_handles):

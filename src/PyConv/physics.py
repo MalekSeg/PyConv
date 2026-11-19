@@ -53,7 +53,7 @@ def density(T: xr.DataArray,
             print("Density... Done"+
                   f"\t({end_time - start_time:.2f}s)")
         
-        return rho.round(3)
+        return rho
     except Exception:
         print(f"density failed\n{traceback.format_exc()}")
         return
@@ -133,7 +133,7 @@ def precipitable_water(dim_z: str | None = None,
             end_time = time.time()
             print(f"Precipitable Water... Done \t({end_time - start_time:.2f}s)")
         
-        return PW.round(3)
+        return PW
     except Exception:
         print(f"precipitable_water failed\n{traceback.format_exc()}")
         return
@@ -162,7 +162,7 @@ def sigma_PW(PW: xr.DataArray,
             end_time = time.time()
             print(f"Precipitable Water Standard Deviation... Done \t({end_time - start_time:.2f}s)")
 
-        return sigma.round(3)
+        return sigma
     except Exception:
         print(f"sigma_PW failed\n{traceback.format_exc()}")
         return
@@ -223,7 +223,7 @@ def liquid_water_path(dim_z: str,
             end_time = time.time()
             print(f"Liquid Water Path... Done \t({end_time - start_time:.2f}s)")
         
-        return LWP.round(3)
+        return LWP
     except Exception:
         print(f"liquid_water_path failed\n{traceback.format_exc()}")
         return
@@ -285,7 +285,7 @@ def ice_water_path(dim_z: str,
             end_time = time.time()
             print(f"Ice Water Path... Done \t({end_time - start_time:.2f}s)")
         
-        return IWP.round(3)
+        return IWP
     except Exception:
         print(f"ice_water_path failed\n{traceback.format_exc()}")
         return
@@ -332,8 +332,8 @@ def precipitation(QR: xr.DataArray,
         rho0 = 1.29
         coeff = (ar*gamma(4+br)/6) / ((3.14159*rhor*N0r)**(br/4))
         
-        # (Optimisation) This constant is computed before:
-        constant = (1000*24*3600/rhor)*coeff*np.sqrt(rho0)
+        # (Optimisation) This constant is computed before (in mm/h):
+        constant = (1000 * 3600 / rhor) * coeff * np.sqrt(rho0)
         
         rho_times_QR = (rho * QR)**(1+br/4)
         
@@ -350,7 +350,7 @@ def precipitation(QR: xr.DataArray,
             print("Precipitation... Done"+
                   f"\t({end_time - start_time:.2f}s)")
         
-        return Precipitation/24
+        return Precipitation
     except Exception:
         print(f"precipitation failed\n{traceback.format_exc()}")
         return
@@ -440,7 +440,7 @@ def condensation(dim_z: str,
             end_time = time.time()
             print(f"Condensation... Done\t({end_time - start_time:.2f}s)")
 
-        return CR.round(6)
+        return CR
     except Exception:
         print(f"condensation failed\n{traceback.format_exc()}")
         return
@@ -872,6 +872,121 @@ def parallel_lfc(P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate):
     return p_lfc_out, t_lfc_out, z_lfc_out
 
 
+@nb.njit(fastmath=True)
+def serial_parcel_profile(P_flat, T_flat, Td_flat):
+    """Single-threaded column loop for use inside Dask worker threads."""
+    n_cols = P_flat.shape[0]
+    nz = P_flat.shape[1]
+    t_parcel_out = np.empty((n_cols, nz))
+    for i in range(n_cols):
+        p_c = P_flat[i]
+        t_c = T_flat[i]
+        td_c = Td_flat[i]
+        valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
+        if not np.any(valid):
+            t_parcel_out[i, :] = np.nan
+            continue
+        p_v = p_c[valid]
+        t_v = t_c[valid]
+        td_v = td_c[valid]
+        reversed_prof = False
+        if p_v[0] < p_v[-1]:
+            p_v = p_v[::-1]
+            t_v = t_v[::-1]
+            td_v = td_v[::-1]
+            reversed_prof = True
+        t_p, _ = single_column_parcel_profile(p_v, t_v, td_v)
+        if reversed_prof:
+            t_p = t_p[::-1]
+        idx = 0
+        for k in range(nz):
+            if valid[k]:
+                t_parcel_out[i, k] = t_p[idx]
+                idx += 1
+            else:
+                t_parcel_out[i, k] = np.nan
+    return t_parcel_out
+
+
+@nb.njit(fastmath=True)
+def serial_cape_cin(P_flat, T_flat, Td_flat):
+    """Single-threaded CAPE/CIN loop for use inside Dask worker threads."""
+    n_cols = P_flat.shape[0]
+    cape_out = np.empty(n_cols)
+    cin_out = np.empty(n_cols)
+    for i in range(n_cols):
+        p_c = P_flat[i]
+        t_c = T_flat[i]
+        td_c = Td_flat[i]
+        valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c)
+        if not np.any(valid):
+            cape_out[i] = np.nan
+            cin_out[i] = np.nan
+            continue
+        p_v = p_c[valid]
+        t_v = t_c[valid]
+        td_v = td_c[valid]
+        if p_v[0] < p_v[-1]:
+            p_v = p_v[::-1]
+            t_v = t_v[::-1]
+            td_v = td_v[::-1]
+        c, cin = single_column_cape_cin(p_v, t_v, td_v)
+        cape_out[i] = c
+        cin_out[i] = cin
+    return cape_out, cin_out
+
+
+@nb.njit(fastmath=True)
+def serial_lfc(P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate):
+    """Single-threaded LFC loop for use inside Dask worker threads."""
+    n_cols = P_flat.shape[0]
+    p_lfc_out = np.empty(n_cols)
+    t_lfc_out = np.empty(n_cols)
+    z_lfc_out = np.empty(n_cols)
+    has_tp = len(T_parcel_flat) > 0
+    for i in range(n_cols):
+        p_c = P_flat[i]
+        t_c = T_flat[i]
+        td_c = Td_flat[i]
+        z_c = z_flat[i]
+        valid = np.isfinite(p_c) & np.isfinite(t_c) & np.isfinite(td_c) & np.isfinite(z_c)
+        if not np.any(valid):
+            p_lfc_out[i] = np.nan
+            t_lfc_out[i] = np.nan
+            z_lfc_out[i] = np.nan
+            continue
+        p_v = p_c[valid]
+        t_v = t_c[valid]
+        td_v = td_c[valid]
+        z_v = z_c[valid]
+        tp_v = T_parcel_flat[i][valid] if has_tp else np.empty(0, dtype=np.float64)
+        if p_v[0] < p_v[-1]:
+            p_v = p_v[::-1]
+            t_v = t_v[::-1]
+            td_v = td_v[::-1]
+            z_v = z_v[::-1]
+            if has_tp:
+                tp_v = tp_v[::-1]
+        p_res, t_res, z_res = single_column_lfc(p_v, t_v, td_v, z_v, tp_v, interpolate)
+        p_lfc_out[i] = p_res
+        t_lfc_out[i] = t_res
+        z_lfc_out[i] = z_res
+    return p_lfc_out, t_lfc_out, z_lfc_out
+
+
+def _parcel_profile_block(p_arr: np.ndarray, t_arr: np.ndarray, td_arr: np.ndarray, use_parallel: bool = False) -> np.ndarray:
+    """Block kernel for ``xr.apply_ufunc``: lifts columns along the last axis."""
+    p_arr, t_arr, td_arr = np.broadcast_arrays(p_arr, t_arr, td_arr)
+    nz = t_arr.shape[-1]
+    target_shape = t_arr.shape[:-1]
+    p_flat = np.ascontiguousarray(p_arr.reshape(-1, nz), dtype=np.float64)
+    t_flat = np.ascontiguousarray(t_arr.reshape(-1, nz), dtype=np.float64)
+    td_flat = np.ascontiguousarray(td_arr.reshape(-1, nz), dtype=np.float64)
+    kernel = parallel_parcel_profile if use_parallel else serial_parcel_profile
+    t_parcel_flat = kernel(p_flat, t_flat, td_flat)
+    return t_parcel_flat.reshape(target_shape + (nz,))
+
+
 def parcel_profile(dim_z: str,
                     P: xr.DataArray,
                     T: xr.DataArray,
@@ -880,6 +995,7 @@ def parcel_profile(dim_z: str,
     """
     Computes the temperature of an idealized parcel lifted from the surface.
     Returns the parcel temperature [K] for the entire 2D/3D/4D domain.
+    Supports both NumPy-backed and lazy Dask-backed ``xr.DataArray`` inputs.
     """
     util.check_dim_names((dim_z, "dim_z"))
     util.check_dataarray(T, "T", required_dims=[dim_z])
@@ -892,32 +1008,32 @@ def parcel_profile(dim_z: str,
         dims = list(T.dims)
         if dim_z not in dims:
             raise ValueError(f"'{dim_z}' dimension not found in T")
-        P_b = P.broadcast_like(T)
-        Td_b = Td.broadcast_like(T)
-        other_dims = [d for d in dims if d != dim_z]
-        transposed_dims = other_dims + [dim_z]
-        T_trans = T.transpose(*transposed_dims).values
-        P_trans = P_b.transpose(*transposed_dims).values
-        Td_trans = Td_b.transpose(*transposed_dims).values
-        target_shape = T_trans.shape[:-1]
-        nz = T_trans.shape[-1]
-        n_cols = int(np.prod(target_shape)) if len(target_shape) > 0 else 1
-        T_flat = np.ascontiguousarray(T_trans.reshape(n_cols, nz), dtype=np.float64)
-        P_flat = np.ascontiguousarray(P_trans.reshape(n_cols, nz), dtype=np.float64)
-        Td_flat = np.ascontiguousarray(Td_trans.reshape(n_cols, nz), dtype=np.float64)
-        t_parcel_flat = parallel_parcel_profile(P_flat, T_flat, Td_flat)
-        if len(target_shape) == 0:
-            T_PARCEL = xr.DataArray(t_parcel_flat[0, :], coords={dim_z: T.coords[dim_z]}, dims=[dim_z])
-        else:
-            coords = {d: T.coords[d] for d in transposed_dims if d in T.coords}
-            T_PARCEL = xr.DataArray(t_parcel_flat.reshape(target_shape + (nz,)), coords=coords, dims=transposed_dims)
-            T_PARCEL = T_PARCEL.transpose(*dims) # restore original dim order
+
+        # Ensure vertical core dimension is unchunked; avoid 4D P broadcast before chunking
+        P_b = util.ensure_core_dim_unchunked(P, [dim_z])
+        T_c = util.ensure_core_dim_unchunked(T, [dim_z])
+        Td_b = util.ensure_core_dim_unchunked(Td, [dim_z])
+
+        use_parallel = not util.is_dask(T_c)
+        T_PARCEL = xr.apply_ufunc(
+            _parcel_profile_block,
+            P_b,
+            T_c,
+            Td_b,
+            input_core_dims=[[dim_z], [dim_z], [dim_z]],
+            output_core_dims=[[dim_z]],
+            dask="parallelized",
+            dask_gufunc_kwargs={"allow_rechunk": True},
+            kwargs={"use_parallel": use_parallel},
+            output_dtypes=[np.float64],
+        ).transpose(*dims)
+
         T_PARCEL.attrs = {"long_name": "Parcel Temperature", "units": "K"}
         T_PARCEL = T_PARCEL.rename("T_PARCEL")
         if verbose:
             end_time = time.time()
             print(f"Parcel Profile... Done\t({end_time - start_time:.2f}s)")
-        return T_PARCEL.round(3)
+        return T_PARCEL
     except Exception:
         print(f"parcel_profile failed\n{traceback.format_exc()}")
         return
@@ -969,7 +1085,7 @@ def dewpoint_temperature(P: xr.DataArray,
             end_time = time.time()
             print(f"Dewpoint Temperature... Done\t({end_time - start_time:.2f}s)")
         
-        return Td.round(3)
+        return Td
     except Exception:
         print(f"dewpoint_temperature failed\n{traceback.format_exc()}")
         return
@@ -1013,7 +1129,7 @@ def lcl(P: xr.DataArray,
     util.check_dataarray(P, "P", required_dims=[dim_z])
     util.check_dataarray(T, "T", required_dims=[dim_z])
     util.check_dataarray(Td, "Td", required_dims=[dim_z])
-    util.check_type(z, (xr.DataArray, np.ndarray, list, tuple), "z")
+    util.check_dataarray(z, "z", required_dims=[dim_z])
     util.check_type(interpolate, bool, "interpolate")
     try:
         if verbose:
@@ -1038,17 +1154,20 @@ def lcl(P: xr.DataArray,
         T_lcl = T_lcl.rename("T_LCL")
         P_lcl = P_lcl.rename("P_LCL")
         
-        # Determine LCL Altitude
+        # Determine LCL Altitude using lazy-safe xarray level indexing
+        k_idx = xr.DataArray(np.arange(P.sizes[dim_z]), dims=[dim_z], coords={dim_z: P[dim_z]})
         idx_above = (P <= P_lcl).argmax(dim=dim_z)
-        z_upper = z.isel({dim_z: idx_above})
         idx_lower = (idx_above - 1).clip(min=0)
-        z_lower = z.isel({dim_z: idx_lower})
-        P_upper = P.isel({dim_z: idx_above})
-        P_lower = P.isel({dim_z: idx_lower})
+        z_upper = z.where(k_idx == idx_above).max(dim=dim_z)
+        z_lower = z.where(k_idx == idx_lower).max(dim=dim_z)
+        P_upper = P.where(k_idx == idx_above).max(dim=dim_z)
+        P_lower = P.where(k_idx == idx_lower).max(dim=dim_z)
         
         if interpolate:
-            # Linear interpolation of altitude where P == P_lcl
-            z_lcl = z_lower + (P_lcl - P_lower) * (z_upper - z_lower) / (P_upper - P_lower)
+            # Linear interpolation of altitude where P == P_lcl (safe when idx_above == 0)
+            dP = P_upper - P_lower
+            dP_safe = xr.where(dP != 0, dP, 1.0)
+            z_lcl = xr.where(dP != 0, z_lower + (P_lcl - P_lower) * (z_upper - z_lower) / dP_safe, z_upper)
         else:
             z_lcl = z_upper
         
@@ -1062,10 +1181,42 @@ def lcl(P: xr.DataArray,
             end_time = time.time()
             print(f"LCL... Done\t({end_time - start_time:.2f}s)")
             
-        return P_lcl.round(3), T_lcl.round(3), z_lcl.round(3)
+        return P_lcl, T_lcl, z_lcl
     except Exception:
         print(f"lcl failed\n{traceback.format_exc()}")
         return None, None, None
+
+
+def _lfc_block(p_arr: np.ndarray, t_arr: np.ndarray, td_arr: np.ndarray,
+               z_arr: np.ndarray, t_parcel_arr: np.ndarray | None,
+               interpolate: bool, use_parallel: bool = False):
+    """Block kernel for ``xr.apply_ufunc``: computes LFC (P, T, z) per column."""
+    if t_parcel_arr is not None:
+        p_arr, t_arr, td_arr, z_arr, t_parcel_arr = np.broadcast_arrays(
+            p_arr, t_arr, td_arr, z_arr, t_parcel_arr
+        )
+        t_parcel_flat = np.ascontiguousarray(t_parcel_arr.reshape(-1, t_arr.shape[-1]), dtype=np.float64)
+    else:
+        p_arr, t_arr, td_arr, z_arr = np.broadcast_arrays(p_arr, t_arr, td_arr, z_arr)
+        t_parcel_flat = np.empty((0, 0), dtype=np.float64)
+    nz = t_arr.shape[-1]
+    target_shape = t_arr.shape[:-1]
+    p_flat = np.ascontiguousarray(p_arr.reshape(-1, nz), dtype=np.float64)
+    t_flat = np.ascontiguousarray(t_arr.reshape(-1, nz), dtype=np.float64)
+    td_flat = np.ascontiguousarray(td_arr.reshape(-1, nz), dtype=np.float64)
+    z_flat = np.ascontiguousarray(z_arr.reshape(-1, nz), dtype=np.float64)
+
+    kernel = parallel_lfc if use_parallel else serial_lfc
+    p_lfc_flat, t_lfc_flat, z_lfc_flat = kernel(
+        p_flat, t_flat, td_flat, z_flat, t_parcel_flat, interpolate
+    )
+    if len(target_shape) == 0:
+        return p_lfc_flat[0], t_lfc_flat[0], z_lfc_flat[0]
+    return (
+        p_lfc_flat.reshape(target_shape),
+        t_lfc_flat.reshape(target_shape),
+        z_lfc_flat.reshape(target_shape),
+    )
 
 
 def lfc(P: xr.DataArray,
@@ -1080,37 +1231,7 @@ def lfc(P: xr.DataArray,
     Computes Level of Free Convection (LFC) Pressure [Pa], Temperature [K], and Altitude [m].
     
     Accelerated with multi-core parallel Numba compilation across 1D soundings,
-    2D maps, and 3D/4D datasets.
-    
-    Parameters
-    ----------
-    P : xr.DataArray
-        Pressure profile [Pa].
-    T : xr.DataArray
-        Temperature profile [K].
-    Td : xr.DataArray
-        Dewpoint Temperature profile [K].
-    z : xr.DataArray
-        Vertical altitude profile [m].
-    dim_z : str, default="z"
-        Name of the vertical (z/level) dimension.
-    interpolate : bool, default=True
-        If True, linearly interpolates LFC altitude, pressure, and temperature at zero buoyancy.
-        If False, uses the discrete grid level immediately where the parcel becomes buoyant above LCL.
-    T_parcel : xr.DataArray, optional
-        Precomputed parcel temperature profile [K] from parcel_profile.
-        If None, computed automatically.
-    verbose : bool, default=True
-        If True print details.
-        
-    Returns
-    -------
-    P_LFC : xr.DataArray
-        Level of Free Convection Pressure [Pa].
-    T_LFC : xr.DataArray
-        Level of Free Convection Temperature [K].
-    z_LFC : xr.DataArray
-        Level of Free Convection Altitude [m].
+    2D maps, and 3D/4D datasets. Supports lazy Dask-backed ``xr.DataArray`` inputs.
     """
     util.check_dim_names((dim_z, "dim_z"))
     util.check_dataarray(P, "P")
@@ -1128,51 +1249,38 @@ def lfc(P: xr.DataArray,
         if dim_z not in dims:
             raise ValueError(f"'{dim_z}' dimension not found in T (dimensions: {dims})")
 
-        P_b = P.broadcast_like(T)
-        Td_b = Td.broadcast_like(T)
-        if not isinstance(z, xr.DataArray):
-            z_da = xr.DataArray(z, dims=[dim_z], coords={dim_z: T.coords[dim_z]} if dim_z in T.coords else None)
-        else:
-            z_da = z
-        z_b = z_da.broadcast_like(T)
-
-        other_dims = [d for d in dims if d != dim_z]
-        transposed_dims = other_dims + [dim_z]
-
-        T_trans = T.transpose(*transposed_dims).values
-        P_trans = P_b.transpose(*transposed_dims).values
-        Td_trans = Td_b.transpose(*transposed_dims).values
-        z_trans = z_b.transpose(*transposed_dims).values
-
-        target_shape = T_trans.shape[:-1]
-        nz = T_trans.shape[-1]
-        n_cols = int(np.prod(target_shape)) if len(target_shape) > 0 else 1
-
-        T_flat = np.ascontiguousarray(T_trans.reshape(n_cols, nz), dtype=np.float64)
-        P_flat = np.ascontiguousarray(P_trans.reshape(n_cols, nz), dtype=np.float64)
-        Td_flat = np.ascontiguousarray(Td_trans.reshape(n_cols, nz), dtype=np.float64)
-        z_flat = np.ascontiguousarray(z_trans.reshape(n_cols, nz), dtype=np.float64)
-
-        if T_parcel is not None:
-            T_parcel_b = T_parcel.broadcast_like(T)
-            T_parcel_trans = T_parcel_b.transpose(*transposed_dims).values
-            T_parcel_flat = np.ascontiguousarray(T_parcel_trans.reshape(n_cols, nz), dtype=np.float64)
-        else:
-            T_parcel_flat = np.empty((0, 0), dtype=np.float64)
-
-        p_lfc_flat, t_lfc_flat, z_lfc_flat = parallel_lfc(
-            P_flat, T_flat, Td_flat, z_flat, T_parcel_flat, interpolate
+        z_da = z if isinstance(z, xr.DataArray) else xr.DataArray(
+            z, dims=[dim_z], coords={dim_z: T.coords[dim_z]} if dim_z in T.coords else None
         )
 
-        if len(target_shape) == 0:
-            P_LFC = xr.DataArray(p_lfc_flat[0])
-            T_LFC = xr.DataArray(t_lfc_flat[0])
-            z_LFC = xr.DataArray(z_lfc_flat[0])
+        # Ensure vertical core dimension is unchunked without forcing 4D broadcasts
+        P_b = util.ensure_core_dim_unchunked(P, [dim_z])
+        T_c = util.ensure_core_dim_unchunked(T, [dim_z])
+        Td_b = util.ensure_core_dim_unchunked(Td, [dim_z])
+        z_b = util.ensure_core_dim_unchunked(z_da, [dim_z])
+
+        use_parallel = not util.is_dask(T_c)
+        if T_parcel is not None:
+            T_parcel_b = util.ensure_core_dim_unchunked(T_parcel, [dim_z])
+            P_LFC, T_LFC, z_LFC = xr.apply_ufunc(
+                lambda p_, t_, td_, z_, tp_: _lfc_block(p_, t_, td_, z_, tp_, interpolate, use_parallel),
+                P_b, T_c, Td_b, z_b, T_parcel_b,
+                input_core_dims=[[dim_z], [dim_z], [dim_z], [dim_z], [dim_z]],
+                output_core_dims=[[], [], []],
+                dask="parallelized",
+                dask_gufunc_kwargs={"allow_rechunk": True},
+                output_dtypes=[np.float64, np.float64, np.float64],
+            )
         else:
-            coords = {d: T.coords[d] for d in other_dims if d in T.coords}
-            P_LFC = xr.DataArray(p_lfc_flat.reshape(target_shape), coords=coords, dims=other_dims)
-            T_LFC = xr.DataArray(t_lfc_flat.reshape(target_shape), coords=coords, dims=other_dims)
-            z_LFC = xr.DataArray(z_lfc_flat.reshape(target_shape), coords=coords, dims=other_dims)
+            P_LFC, T_LFC, z_LFC = xr.apply_ufunc(
+                lambda p_, t_, td_, z_: _lfc_block(p_, t_, td_, z_, None, interpolate, use_parallel),
+                P_b, T_c, Td_b, z_b,
+                input_core_dims=[[dim_z], [dim_z], [dim_z], [dim_z]],
+                output_core_dims=[[], [], []],
+                dask="parallelized",
+                dask_gufunc_kwargs={"allow_rechunk": True},
+                output_dtypes=[np.float64, np.float64, np.float64],
+            )
 
         P_LFC.attrs = {"long_name": "Level of Free Convection Pressure", "units": "Pa"}
         T_LFC.attrs = {"long_name": "Level of Free Convection Temperature", "units": "K"}
@@ -1186,10 +1294,25 @@ def lfc(P: xr.DataArray,
             end_time = time.time()
             print(f"LFC... Done\t({end_time - start_time:.2f}s)")
 
-        return P_LFC.round(3), T_LFC.round(3), z_LFC.round(3)
+        return P_LFC, T_LFC, z_LFC
     except Exception:
         print(f"lfc failed\n{traceback.format_exc()}")
         return None, None, None
+
+
+def _cape_cin_block(p_arr: np.ndarray, t_arr: np.ndarray, td_arr: np.ndarray, use_parallel: bool = False):
+    """Block kernel for ``xr.apply_ufunc``: computes CAPE and CIN per column."""
+    p_arr, t_arr, td_arr = np.broadcast_arrays(p_arr, t_arr, td_arr)
+    nz = t_arr.shape[-1]
+    target_shape = t_arr.shape[:-1]
+    p_flat = np.ascontiguousarray(p_arr.reshape(-1, nz), dtype=np.float64)
+    t_flat = np.ascontiguousarray(t_arr.reshape(-1, nz), dtype=np.float64)
+    td_flat = np.ascontiguousarray(td_arr.reshape(-1, nz), dtype=np.float64)
+    kernel = parallel_cape_cin if use_parallel else serial_cape_cin
+    cape_flat, cin_flat = kernel(p_flat, t_flat, td_flat)
+    if len(target_shape) == 0:
+        return cape_flat[0], cin_flat[0]
+    return cape_flat.reshape(target_shape), cin_flat.reshape(target_shape)
 
 
 def cape_cin(dim_z: str,
@@ -1201,29 +1324,9 @@ def cape_cin(dim_z: str,
     Computes Convective Available Potential Energy (CAPE) [J/kg]
     and Convective Inhibition (CIN) [J/kg] based on vertical profiles
     of Pressure [Pa], Temperature [K], and Dewpoint Temperature [K].
-    
-    Accelerated with multi-core parallel Numba compilation for blazing-fast
-    execution across 2D maps, 3D cross-sections, and 4D datasets.
-    
-    Parameters
-    ----------
-    dim_z : str
-        Name of the vertical (z/level) dimension.
-    P : xr.DataArray
-        Pressure [Pa].
-    T : xr.DataArray
-        Temperature [K].
-    Td : xr.DataArray
-        Dewpoint Temperature [K].
-    verbose : bool, optional
-        If True print details.
-    
-    Returns
-    -------
-    CAPE : xr.DataArray
-        Convective Available Potential Energy [J/kg].
-    CIN : xr.DataArray
-        Convective Inhibition [J/kg].
+
+    Accelerated with multi-core parallel Numba compilation and lazy Dask execution
+    across 2D maps, 3D cross-sections, and 4D datasets.
     """
     util.check_dim_names((dim_z, "dim_z"))
     util.check_dataarray(T, "T", required_dims=[dim_z])
@@ -1233,69 +1336,45 @@ def cape_cin(dim_z: str,
         if verbose:
             start_time = time.time()
             print("CAPE & CIN...", end="\r")
-        
-        # ---------------------------------------------------------------------
-        # 1. Dimension validation and broadcasting
-        # ---------------------------------------------------------------------
+
         dims = list(T.dims)
         if dim_z not in dims:
             raise ValueError(f"'{dim_z}' dimension not found in T (dimensions: {dims})")
-        
-        P_b = P.broadcast_like(T)
-        Td_b = Td.broadcast_like(T)
-        
-        # ---------------------------------------------------------------------
-        # 2. Reshape into 1D vertical columns
-        # ---------------------------------------------------------------------
-        other_dims = [d for d in dims if d != dim_z]
-        transposed_dims = other_dims + [dim_z]
-        
-        T_trans = T.transpose(*transposed_dims).values
-        P_trans = P_b.transpose(*transposed_dims).values
-        Td_trans = Td_b.transpose(*transposed_dims).values
-        
-        target_shape = T_trans.shape[:-1]
-        nz = T_trans.shape[-1]
-        n_cols = int(np.prod(target_shape)) if len(target_shape) > 0 else 1
-        
-        # Flatten into 2D arrays: (N_columns, N_levels)
-        T_flat = np.ascontiguousarray(T_trans.reshape(n_cols, nz), dtype=np.float64)
-        P_flat = np.ascontiguousarray(P_trans.reshape(n_cols, nz), dtype=np.float64)
-        Td_flat = np.ascontiguousarray(Td_trans.reshape(n_cols, nz), dtype=np.float64)
-        
-        # ---------------------------------------------------------------------
-        # 3. High-Speed Parallel Computation (Numba)
-        # ---------------------------------------------------------------------
-        cape_flat, cin_flat = parallel_cape_cin(P_flat, T_flat, Td_flat)
-                
-        # ---------------------------------------------------------------------
-        # 4. Reconstruct output into xarray.DataArray
-        # ---------------------------------------------------------------------
-        if len(target_shape) == 0:
-            CAPE = xr.DataArray(cape_flat[0])
-            CIN = xr.DataArray(cin_flat[0])
-        else:
-            coords = {d: T.coords[d] for d in other_dims if d in T.coords}
-            CAPE = xr.DataArray(cape_flat.reshape(target_shape), coords=coords, dims=other_dims)
-            CIN = xr.DataArray(cin_flat.reshape(target_shape), coords=coords, dims=other_dims)
-            
+
+        # Ensure vertical core dimension is unchunked without forcing 4D broadcasts
+        P_b = util.ensure_core_dim_unchunked(P, [dim_z])
+        T_c = util.ensure_core_dim_unchunked(T, [dim_z])
+        Td_b = util.ensure_core_dim_unchunked(Td, [dim_z])
+
+        use_parallel = not util.is_dask(T_c)
+        CAPE, CIN = xr.apply_ufunc(
+            _cape_cin_block,
+            P_b,
+            T_c,
+            Td_b,
+            input_core_dims=[[dim_z], [dim_z], [dim_z]],
+            output_core_dims=[[], []],
+            dask="parallelized",
+            dask_gufunc_kwargs={"allow_rechunk": True},
+            kwargs={"use_parallel": use_parallel},
+            output_dtypes=[np.float64, np.float64],
+        )
+
         CAPE.attrs = {
             "long_name": "Convective Available Potential Energy",
             "units": "J/kg",
         }
-        CAPE = CAPE.rename("CAPE")
-        
         CIN.attrs = {
             "long_name": "Convective Inhibition",
             "units": "J/kg",
         }
+        CAPE = CAPE.rename("CAPE")
         CIN = CIN.rename("CIN")
-        
+
         if verbose:
             end_time = time.time()
             print(f"CAPE & CIN... Done\t({end_time - start_time:.2f}s)")
-        
-        return CAPE.round(3), CIN.round(3)
+        return CAPE, CIN
     except Exception:
         print(f"cape_cin failed\n{traceback.format_exc()}")
         return None, None

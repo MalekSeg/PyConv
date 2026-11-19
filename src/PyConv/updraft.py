@@ -1,512 +1,300 @@
-import xarray as xr
-import numpy as np
-from tqdm import tqdm
-from scipy.ndimage import label, binary_dilation
-import traceback
 import time as timeit
+import traceback
+import numpy as np
+import xarray as xr
+from scipy.ndimage import label
 from PyConv import util
 
 
+def _updraft_2d(
+    mask_2d: np.ndarray,
+    cell_area: np.ndarray | None = None,
+    domain_area: float | None = None,
+    merge: bool = False,
+    periodic: bool = False,
+) -> tuple[np.ndarray, int, float, float, float, float]:
+    """Label a 2D updraft binary mask and compute cluster counts and area statistics."""
+    if not np.any(mask_2d):
+        return np.zeros(mask_2d.shape, dtype=np.int32), 0, 0.0, 0.0, 0.0, 0.0
 
+    updraft_labeled, _ = label(mask_2d)
+    if merge:
+        up_arr = util.merge_labels(updraft_labeled)
+        if periodic:
+            up_arr = util.merge_labels_periodic(up_arr)
+    else:
+        up_arr = updraft_labeled
+
+    up_np = np.asarray(up_arr, dtype=np.int32)
+    labels = np.unique(up_np)
+    labels = labels[labels != 0]
+    nUP = int(len(labels))
+    if nUP == 0:
+        return up_np, 0, 0.0, 0.0, 0.0, 0.0
+
+    if cell_area is not None:
+        tot_area = max(float(domain_area), 1e-12) if domain_area is not None else max(float(cell_area.sum()), 1e-12)
+        sUP = np.bincount(up_np.ravel(), weights=cell_area.ravel())[labels]
+    else:
+        tot_area = max(float(mask_2d.size), 1e-12)
+        sUP = np.bincount(up_np.ravel())[labels]
+
+    dUP = float(nUP / tot_area)
+    return up_np, nUP, dUP, float(sUP.sum()), float(sUP.mean()), float(sUP.std())
+
+
+def _extract_at_pressure_block(p_z: np.ndarray, *fields_z: np.ndarray, target_pressure: float):
+    """NumPy block kernel extracting variable(s) along trailing z-axis at closest P level."""
+    k = np.argmin(np.abs(p_z - target_pressure), axis=-1)
+    idx = k[..., np.newaxis]
+    out = [np.take_along_axis(fld, idx, axis=-1)[..., 0] for fld in fields_z]
+    # xr.apply_ufunc expects a plain ndarray when output_core_dims has length 1, or a tuple for >1
+    return out[0] if len(out) == 1 else tuple(out)
+
+
+def _extract_at_pressure(dim_z: str, P: xr.DataArray, fields: list[xr.DataArray], target_pressure: float):
+    """
+    Lazily extract each field at the vertical level closest to ``target_pressure``.
+
+    Fast path: if ``P`` is a 1D vertical profile ``P(dim_z)``, index directly instead of
+    scanning the full 3D/4D volume. Otherwise use ``xr.apply_ufunc`` with ``dim_z`` as the
+    sole core dimension so horizontal and time Dask chunks remain parallel.
+    """
+    if P.ndim == 1 and dim_z in P.dims:
+        k_idx = int(np.abs(P.values - target_pressure).argmin())
+        return tuple(f.isel({dim_z: k_idx}, drop=True) for f in fields)
+
+    p_c = util.ensure_core_dim_unchunked(P, [dim_z])
+    fields_c = [util.ensure_core_dim_unchunked(f, [dim_z]) for f in fields]
+    res = xr.apply_ufunc(
+        lambda p_arr, *f_arrs: _extract_at_pressure_block(p_arr, *f_arrs, target_pressure=target_pressure),
+        p_c,
+        *fields_c,
+        input_core_dims=[[dim_z]] + [[dim_z]] * len(fields_c),
+        output_core_dims=[[]] * len(fields_c),
+        dask="parallelized",
+        output_dtypes=[f.dtype if np.issubdtype(f.dtype, np.floating) else float for f in fields_c],
+        dask_gufunc_kwargs={"allow_rechunk": True},
+    )
+    return (res,) if len(fields_c) == 1 else res
 
 
 def updraft(
-        mask_updraft: np.ndarray,
-        x: np.ndarray | None = None,
-        y: np.ndarray | None = None,
-        merge: bool = False,
-        periodic: bool = False,
-        xgrid_position: str = "edge",
-        ygrid_position: str = "edge",
-    ):
+    dim_x: str | None = None,
+    dim_y: str | None = None,
+    dim_z: str | None = None,
+    P: xr.DataArray | None = None,
+    W: xr.DataArray | None = None,
+    method: str = "Tompkins",
+    periodic: bool = False,
+    merge: bool = False,
+    xgrid_position: str = "edge",
+    ygrid_position: str = "edge",
+    verbose: bool = True,
+    test: bool = False,
+    mask_updraft: xr.DataArray | np.ndarray | None = None,
+    x: np.ndarray | xr.DataArray | None = None,
+    y: np.ndarray | xr.DataArray | None = None,
+):
     """
-    Convert updraft mask into labeled objects in a periodic (x,y) domain.
-    Return a updrafts "contour" 2D array and the number of updrafts.
-    
-    Parameters
-    ----------
-    mask_updraft : np.ndarray
-    
-    x : np.ndarray
-        1D array of cell centers or edges in x [m].
-        If None, areas are returned in pixels.
+    Detect and label convective updraft objects for single-timestep (2D/3D) or
+    multi-timestep (3D/4D) fields, lazily with Dask when inputs are chunked.
 
-    y : np.ndarray
-        1D array of cell centers or edges in y [m].
-        If None, areas are returned in pixels.
-
-    merge : bool, default False
-        Set to True to merge adjacent objects.
-
-    periodic : bool, default False
-        Set to True if periodic array.
-    
-    xgrid_position : str, default "edge"
-        "midpoint" if x represents cell centers; "edge" if x represents cell interfaces.
-
-    ygrid_position : str, default "edge"
-        "midpoint" if y represents cell centers; "edge" if y represents cell interfaces.
+    Two input modes are supported:
+    1. From 3D/4D vertical velocity ``W`` (and pressure ``P`` when ``method="Tompkins"``):
+       - ``method="Tompkins"`` (Tompkins & Semie 2017): ``W > 1.0 m/s`` at 730 hPa
+       - ``method="W"``: ``W >= 1.0 m/s`` at 2000 m
+    2. From a precomputed 2D ``(y, x)`` or batched ``(time, y, x)`` ``mask_updraft``.
 
     Returns
-    ------- 
-    UP : np.ndarray (2D)
-        Labeled updrafts contours
-    
-    nUP : int
-        Total detected updrafts
-    
-    dUP : float
-        Total updrafts detected per m2.
-    
-    sUPtot : float
-        Total updrafts area [m² or px]
-    
-    sUPavg : float
-        Mean area / updraft [m² or px]
-    
-    sUPstd : float
-        Std of area / updraft [m² or px]
+    -------
+    UP : xr.DataArray or np.ndarray
+        Labeled updraft contours (0 = background).
+    nUP, dUP, sUPtot, sUPavg, sUPstd : xr.DataArray or float
+        Cluster count, spatial density [/m2 or /px], total area, mean area, and std area.
     """
-    util.check_type(mask_updraft, (np.ndarray, xr.DataArray, list), "mask_updraft")
-    if x is not None:
-        util.check_type(x, (xr.DataArray, np.ndarray, list, tuple), "x")
-    if y is not None:
-        util.check_type(y, (xr.DataArray, np.ndarray, list, tuple), "y")
-    util.check_type(merge, bool, "merge")
     util.check_type(periodic, bool, "periodic")
+    util.check_type(merge, bool, "merge")
     util.check_option(xgrid_position, ("edge", "midpoint"), "xgrid_position")
     util.check_option(ygrid_position, ("edge", "midpoint"), "ygrid_position")
+    util.check_type(verbose, bool, "verbose")
     try:
-        # =========================
-        #          Objects
-        # =========================
-        # Identify & count updrafts
-        updraft_labeled, _ = label(mask_updraft)
-        
-        # Merge adjacent objects
-        if merge:
-            UP = util.merge_labels(updraft_labeled)
-            if periodic:
-                UP = util.merge_labels_periodic(UP)
-        else:
-            UP = updraft_labeled
-        
-        # Exclude background label 0
-        labels = np.unique(UP)
-        labels = labels[labels != 0]
-        nUP = len(labels)
-        
-        # =========================
-        #           Area
-        # =========================
-        if x is not None and y is not None:
-            dy = abs(y[-1] - y[0])
-            dx = abs(x[-1] - x[0])
-            domain_area = max(float((dx * dy).item()), 1e-12)
-            
-            dUP = nUP / domain_area
-            cell_area = util.compute_cell_area(x, y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
-            sUP = np.array([cell_area[UP == lbl].sum() for lbl in labels])
-        else:
-            domain_area = max(float(mask_updraft.size), 1e-12)  # total pixels
-            dUP = nUP / domain_area                 # [/px]
-            
-            sUP = np.array([np.sum(UP == lbl) for lbl in labels])
+        # Mode 2: precomputed binary mask (2D np.ndarray or 2D/N-D xr.DataArray)
+        if mask_updraft is not None and W is None:
+            util.check_type(mask_updraft, (np.ndarray, xr.DataArray, list), "mask_updraft")
+            if x is not None:
+                util.check_type(x, (xr.DataArray, np.ndarray, list, tuple), "x")
+            if y is not None:
+                util.check_type(y, (xr.DataArray, np.ndarray, list, tuple), "y")
 
-        sUPtot = float(sUP.sum()) if nUP > 0 else 0.0
-        sUPavg = float(sUP.mean()) if nUP > 0 else 0.0
-        sUPstd = float(sUP.std()) if nUP > 0 else 0.0
+            if isinstance(mask_updraft, (np.ndarray, list)):
+                mask_np = np.asarray(mask_updraft)
+                if x is not None and y is not None:
+                    cell_area = util.compute_cell_area(x=x, y=y, xgrid_position=xgrid_position, ygrid_position=ygrid_position)
+                    domain_area = max(float(cell_area.sum()), 1e-12)
+                else:
+                    cell_area, domain_area = None, float(mask_np.size)
+                return _updraft_2d(mask_np, cell_area=cell_area, domain_area=domain_area, merge=merge, periodic=periodic)
 
-        if isinstance(mask_updraft, xr.DataArray):
-            UP = xr.DataArray(
-                data=UP,
-                dims=mask_updraft.dims,
-                coords=mask_updraft.coords,
-                name="UP",
-                attrs={"long_name": "Updrafts contours", "units": ""},
+            core_y = dim_y if dim_y is not None else mask_updraft.dims[-2]
+            core_x = dim_x if dim_x is not None else mask_updraft.dims[-1]
+            x_coord = x if x is not None else (mask_updraft[core_x].values if core_x in mask_updraft.coords else None)
+            y_coord = y if y is not None else (mask_updraft[core_y].values if core_y in mask_updraft.coords else None)
+            if x_coord is not None and y_coord is not None:
+                cell_area = util.compute_cell_area(
+                    x=x_coord, y=y_coord, xgrid_position=xgrid_position, ygrid_position=ygrid_position
+                )
+                domain_area = max(float(cell_area.sum()), 1e-12)
+                area_unit, dens_unit = "m2", "/m2"
+            else:
+                cell_area, domain_area = None, None
+                area_unit, dens_unit = "px", "/px"
+
+            mask_ready = util.ensure_core_dim_unchunked(mask_updraft, [core_y, core_x])
+            UP, nUP, dUP, sUPtot, sUPavg, sUPstd = xr.apply_ufunc(
+                lambda m: _updraft_2d(m, cell_area=cell_area, domain_area=domain_area, merge=merge, periodic=periodic),
+                mask_ready,
+                input_core_dims=[[core_y, core_x]],
+                output_core_dims=[[core_y, core_x], [], [], [], [], []],
+                dask="parallelized",
+                vectorize=True,
+                output_dtypes=[np.int32, int, float, float, float, float],
+                dask_gufunc_kwargs={"allow_rechunk": True},
             )
+            UP = UP.rename("UP").assign_attrs({"long_name": "Updrafts contours", "units": ""})
+            nUP = nUP.rename("nUP").assign_attrs({"long_name": "Number of updrafts", "units": ""})
+            dUP = dUP.rename("dUP").assign_attrs({"long_name": "Updrafts spatial density", "units": dens_unit})
+            sUPtot = sUPtot.rename("sUPtot").assign_attrs({"long_name": "Total area of updrafts", "units": area_unit})
+            sUPavg = sUPavg.rename("sUPavg").assign_attrs({"long_name": "Mean area per updraft", "units": area_unit})
+            sUPstd = sUPstd.rename("sUPstd").assign_attrs({"long_name": "Standard deviation of area per updraft", "units": area_unit})
+            return UP, nUP, dUP, sUPtot, sUPavg, sUPstd
+
+        # Mode 1: detect updrafts from 3D/4D W (and P for Tompkins method)
+        util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"))
+        util.check_dataarray(W, "W", required_dims=[dim_x, dim_y, dim_z])
+        util.check_option(method, ("Tompkins", "W"), "method")
+        if method == "Tompkins":
+            util.check_dataarray(P, "P", required_dims=[dim_z])
+
+        if verbose:
+            start_time = timeit.time()
+            print(f"Updrafts ({method})...", end="\r")
+
+        x_da = W[dim_x]
+        y_da = W[dim_y]
+        z_da = W[dim_z]
+
+        if method == "Tompkins":
+            pressure = 73000.0  # [Pa]
+            (W_level,) = _extract_at_pressure(dim_z, P, [W], pressure)
+            mask_da = W_level > 1.0  # [m/s]
+            if test:
+                return mask_da
+            if util.is_dask(P):
+                level_desc = f"{pressure / 100:.0f} hPa"
+            else:
+                z_index = np.abs(P - pressure).argmin(dim=dim_z)
+                level_desc = f"mean altitude: {float(np.mean(z_da.isel({dim_z: z_index}))):.2f}m"
+        else:
+            altitude = 2000.0
+            mask_da = W.sel({dim_z: altitude}, method="nearest") >= 1.0
+            method = "W at 2000m"
+            if test:
+                return mask_da
+            level_desc = f"mean altitude: {altitude:.2f}m"
+
+        cell_area = util.compute_cell_area(
+            x=x_da.values, y=y_da.values, xgrid_position=xgrid_position, ygrid_position=ygrid_position
+        )
+        domain_area = max(float(cell_area.sum()), 1e-12)
+
+        mask_ready = util.ensure_core_dim_unchunked(mask_da, [dim_y, dim_x])
+        UP, nUP, dUP, sUPtot, sUPavg, sUPstd = xr.apply_ufunc(
+            lambda m: _updraft_2d(m, cell_area=cell_area, domain_area=domain_area, merge=merge, periodic=periodic),
+            mask_ready,
+            input_core_dims=[[dim_y, dim_x]],
+            output_core_dims=[[dim_y, dim_x], [], [], [], [], []],
+            dask="parallelized",
+            vectorize=True,
+            output_dtypes=[np.int32, int, float, float, float, float],
+            dask_gufunc_kwargs={"allow_rechunk": True},
+        )
+
+        UP = UP.rename("UP").assign_attrs({"long_name": f"Updrafts contours ({method}, {level_desc})", "units": ""})
+        nUP = nUP.rename("nUP").assign_attrs({"long_name": f"Number of updrafts ({method}, {level_desc})", "units": ""})
+        dUP = dUP.rename("dUP").assign_attrs({"long_name": f"Updrafts spatial density ({method}, {level_desc})", "units": "/m2"})
+        sUPtot = sUPtot.rename("sUPtot").assign_attrs({"long_name": f"Total area of updrafts ({method}, {level_desc})", "units": "m2"})
+        sUPavg = sUPavg.rename("sUPavg").assign_attrs({"long_name": f"Mean area per updraft ({method}, {level_desc})", "units": "m2"})
+        sUPstd = sUPstd.rename("sUPstd").assign_attrs({"long_name": f"Standard deviation of area per updraft ({method}, {level_desc})", "units": "m2"})
+
+        if verbose:
+            print(f"Updrafts ({method}, {level_desc})... Done \t({timeit.time() - start_time:.2f}s)")
 
         return UP, nUP, dUP, sUPtot, sUPavg, sUPstd
     except Exception:
         print(f"updraft failed\n{traceback.format_exc()}")
-        empty_mask = np.zeros_like(mask_updraft, dtype=int) if hasattr(mask_updraft, "shape") else 0
-        return empty_mask, 0, 0.0, 0.0, 0.0, 0.0
-
-
-def updraft_alltimes(
-        dim_x: str,
-        dim_y: str,
-        dim_z: str,
-        dim_time: str,
-        P: xr.DataArray,
-        W: xr.DataArray,
-        method: str = 'Tompkins',
-        QC: xr.DataArray | None = None,
-        QI: xr.DataArray | None = None,
-        periodic: bool = False,
-        merge: bool = False,
-        xgrid_position: str = "edge",
-        ygrid_position: str = "edge",
-        verbose: bool = True,
-        progress_bar: bool = True, 
-        test: bool = False):
-    """
-    Detects updrafts by different thresholds for every time step
-    depending on the chosen method:
-        - "W"                                   :(2000m)        W > 1 m/s
-        - "Becker" (Becker et al. 2018)         :(900-600 hPa)  W > 1 m/s   &   QC+QI > 0.01 g/kg
-        - "Tompkins" (Tompkins et Semie 2017)   :(730 hPa)      W > 1 m/s
-    
-    Parameters
-    ----------
-    dim_x : str
-        Name of the x dimension.    
-    
-    dim_y : str
-        Name of the y dimension.
-
-    dim_z : str
-        Name of the z dimension.
-    
-    dim_time : str
-        Name of the time dimension.
-
-    P : xr.DataArray, shape (time, z, y, x) or (time, z)
-        Pressure [Pa].
-    
-    W : xr.DataArray, shape (time, z, y, x)
-        Vertical (x) wind speed [m/s].
-    
-    method : str, optional
-        Method of detection {"Tompkins", "Becker", "W"}
-    
-    QC : xr.DataArray, optional
-        Cloud Water mixing ratio [kg/kg] (required for "Becker").
-    
-    QI : xr.DataArray, optional
-        Cloud Ice mixing ratio [kg/kg] (required for "Becker").
-    
-    periodic : bool, default False
-        Set to True if periodic array.
-    
-    merge : bool
-        Set to True to merge adjacent objects.
-    
-    xgrid_position : str, default "edge"
-        "midpoint" if x represents cell centers; "edge" if x represents cell interfaces.
-
-    ygrid_position : str, default "edge"
-        "midpoint" if y represents cell centers; "edge" if y represents cell interfaces.
-        
-    verbose : bool, default True
-        If True print details.
-    
-    progress_bar : bool, default True
-        If True and verbose True print progress_bar. 
-    
-    test : bool, optionnal
-        If True returns variable for testing
-    
-    Returns
-    -------
-    UP : xr.DataArray, shape (t,y,x)
-        Labeled updrafts contours 
-    
-    nUP : xr.DataArray, shape (t)
-        Number of updrafts
-    
-    dUP : xr.DataArray, shape (t)
-        Updrafts spatial density (/km2)
-    
-    sUPtot : xr.DataArray, shape (t)
-        Total updrafts area [m² or px]
-    
-    sUPavg : xr.DataArray, shape (t)
-        Mean area / updraft [m² or px]
-    
-    sUPstd : xr.DataArray, shape (t)
-        Std of area / updraft [m² or px]
-    """
-    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
-    util.check_dataarray(P, "P")
-    util.check_dataarray(W, "W", required_dims=[dim_x, dim_y, dim_z, dim_time])
-    util.check_option(method, ("Tompkins", "Becker", "W"), "method")
-    if method == "Becker":
-        util.check_dataarray(QC, "QC", required_dims=[dim_z])
-        util.check_dataarray(QI, "QI", required_dims=[dim_z])
-    util.check_type(periodic, bool, "periodic")
-    util.check_type(merge, bool, "merge")
-    util.check_option(xgrid_position, ("edge", "midpoint"), "xgrid_position")
-    util.check_option(ygrid_position, ("edge", "midpoint"), "ygrid_position")
-    try:
-        x = W[dim_x]
-        y = W[dim_y]
-        z = W[dim_z]
-        time = W[dim_time]
-
-        if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(time)+1, position=0, leave=True, desc=f"Updrafts ({method})")
-            else:
-                start_time = timeit.time()
-                print(f"Updrafts ({method})...", end="\r")
-        
-        # Create binary mask for updrafts
-        if method == "Tompkins":
-            pressure = 73000 # [Pa]
-            z_index = np.abs(P - pressure).argmin(dim=dim_z)
-            altitude = z.isel({dim_z: z_index})
-            
-            W = W.sel({dim_z: altitude}, method='nearest')
-            mask_updraft = W > 1.0  # m/s
-            if test:
-                return mask_updraft
-        elif method == "Becker":
-            pressure = 70000 # [Pa] 90000-60000 hPa
-            z_index = np.abs(P - pressure).argmin(dim=dim_z)
-            altitude = z.isel({dim_z: z_index})
-            W = W.sel({dim_z: altitude}, method='nearest')
-            QC = QC.sel({dim_z: altitude}, method='nearest')
-            QI = QI.sel({dim_z: altitude}, method='nearest')
-            mask_W = W > 1.0    # m/s
-            mask_cloud = QC + QI > 1e-5     # kg/kg
-            mask_updraft = mask_W & mask_cloud
-            if test:
-                return mask_W, mask_cloud, mask_updraft
-        else:
-            altitude = 2000
-            mask_updraft = W.sel({dim_z: altitude}, method='nearest') >= 1.0
-            method = "W at 2000m"
-            if test:
-                return mask_updraft
-        
-        UP = xr.DataArray(
-            data = np.zeros((len(time), len(y), len(x)), dtype=int),
-            dims = (dim_time, dim_y, dim_x),
-            coords = {dim_time: time, dim_y: y, dim_x: x},
-            name = "UP",
-            attrs = {"long_name": f"Updrafts contours ({method}, mean altitude: {np.mean(altitude):.2f}m)", 
-                     "units":""}
-            )
-        nUP = xr.DataArray(
-            data = np.zeros((len(time)), dtype=int),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "nUP",
-            attrs = {"long_name": f"Updrafts number ({method}, mean altitude: {np.mean(altitude):.2f}m)", 
-                     "units": ""}
-            )
-        dUP = xr.DataArray(
-            data = np.zeros((len(time)), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "dUP",
-            attrs = {"long_name": f"Updrafts spatial density ({method}, mean altitude: {np.mean(altitude):.2f}m)",
-                     "units":"/m2"}
-        )
-        sUPtot = xr.DataArray(
-            data = np.zeros((len(time)), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "sUPtot",
-            attrs = {"long_name": f"Total updrafts area ({method}, mean altitude: {np.mean(altitude):.2f}m)", 
-                     "units": "m2"}
-            )
-        sUPavg = xr.DataArray(
-            data = np.zeros((len(time)), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "sUPavg",
-            attrs = {"long_name": f"Mean area per updraft ({method}, mean altitude: {np.mean(altitude):.2f}m)", 
-                     "units": "m2"}
-            )
-        sUPstd = xr.DataArray(
-            data = np.zeros((len(time)), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "sUPstd",
-            attrs = {"long_name": f"Standard deviation of area per updraft ({method}, mean altitude: {np.mean(altitude):.2f}m)",
-                     "units": "m2"}
-            )
-        
-        if verbose:
-            if progress_bar:
-                pbar.set_description(f"Updrafts ({method}, mean altitude: {np.mean(altitude):.2f}m)")
-                pbar.update(1)
-            else:
-                print(f"Updrafts ({method}, mean altitude: {np.mean(altitude):.2f}m)...", end="\r")
-
-        for t in range(len(time)):
-            (UP[{dim_time: t}],
-             nUP[{dim_time: t}],
-             dUP[{dim_time: t}],
-             sUPtot[{dim_time: t}],
-             sUPavg[{dim_time: t}],
-             sUPstd[{dim_time: t}])= updraft(
-                 mask_updraft = mask_updraft.isel({dim_time: t}).values,
-                 x = x.values,
-                 y = y.values,
-                 periodic = periodic, 
-                 merge = merge,
-                 xgrid_position = xgrid_position,
-                 ygrid_position = ygrid_position
-                 )
-            if verbose and progress_bar:
-                    pbar.update(1)
-        
-        if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print(f"Updrafts ({method}, mean altitude: {np.mean(altitude):.2f}m)... Done "+
-                    f"\t({end_time - start_time:.2f}s)")
-
-        return UP, nUP, dUP, sUPtot, sUPavg, sUPstd
-    except Exception:
-        print(f"updraft_alltimes failed\n{traceback.format_exc()}")
         return None, None, None, None, None, None
 
 
-def Mb(updraft: xr.DataArray, rho: xr.DataArray, W: xr.DataArray):
+def Mb(
+    updraft: xr.DataArray,
+    rho: xr.DataArray,
+    W: xr.DataArray,
+    dim_z: str | None = None,
+    zmin: float = 0.0,
+    zmax: float = 15000.0,
+    verbose: bool = True,
+):
     """
-    Computes convective mass flux i.e. Mb(z,y,x) = rho * W * S
-    with 'rho' and 'W' horizontally averaged in each deep convective column of surface 'S'
-    detected by 'compute_updraf' method.
-    
-    Parameters
-    ----------
-    updraft : xr.DataArray, shape (y, x)
-        Labeled updraft objects.
-    
-    rho : xr.DataArray, shape (z, y, x)
-        Density.
-    
-    W : xr.DataArray, shape (z, y, x)
-        Vertical wind speed component.
-    
-    Returns
-    -------
-    Mb : xr.DataArray , shape (z, y, x)
-        Vertically averaged convective mass flux in updrafts.
+    Compute convective mass flux ``Mb = rho * W * cell_area`` inside updraft objects
+    for single-timestep (3D) or multi-timestep (4D) DataArrays, lazily with Dask.
+
+    When a vertical dimension is present (passed via ``dim_z`` or inferred from
+    ``rho.dims`` excluding ``updraft``'s horizontal dims), ``rho`` and ``W`` are sliced
+    to ``[zmin, zmax]`` beforehand.
     """
     util.check_dataarray(updraft, "updraft")
     util.check_dataarray(rho, "rho")
     util.check_dataarray(W, "W")
+    if dim_z is not None:
+        util.check_dim_names((dim_z, "dim_z"))
+    util.check_type(verbose, bool, "verbose")
     try:
-        Mb = xr.zeros_like(rho, dtype=np.float32)
-        # Get object labels (exclude background = 0)
-        object_ids = np.unique(updraft.values)
-        object_ids = object_ids[object_ids != 0]
-        dim_x = updraft.dims[-1] if len(updraft.dims) >= 1 else "x"
-        dim_y = updraft.dims[-2] if len(updraft.dims) >= 2 else "y"
-        dim_z = [d for d in rho.dims if d not in (dim_x, dim_y)][0] if len(rho.dims) >= 3 else "z"
+        if verbose:
+            start_time = timeit.time()
+            print("Mb...", end="\r")
 
-        # Compute cell surface (assumes regular grid)
-        dx = float(np.abs(updraft.coords[dim_x].diff(dim_x).mean().item()))
-        dy = float(np.abs(updraft.coords[dim_y].diff(dim_y).mean().item()))
+        dim_y = updraft.dims[-2] if len(updraft.dims) >= 2 else "y"
+        dim_x = updraft.dims[-1] if len(updraft.dims) >= 1 else "x"
+
+        # Infer vertical dimension if not explicitly supplied
+        if dim_z is None:
+            for cand in ("z", "zt", "height"):
+                if cand in rho.dims and cand in W.dims and cand not in (dim_y, dim_x):
+                    dim_z = cand
+                    break
+
+        rho_sel, W_sel = rho, W
+        if dim_z is not None and dim_z in rho.dims and dim_z in W.dims:
+            z_coord = rho[dim_z]
+            z0 = float(rho.sel({dim_z: zmin}, method="nearest")[dim_z].values)
+            z1 = float(rho.sel({dim_z: zmax}, method="nearest")[dim_z].values)
+            z_slice = slice(z0, z1) if float(z_coord[0].values) <= float(z_coord[-1].values) else slice(z1, z0)
+            rho_sel = rho.sel({dim_z: z_slice})
+            W_sel = W.sel({dim_z: z_slice})
+
+        dx = float(np.abs(updraft.coords[dim_x].diff(dim_x).mean()))
+        dy = float(np.abs(updraft.coords[dim_y].diff(dim_y).mean()))
         S = dx * dy
-        for obj_id in object_ids:
-            # 2D mask of current object (y,x)
-            mask2d = updraft == obj_id
-            if mask2d.any():
-                # Extend to 3D mask (z,y,x)
-                mask3d = mask2d.expand_dims({dim_z: rho.coords[dim_z]})
-                # Masked rho and W
-                rho_obj = rho.where(mask3d)
-                W_obj = W.where(mask3d)
-                # Mb at each level in current updraft
-                Mb_obj = rho_obj * W_obj * S
-                Mb = Mb.where(~mask3d, Mb_obj)
-        
-        return Mb
+
+        Mb_out = (rho_sel * W_sel * S).where(updraft != 0, 0.0)
+        Mb_out = Mb_out.rename("Mb").assign_attrs({"long_name": "Deep convective mass flux", "units": "kg/s"})
+
+        if verbose:
+            print(f"Mb... Done\t({timeit.time() - start_time:.2f}s)")
+
+        return Mb_out
     except Exception:
         print("Mb failed")
         traceback.print_exc()
-        return Mb
-
-
-def Mb_alltimes(x: xr.DataArray, y: xr.DataArray, z: xr.DataArray, time: xr.DataArray,
-                 W: xr.DataArray, rho: xr.DataArray, updraft: xr.DataArray, verbose=True):
-    """
-    Uses 'compute_Mb' method for all timesteps.
-    Computes convective mass flux i.e. Mb = rho * W * S
-    with 'rho' and 'W' horizontally averaged in each deep convective column of surface 'S'
-    detected by 'compute_updraf' method.
-    
-    Parameters
-    ----------
-    x : xr.DataArray
-        1D array of x coordinates [m].
-    
-    y : xr.DataArray
-        1D array of y coordinates [m].
-    
-    z : xr.DataArray
-        1D array of z coordinates [m].
-    
-    time : xr.DataArray
-        1D array of time coordinates.
-    
-    W : xr.DataArray, shape (time, z, y, x)
-        Vertical wind speed component [m/s].
-    
-    rho : xr.DataArray, shape (time, z, y, x)
-        Density [kg/m3].
-    
-    updraft : xr.DataArray, shape (time, y, x)
-        Labeled updraft objects.
-    
-    verbose : bool, default True
-        If True print details.
-    
-    Returns
-    -------
-    Mb : xr.DataArray , shape (time, z, y, x)
-        Vertically averaged convective mass flux in updrafts.
-    """
-    util.check_type(x, (xr.DataArray, np.ndarray, list, tuple), "x")
-    util.check_type(y, (xr.DataArray, np.ndarray, list, tuple), "y")
-    util.check_type(z, (xr.DataArray, np.ndarray, list, tuple), "z")
-    util.check_type(time, (xr.DataArray, np.ndarray, list, tuple), "time")
-    util.check_dataarray(W, "W")
-    util.check_dataarray(rho, "rho")
-    util.check_dataarray(updraft, "updraft")
-    try:
-        dim_time = time.dims[0] if hasattr(time, "dims") and time.dims else "time"
-        dim_z = z.dims[0] if hasattr(z, "dims") and z.dims else "z"
-        dim_y = y.dims[0] if hasattr(y, "dims") and y.dims else "y"
-        dim_x = x.dims[0] if hasattr(x, "dims") and x.dims else "x"
-
-        if verbose:
-            pbar = tqdm(total=len(time), position=0, leave=True, desc=f"Deep convective mass flux")
-        
-        zmin = rho.sel({dim_z: 0}, method='nearest')[dim_z].values
-        zmax = rho.sel({dim_z: 15000}, method='nearest')[dim_z].values
-        z_vals = rho.sel({dim_z: slice(zmin, zmax)})[dim_z].values
-        
-        # Initializing DataArray
-        Mb_da = xr.DataArray(
-            data=np.zeros((len(time), len(z_vals), len(y), len(x)), dtype=np.float32),
-            dims=[dim_time, dim_z, dim_y, dim_x],
-            coords={dim_time: time, dim_z: z_vals, dim_y: y, dim_x: x},
-            name="Mb",
-            attrs={"long_name": "Deep convective mass flux", "units": "kg/s"}
-        )
-        
-        # Computing at each timestep
-        for t in range(len(time)):
-            Mb_da[{dim_time: t}] = Mb(updraft = updraft.isel({dim_time: t}), 
-                                   rho = rho.sel({dim_z: slice(zmin, zmax)}).isel({dim_time: t}), 
-                                   W = W.sel({dim_z: slice(zmin, zmax)}).isel({dim_time: t}))
-            if verbose:
-                pbar.update(1)
-        
-        if verbose:
-            pbar.close()
-        
-        return Mb_da
-    except Exception:
-        print("Mb_alltimes failed")
-        traceback.print_exc()
-        return
+        return None

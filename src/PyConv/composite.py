@@ -1,7 +1,8 @@
 import numpy as np
 import numba as nb
+import dask
+import dask.array as da
 import xarray as xr
-from tqdm import tqdm
 import timeit
 import traceback
 from scipy.interpolate import RegularGridInterpolator
@@ -9,6 +10,16 @@ from scipy.signal import find_peaks, peak_widths
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 from PyConv import util
+
+
+def _as_float_da(da: xr.DataArray) -> xr.DataArray:
+    """Keep existing float32/float64 dtypes intact to avoid unnecessary copies; cast non-floats to float64."""
+    return da if np.issubdtype(da.dtype, np.floating) else da.astype(np.float64)
+
+
+def _as_float_np(arr: np.ndarray) -> np.ndarray:
+    """Keep existing float32/float64 buffers intact for Numba kernels; cast non-floats to float64."""
+    return arr if np.issubdtype(arr.dtype, np.floating) else arr.astype(np.float64)
 
 
 # =============================================================================
@@ -19,11 +30,12 @@ from PyConv import util
 def numba_composite_nb(field_3d, centers_2d, sw, periodic):
     """
     Fast Numba composite of a 3D field (nz, ny, nx) around 2D centers (ny, nx).
-    Returns (count, comp_array).
+    NaN-safe per cell. Returns (count, comp_array).
     """
     nz, ny, nx = field_3d.shape
     n_lags = 2 * sw + 1
     comp = np.zeros((nz, n_lags), dtype=np.float64)
+    nvalid = np.zeros((nz, n_lags), dtype=np.float64)
     count = 0
 
     for y in range(ny):
@@ -37,10 +49,18 @@ def numba_composite_nb(field_3d, centers_2d, sw, periodic):
                     for k in range(n_lags):
                         offset = k - sw
                         ix = (x + offset) % nx
-                        comp[iz, k] += field_3d[iz, y, ix]
+                        val = field_3d[iz, y, ix]
+                        if not np.isnan(val):
+                            comp[iz, k] += val
+                            nvalid[iz, k] += 1.0
 
     if count > 0:
-        comp /= count
+        for iz in range(nz):
+            for k in range(n_lags):
+                if nvalid[iz, k] > 0.0:
+                    comp[iz, k] /= nvalid[iz, k]
+                else:
+                    comp[iz, k] = np.nan
     return count, comp
 
 
@@ -48,11 +68,12 @@ def numba_composite_nb(field_3d, centers_2d, sw, periodic):
 def numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
     """
     Fast Numba composite of a 4D field (nt, nz, ny, nx) around 3D centers (nt, ny, nx).
-    Returns (total_count, comp_array).
+    NaN-safe per cell. Returns (total_count, comp_array).
     """
     nt, nz, ny, nx = field_4d.shape
     n_lags = 2 * sw + 1
     comp = np.zeros((nz, n_lags), dtype=np.float64)
+    nvalid = np.zeros((nz, n_lags), dtype=np.float64)
     total_count = 0
 
     for it in range(nt):
@@ -67,10 +88,18 @@ def numba_composite_times_nb(field_4d, centers_3d, sw, periodic):
                         for k in range(n_lags):
                             offset = k - sw
                             ix = (x + offset) % nx
-                            comp[iz, k] += field_4d[it, iz, y, ix]
+                            val = field_4d[it, iz, y, ix]
+                            if not np.isnan(val):
+                                comp[iz, k] += val
+                                nvalid[iz, k] += 1.0
 
     if total_count > 0:
-        comp /= total_count
+        for iz in range(nz):
+            for k in range(n_lags):
+                if nvalid[iz, k] > 0.0:
+                    comp[iz, k] /= nvalid[iz, k]
+                else:
+                    comp[iz, k] = np.nan
     return total_count, comp
 
 
@@ -142,15 +171,80 @@ def numba_composite_mask_times_nb(mask_3d, centers_3d, sw, periodic):
 
 
 @nb.njit
-def numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
+def numba_composite_block_sum_nb(field_4d, centers_3d, sw, periodic):
     """
-    Fast Numba Hovmöller composite of a 3D field (nt, ny, nx) around 3D centers (nt, ny, nx).
-    Returns (count, hov_2d).
+    Accumulate raw (count, comp_sum, nvalid) for a 4D (nt, ny, nz, nx) Dask block.
+    Keeping dim_fixed (ny) chunked prevents shuffling the entire domain into one monolith.
+    """
+    nt, ny, nz, nx = field_4d.shape
+    n_lags = 2 * sw + 1
+    comp_sum = np.zeros((nz, n_lags), dtype=np.float64)
+    nvalid = np.zeros((nz, n_lags), dtype=np.float64)
+    count = np.zeros(1, dtype=np.int64)
+
+    for it in range(nt):
+        for y in range(ny):
+            for x in range(nx):
+                if centers_3d[it, y, x]:
+                    if not periodic:
+                        if x - sw < 0 or x + sw >= nx:
+                            continue
+                    count[0] += 1
+                    for iz in range(nz):
+                        for k in range(n_lags):
+                            ix = (x + (k - sw)) % nx
+                            val = field_4d[it, y, iz, ix]
+                            if not np.isnan(val):
+                                comp_sum[iz, k] += val
+                                nvalid[iz, k] += 1.0
+
+    return count, comp_sum, nvalid
+
+
+@nb.njit
+def numba_composite_mask_block_sum_nb(mask_3d, centers_3d, sw, periodic):
+    """
+    Accumulate raw (comp_sum, ntot, nvalid, ntrue) for a 3D (nt, ny, nx) Dask block
+    while keeping dim2 (ny) and time chunked.
+    """
+    nt, ny, nx = mask_3d.shape
+    n_lags = 2 * sw + 1
+    comp_sum = np.zeros(n_lags, dtype=np.float64)
+    nvalid = np.zeros(n_lags, dtype=np.float64)
+    ntrue = np.zeros(n_lags, dtype=np.float64)
+    ntot = np.zeros(1, dtype=np.int64)
+
+    for it in range(nt):
+        for y in range(ny):
+            for x in range(nx):
+                if centers_3d[it, y, x]:
+                    if not periodic:
+                        if x - sw < 0 or x + sw >= nx:
+                            continue
+                    ntot[0] += 1
+                    for k in range(n_lags):
+                        ix = (x + (k - sw)) % nx
+                        val = mask_3d[it, y, ix]
+                        if not np.isnan(val):
+                            nvalid[k] += 1.0
+                            if val != 0.0:
+                                ntrue[k] += 1.0
+                            comp_sum[k] += val
+
+    return comp_sum, ntot, nvalid, ntrue
+
+
+@nb.njit
+def _numba_hovmoller_sum_nb(field_3d, centers_3d, tw, sw, periodic):
+    """
+    Accumulate raw Hovmöller composite sum, valid count per lag, and center count over [tw, nt - tw).
+    Shared by eager NumPy execution and time-windowed Dask chunk processing.
     """
     nt, ny, nx = field_3d.shape
     n_time_lags = 2 * tw + 1
     n_space_lags = 2 * sw + 1
-    hov = np.zeros((n_time_lags, n_space_lags), dtype=np.float64)
+    hov_sum = np.zeros((n_time_lags, n_space_lags), dtype=np.float64)
+    hov_nvalid = np.zeros((n_time_lags, n_space_lags), dtype=np.float64)
     count = 0
 
     for it in range(tw, nt - tw):
@@ -162,16 +256,40 @@ def numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
                             continue
                     count += 1
                     for dt_idx in range(n_time_lags):
-                        t_offset = dt_idx - tw
-                        t_curr = it + t_offset
+                        t_curr = it + (dt_idx - tw)
                         for dx_idx in range(n_space_lags):
-                            x_offset = dx_idx - sw
-                            ix = (x + x_offset) % nx
-                            hov[dt_idx, dx_idx] += field_3d[t_curr, y, ix]
+                            ix = (x + (dx_idx - sw)) % nx
+                            val = field_3d[t_curr, y, ix]
+                            if not np.isnan(val):
+                                hov_sum[dt_idx, dx_idx] += val
+                                hov_nvalid[dt_idx, dx_idx] += 1.0
 
+    return count, hov_sum, hov_nvalid
+
+
+@nb.njit
+def numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
+    """
+    Fast Numba Hovmöller composite of a 3D field (nt, ny, nx) around 3D centers (nt, ny, nx).
+    Returns (count, hov_2d).
+    """
+    count, hov, nvalid = _numba_hovmoller_sum_nb(field_3d, centers_3d, tw, sw, periodic)
     if count > 0:
-        hov /= count
+        n_time_lags, n_space_lags = hov.shape
+        for dt_idx in range(n_time_lags):
+            for dx_idx in range(n_space_lags):
+                if nvalid[dt_idx, dx_idx] > 0.0:
+                    hov[dt_idx, dx_idx] /= nvalid[dt_idx, dx_idx]
+                else:
+                    hov[dt_idx, dx_idx] = np.nan
     return count, hov
+
+
+def _hovmoller_chunk_worker(field_win: xr.DataArray, centers_win: xr.DataArray, tw: int, sw: int, periodic: bool):
+    """Dask delayed worker for a single bounded time window [t0 - tw, t1 + tw)."""
+    f_np = _as_float_np(np.asarray(field_win.values))
+    c_np = np.asarray(centers_win.values, dtype=bool)
+    return _numba_hovmoller_sum_nb(f_np, c_np, int(tw), int(sw), bool(periodic))
 
 
 def roll_and_slice(
@@ -357,7 +475,7 @@ def composite(
         z = field[dim_transect2]
 
         # Fast Numba path
-        field_3d = field.transpose(dim_transect2, dim_fixed, dim_transect1).values.astype(np.float64)
+        field_3d = _as_float_np(field.transpose(dim_transect2, dim_fixed, dim_transect1).values)
         centers_2d = centers.transpose(dim_fixed, dim_transect1).values.astype(bool)
 
         count, comp_vals = numba_composite_nb(field_3d, centers_2d, int(sw), bool(periodic))
@@ -435,7 +553,6 @@ def composite_times(
     sw: int,
     periodic: bool = True,
     verbose: bool = True,
-    progress_bar: bool = True,
     ) -> tuple[int, xr.DataArray | None]:
     """
     Compute a composited array around given center points of the given field,
@@ -471,9 +588,6 @@ def composite_times(
 
     verbose : bool, default True
         If True print details.
-
-    progress_bar : bool, default True
-        If True and verbose True, show a progress bar.
 
     Returns
     -------
@@ -539,25 +653,69 @@ def composite_times(
 
         z = field[dim_transect2]
 
-        # Fast Numba path
-        field_4d = field.transpose(dim_time, dim_transect2, dim_fixed, dim_transect1).values.astype(np.float64)
-        centers_3d = centers.transpose(dim_time, dim_fixed, dim_transect1).values.astype(bool)
+        if util.is_dask(field) or util.is_dask(centers):
+            # Lazy Dask path: keep dim_time and dim_fixed chunked so large 3D domains are not shuffled into a single block
+            f_c = util.ensure_core_dim_unchunked(
+                _as_float_da(field).transpose(dim_time, dim_fixed, dim_transect2, dim_transect1),
+                [dim_transect2, dim_transect1],
+                max_chunk_bytes=512 * 1024 * 1024,
+            )
+            c_c = centers.transpose(dim_time, dim_fixed, dim_transect1).astype(bool).chunk({
+                dim_time: f_c.chunksizes[dim_time],
+                dim_fixed: f_c.chunksizes[dim_fixed],
+                dim_transect1: -1,
+            })
+            nz = f_c.sizes[dim_transect2]
+            n_lags = len(x_lags)
+            f_del = f_c.data.to_delayed()
+            c_del = c_c.data.to_delayed()
+            blk_fn = dask.delayed(numba_composite_block_sum_nb, nout=3)
+            cnt_parts, sum_parts, nv_parts = [], [], []
+            for it_b in range(f_del.shape[0]):
+                for iy_b in range(f_del.shape[1]):
+                    cnt_d, sum_d, nv_d = blk_fn(
+                        f_del[it_b, iy_b, 0, 0], c_del[it_b, iy_b, 0], int(sw), bool(periodic)
+                    )
+                    cnt_parts.append(da.from_delayed(cnt_d, shape=(1,), dtype=np.int64))
+                    sum_parts.append(da.from_delayed(sum_d, shape=(nz, n_lags), dtype=np.float64))
+                    nv_parts.append(da.from_delayed(nv_d, shape=(nz, n_lags), dtype=np.float64))
 
-        count_tot, comp_vals = numba_composite_times_nb(field_4d, centers_3d, int(sw), bool(periodic))
+            tot_cnt_da = da.concatenate(cnt_parts).sum()
+            tot_sum_da = da.stack(sum_parts).sum(axis=0)
+            tot_nv_da = da.stack(nv_parts).sum(axis=0)
+            comp_da = da.where(tot_nv_da > 0, tot_sum_da / da.where(tot_nv_da > 0, tot_nv_da, 1.0), np.nan)
 
-        if count_tot == 0:
-            return 0, None
+            count_tot = xr.DataArray(tot_cnt_da, dims=(), name="count")
+            comp = xr.DataArray(
+                comp_da,
+                dims=(dim_transect2, dim_transect1),
+                coords={dim_transect2: z, dim_transect1: x_lags},
+                name="comp",
+                attrs={
+                    "long_name": f"{field.name.strip() if field.name else 'field'} composite",
+                    "units": field.attrs.get("units", "").strip(),
+                },
+            )
+        else:
+            # Fast Numba path for in-memory NumPy arrays
+            field_4d = _as_float_np(field.transpose(dim_time, dim_transect2, dim_fixed, dim_transect1).values)
+            centers_3d = centers.transpose(dim_time, dim_fixed, dim_transect1).values.astype(bool)
 
-        comp = xr.DataArray(
-            comp_vals,
-            dims    = (dim_transect2, dim_transect1),
-            coords  = {dim_transect2: z, dim_transect1: x_lags},
-            name    = "comp",
-            attrs   = {
-                "long_name": f"{field.name.strip() if field.name else 'field'} composite",
-                "units": field.attrs.get("units", "").strip()
-            }
-        )
+            count_tot, comp_vals = numba_composite_times_nb(field_4d, centers_3d, int(sw), bool(periodic))
+
+            if count_tot == 0:
+                return 0, None
+
+            comp = xr.DataArray(
+                comp_vals,
+                dims    = (dim_transect2, dim_transect1),
+                coords  = {dim_transect2: z, dim_transect1: x_lags},
+                name    = "comp",
+                attrs   = {
+                    "long_name": f"{field.name.strip() if field.name else 'field'} composite",
+                    "units": field.attrs.get("units", "").strip()
+                }
+            )
 
         # =====================================================================
         # ANCIENT CODE (Kept for reference)
@@ -708,7 +866,7 @@ def composite_mask(
             print(f"space window ({sw}) > nx//2 ({nx//2}), setting it to {nx//2-1}")
             sw = nx // 2 - 1
 
-        mask_2d = mask.transpose(dim2, dim1).values.astype(np.float64)
+        mask_2d = _as_float_np(mask.transpose(dim2, dim1).values)
         centers_2d = centers.transpose(dim2, dim1).values.astype(bool)
 
         comp, n, nvalid, ntrue = numba_composite_mask_nb(mask_2d, centers_2d, int(sw), bool(periodic))
@@ -746,12 +904,12 @@ def composite_mask(
             with np.errstate(invalid="ignore"):
                 comp = np.where(nvalid > 0, comp / nvalid, np.nan)
 
-            if min_frac_valid is not None:
-                with np.errstate(invalid="ignore"):
-                    comp = np.where(nvalid / n >= min_frac_valid, comp, np.nan)
+        if min_frac_valid is not None:
+            with np.errstate(invalid="ignore"):
+                comp = np.where(nvalid / n >= min_frac_valid, comp, np.nan)
 
-            if mask_zeros:
-                comp = np.where(comp != 0, comp, np.nan)
+        if mask_zeros:
+            comp = np.where(comp != 0, comp, np.nan)
 
         if verbose:
             print(f"composite mask... Done\t({timeit.default_timer() - start_time:.2f}s)")
@@ -774,8 +932,7 @@ def composite_mask_times(
     min_frac_valid: float | None = None,
     mask_zeros: bool = False,
     verbose: bool = True,
-    progress_bar: bool = True,
-    ) -> tuple[int, xr.DataArray | None, xr.DataArray | None, xr.DataArray | None]:
+    ) -> tuple[xr.DataArray | None, int, xr.DataArray | None, xr.DataArray | None]:
     """
     Compute a composited 1D array from a (dim1, dim2, dim_time) mask/field (NaN-aware)
     around given center points. Averages over centers and timesteps. Accelerated with Numba.
@@ -814,9 +971,6 @@ def composite_mask_times(
 
     verbose: bool = True
         If True print details.
-
-    progress_bar: bool = True
-        If True and verbose True print progress_bar.
 
     Returns
     -------
@@ -878,8 +1032,64 @@ def composite_mask_times(
             sw = nx // 2 - 1
         x_lags = np.arange(-sw * dx, sw * dx + dx / 2, dx)
 
-        # Fast Numba path
-        mask_3d = mask.transpose(dim_time, dim2, dim1).values.astype(np.float64)
+        if util.is_dask(mask) or util.is_dask(centers):
+            # Lazy Dask path: keep dim_time and dim2 chunked while compositing along dim1
+            m_c = util.ensure_core_dim_unchunked(
+                _as_float_da(mask).transpose(dim_time, dim2, dim1), [dim1],
+                max_chunk_bytes=512 * 1024 * 1024,
+            )
+            c_c = centers.transpose(dim_time, dim2, dim1).astype(bool).chunk({
+                dim_time: m_c.chunksizes[dim_time],
+                dim2: m_c.chunksizes[dim2],
+                dim1: -1,
+            })
+            n_lags = len(x_lags)
+            m_del = m_c.data.to_delayed()
+            c_del = c_c.data.to_delayed()
+            blk_fn = dask.delayed(numba_composite_mask_block_sum_nb, nout=4)
+            sum_parts, cnt_parts, nv_parts, nt_parts = [], [], [], []
+            for it_b in range(m_del.shape[0]):
+                for iy_b in range(m_del.shape[1]):
+                    s_d, n_d, nv_d, nt_d = blk_fn(
+                        m_del[it_b, iy_b, 0], c_del[it_b, iy_b, 0], int(sw), bool(periodic)
+                    )
+                    sum_parts.append(da.from_delayed(s_d, shape=(n_lags,), dtype=np.float64))
+                    cnt_parts.append(da.from_delayed(n_d, shape=(1,), dtype=np.int64))
+                    nv_parts.append(da.from_delayed(nv_d, shape=(n_lags,), dtype=np.float64))
+                    nt_parts.append(da.from_delayed(nt_d, shape=(n_lags,), dtype=np.float64))
+
+            comp_sum = xr.DataArray(da.stack(sum_parts).sum(axis=0), dims=(dim1,), coords={dim1: x_lags})
+            ntot = xr.DataArray(da.concatenate(cnt_parts).sum(), dims=())
+            nvalid_tot = xr.DataArray(da.stack(nv_parts).sum(axis=0), dims=(dim1,), coords={dim1: x_lags})
+            ntrue_tot = xr.DataArray(da.stack(nt_parts).sum(axis=0), dims=(dim1,), coords={dim1: x_lags})
+
+            if average:
+                comp_out = xr.where(nvalid_tot > 0, comp_sum / nvalid_tot.where(nvalid_tot > 0), np.nan)
+            else:
+                comp_out = comp_sum
+
+            if min_frac_valid is not None:
+                frac_valid = nvalid_tot / ntot.where(ntot > 0)
+                comp_out = comp_out.where(frac_valid >= min_frac_valid)
+            if mask_zeros:
+                comp_out = comp_out.where(comp_out != 0)
+
+            comp_out = comp_out.drop_vars([c for c in comp_out.coords if c != dim1], errors="ignore").rename("comp_mask").assign_attrs({
+                "long_name": f"{mask.name.strip() if mask.name else 'mask'} composite",
+                "units": mask.attrs.get("units", "").strip(),
+            })
+            nvalid_tot = nvalid_tot.drop_vars([c for c in nvalid_tot.coords if c != dim1], errors="ignore").rename("nvalid").assign_attrs({
+                "long_name": "number of valid transects per x_lag (summed over time)",
+            })
+            ntrue_tot = ntrue_tot.drop_vars([c for c in ntrue_tot.coords if c != dim1], errors="ignore").rename("ntrue").assign_attrs({
+                "long_name": "number of True transects per x_lag (summed over time)",
+            })
+            if verbose:
+                print(f"composite mask... Done	({timeit.default_timer() - start_time:.2f}s)")
+            return comp_out, ntot, nvalid_tot, ntrue_tot
+
+        # Fast Numba path for in-memory NumPy arrays
+        mask_3d = _as_float_np(mask.transpose(dim_time, dim2, dim1).values)
         centers_3d = centers.transpose(dim_time, dim2, dim1).values.astype(bool)
 
         comp_sum, ntot, nvalid_tot, ntrue_tot = numba_composite_mask_times_nb(
@@ -922,12 +1132,12 @@ def composite_mask_times(
             with np.errstate(invalid="ignore"):
                 comp_vals = np.where(nvalid_tot > 0, comp_sum / nvalid_tot, np.nan)
 
-            if min_frac_valid is not None:
-                with np.errstate(invalid="ignore"):
-                    comp_vals = np.where(nvalid_tot / ntot >= min_frac_valid, comp_vals, np.nan)
+        if min_frac_valid is not None:
+            with np.errstate(invalid="ignore"):
+                comp_vals = np.where(nvalid_tot / ntot >= min_frac_valid, comp_vals, np.nan)
 
-            if mask_zeros:
-                comp_vals = np.where(comp_vals != 0, comp_vals, np.nan)
+        if mask_zeros:
+            comp_vals = np.where(comp_vals != 0, comp_vals, np.nan)
 
         comp = xr.DataArray(
             comp_vals,
@@ -1095,14 +1305,20 @@ def wlift(
     #   - Positive shear regime (shear >= shear_threshold): lifting on downshear (right) front
     #   - Weak shear regime (|shear| < shear_threshold): symmetric cold pool, evaluate both flanks
     if bool((z >= zshear).any()):
-        izshear = max(1, int(np.argmax((z >= zshear).values)))
+        izshear = int(np.argmax((z >= zshear).values)) + 1
     else:
         if verbose:
             print(f"Warning (wlift): No z >= zshear ({zshear}m) found in z coordinate, setting izshear to len(z)")
         izshear = len(z)
 
     profile = U_profile.isel({dim_z: slice(0, izshear)})
-    shear   = float(profile.differentiate(dim_z).mean().item() * 1e3)  # m/s per km
+    if len(profile[dim_z]) >= 2:
+        shear = float(util.safe_differentiate(profile, dim_z).mean()) * 1e3  # m/s per km
+    else:
+        # Single vertical cell >= zshear: evaluate shear from surface (U=0 at z=0) across the first cell
+        z0 = float(profile[dim_z].values[0])
+        u0 = float(profile.values[0])
+        shear = float((u0 / z0) * 1e3) if z0 > 0 else 0.0
 
     # ----------------------------------------------------------------------------------
     # Step 2: Grid resolution and physical cell interface boundaries
@@ -1136,19 +1352,16 @@ def wlift(
             print("Warning (wlift): zwlift is None and comp_hcp is all NaN, cannot determine zwlift.")
 
     if zwlift is not None and not np.isnan(zwlift):
-        # Index on midpoint grid for horizontal winds u and v
+        # Closest grid level to zwlift for cell index i_zwlift
         raw_i_zwlift = int(util.find_nearest_index(z, zwlift, dim=dim_z))
         i_zwlift = min(raw_i_zwlift, len(dz) - 1)
 
         if grid_staggered:
-            # Vertical wind w is on the staggered interface grid (z_edges).
-            # Select the discrete interface level closest to zwlift without any interpolation:
-            # wlift is strictly a possible, native value of w on its staggered grid.
+            # Vertical wind w is stored on bottom cell interfaces; w at the top of cell i_zwlift is at i_zwlift + 1
             n_w = len(comp_w[dim_z])
-            i_w = int(np.argmin(np.abs(z_edges[:n_w] - zwlift)))
-            zw_taken = float(z_edges[i_w])
+            i_w = min(i_zwlift + 1, n_w - 1)
+            zw_taken = float(z_edges[min(i_w, len(z_edges) - 1)])
 
-            # The staggered control volume for interface i_w is bounded by the adjacent midpoints
             if i_w == 0:
                 zbot = 0.0
                 z_height = float(z_vals[0])
@@ -1217,9 +1430,9 @@ def wlift(
     def _extract_velocity(ix_start):
         """Extract spatial mean horizontal and vertical velocities over nx points."""
         x_slice = slice(ix_start, ix_start + nx)
-        u_val = float(comp_u.isel({dim_z: i_zwlift, dim_x: x_slice}).mean().item())
-        v_val = float(comp_v.isel({dim_z: i_zwlift, dim_x: x_slice}).mean().item())
-        w_val = float(comp_w.isel({dim_z: i_w, dim_x: x_slice}).mean().item())
+        u_val = float(comp_u.isel({dim_z: i_zwlift, dim_x: x_slice}).mean())
+        v_val = float(comp_v.isel({dim_z: i_zwlift, dim_x: x_slice}).mean())
+        w_val = float(comp_w.isel({dim_z: i_w, dim_x: x_slice}).mean())
         mag   = float(np.sqrt(u_val**2 + v_val**2 + w_val**2))
         return u_val, v_val, w_val, mag
 
@@ -1251,7 +1464,6 @@ def hovmoller_composite(
     sw: int | None = None,
     periodic: bool = True,
     verbose: bool = True,
-    progress_bar: bool = True,
     ) -> tuple[xr.DataArray, int]:
 
     """
@@ -1286,9 +1498,6 @@ def hovmoller_composite(
 
     verbose : bool, default True
         If True print details.
-
-    progress_bar : bool, default True
-        If True and verbose True print progress_bar.
 
     Returns
     -------
@@ -1348,7 +1557,11 @@ def hovmoller_composite(
         dx   = float(x[1] - x[0])
         time = field[dim_time].values
         nt   = len(time)
-        dt   = float(time[1] - time[0])
+        dt_raw = time[1] - time[0]
+        if isinstance(dt_raw, np.timedelta64):
+            dt = float(dt_raw / np.timedelta64(1, "s"))
+        else:
+            dt = float(dt_raw)
 
         if (tw is None) or (np.abs(tw) >= nt // 2):
             print(f"time window ({tw}) > nt//2 ({nt//2}), setting it to {nt//2-1}")
@@ -1361,13 +1574,70 @@ def hovmoller_composite(
         time_lags     = np.arange(-tw * dt, tw * dt + dt / 2, dt)
         transect_lags = np.arange(-sw * dx, sw * dx + dx / 2, dx)
 
-        # Fast Numba path
-        field_3d = field.transpose(dim_time, dim_fixed, dim_transect).values.astype(np.float64)
-        centers_3d = centers.transpose(dim_time, dim_fixed, dim_transect).values.astype(bool)
+        if util.is_dask(field) or util.is_dask(centers):
+            # Stream bounded time windows through Dask so huge 3D fields are never materialized in RAM at once
+            f_t = field.transpose(dim_time, dim_fixed, dim_transect)
+            c_t = centers.transpose(dim_time, dim_fixed, dim_transect)
+            time_chunks = f_t.chunks[0] if util.is_dask(f_t) else (nt,)
+            t_starts = []
+            pos = 0
+            for blk in time_chunks:
+                t_starts.append((pos, pos + blk))
+                pos += blk
 
-        count, hov_vals = numba_hovmoller_composite_nb(
-            field_3d, centers_3d, int(tw), int(sw), bool(periodic)
-        )
+            win_ranges = []
+            for t0, t1 in t_starts:
+                w0 = max(t0, tw)
+                w1 = min(t1, nt - tw)
+                if w0 >= w1:
+                    continue
+                win_ranges.append((w0 - tw, w1 + tw))
+
+            if not win_ranges:
+                count = 0
+                hov_vals = np.zeros((len(time_lags), len(transect_lags)), dtype=np.float64)
+            else:
+                min_lo = min(lo for lo, _ in win_ranges)
+                max_hi = max(hi for _, hi in win_ranges)
+                total_steps = sum(hi - lo for lo, hi in win_ranges)
+                # Avoid fetching overlapping halo slices multiple times when chunks are coarse
+                if len(win_ranges) == 1 or (total_steps > (max_hi - min_lo) and (max_hi - min_lo) <= 128):
+                    single_slice = slice(min_lo, max_hi)
+                    f_sub_np, c_sub_np = dask.compute(
+                        _as_float_da(f_t.isel({dim_time: single_slice})).data,
+                        c_t.isel({dim_time: single_slice}).astype(bool).data,
+                    )
+                    count, hov_vals = numba_hovmoller_composite_nb(
+                        f_sub_np, c_sub_np, int(tw), int(sw), bool(periodic)
+                    )
+                else:
+                    tasks = [
+                        dask.delayed(_hovmoller_chunk_worker)(
+                            f_t.isel({dim_time: slice(lo, hi)}),
+                            c_t.isel({dim_time: slice(lo, hi)}),
+                            int(tw),
+                            int(sw),
+                            bool(periodic),
+                        )
+                        for lo, hi in win_ranges
+                    ]
+                    results = dask.compute(*tasks)
+                    count = int(sum(c for c, _, _ in results))
+                    hov_sum = np.sum([h for _, h, _ in results], axis=0)
+                    hov_nvalid = np.sum([nv for _, _, nv in results], axis=0)
+                    if count > 0:
+                        with np.errstate(invalid="ignore", divide="ignore"):
+                            hov_vals = np.where(hov_nvalid > 0.0, hov_sum / hov_nvalid, np.nan)
+                    else:
+                        hov_vals = hov_sum
+        else:
+            # Fast Numba path (preserving existing float32/float64 precision without copy)
+            field_3d = _as_float_np(field.transpose(dim_time, dim_fixed, dim_transect).values)
+            centers_3d = centers.transpose(dim_time, dim_fixed, dim_transect).values.astype(bool)
+
+            count, hov_vals = numba_hovmoller_composite_nb(
+                field_3d, centers_3d, int(tw), int(sw), bool(periodic)
+            )
 
         hov = xr.DataArray(
             hov_vals,
@@ -1596,9 +1866,9 @@ def find_angle_by_ray_integration(
     s_sweep = np.linspace(s_min, s_max, ns)
     ds = float(s_sweep[1] - s_sweep[0])
 
-    # 2D continuous regular grid interpolator for sub-grid ray sampling
+    # 2D continuous regular grid interpolator for sub-grid ray sampling (replace NaNs with 0.0 zero-anomaly)
     interp_2d = RegularGridInterpolator(
-        (y_vals, x_vals), data_anomaly, bounds_error=False, fill_value=0.0
+        (y_vals, x_vals), np.nan_to_num(data_anomaly, nan=0.0), bounds_error=False, fill_value=0.0
     )
 
     # -------------------------------------------------------------------------
@@ -1620,7 +1890,7 @@ def find_angle_by_ray_integration(
             pts = np.column_stack([y_active, x_active])
             samples = interp_2d(pts)
             # S(s): mean ray anomaly along the trial trajectory
-            ray_spectrum[i_s] = float(np.mean(samples))
+            ray_spectrum[i_s] = float(np.nanmean(samples))
             # P(s): proportion of ray samples maintaining positive anomaly
             persistence_spectrum[i_s] = float(np.sum(samples > 0) / len(samples))
         else:
@@ -1631,11 +1901,11 @@ def find_angle_by_ray_integration(
     # 3. Peak Detection & Signal-to-Noise Ratio (SNR)
     # -------------------------------------------------------------------------
     # Find all distinct local maxima on S(s)
-    spectrum_clean = ray_spectrum - np.nanmin(ray_spectrum)
-    peaks_idx, props = find_peaks(spectrum_clean, prominence=0.10 * np.max(spectrum_clean))
+    spectrum_clean = np.nan_to_num(ray_spectrum - np.nanmin(ray_spectrum), nan=0.0)
+    peaks_idx, props = find_peaks(spectrum_clean, prominence=0.10 * np.nanmax(spectrum_clean))
 
-    best_idx = int(np.argmax(ray_spectrum))
-    peak_val = np.max(ray_spectrum)
+    best_idx = int(np.nanargmax(ray_spectrum))
+    peak_val = float(np.nanmax(ray_spectrum))
     bg_val = np.nanmedian(ray_spectrum)
     # SNR measures how many standard deviations the peak rises above spectral noise floor
     # (+1e-12 prevents division-by-zero on flat/zero fields)
@@ -1974,10 +2244,10 @@ def find_angle_by_convo_ray_integration(
     dtheta_deg = float(theta_range_degree[1] - theta_range_degree[0])
 
     # 3. Peak Detection & Signal-to-Noise Ratio (SNR)
-    conv_clean = conv_vals - np.nanmin(conv_vals)
+    conv_clean = np.nan_to_num(conv_vals - np.nanmin(conv_vals), nan=0.0)
     peaks_idx, _ = find_peaks(conv_clean, prominence=0.10 * np.nanmax(conv_clean))
-    best_idx = int(np.argmax(conv_vals))
-    peak_val = float(np.max(conv_vals))
+    best_idx = int(np.nanargmax(conv_vals))
+    peak_val = float(np.nanmax(conv_vals))
     bg_val = float(np.nanmedian(conv_vals))
     snr = float((peak_val - bg_val) / (np.nanstd(conv_vals) + 1e-12))
 
@@ -2060,7 +2330,7 @@ def find_angle_by_convo_ray_integration(
         speed_err  = np.nan
 
     # 9. Spatial / Temporal Persistence along Candidate Ray outside Central Core Mask
-    interp_2d = RegularGridInterpolator((y_vals, x_vals), data_anomaly, bounds_error=False, fill_value=0.0)
+    interp_2d = RegularGridInterpolator((y_vals, x_vals), np.nan_to_num(data_anomaly, nan=0.0), bounds_error=False, fill_value=0.0)
     if not np.isnan(best_speed):
         best_x_ray = best_speed * y_vals
         is_outside_core = ~((np.abs(y_vals) <= y_core_mask) & (np.abs(best_x_ray) <= x_core_mask))

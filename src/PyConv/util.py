@@ -148,6 +148,90 @@ def check_dataset(
             )
 
 
+def is_dask(obj) -> bool:
+    """Return True if an xarray DataArray or Dataset is backed by Dask."""
+    if isinstance(obj, xr.DataArray):
+        return hasattr(obj.data, "dask")
+    if isinstance(obj, xr.Dataset):
+        return any(hasattr(obj[v].data, "dask") for v in obj.data_vars)
+    return False
+
+
+def ensure_core_dim_unchunked(
+    da: xr.DataArray,
+    core_dims,
+    max_chunk_bytes: int = 32 * 1024 * 1024,
+) -> xr.DataArray:
+    """
+    Ensure core dimensions for ``xr.apply_ufunc`` reside in a single Dask chunk.
+
+    When merging horizontal/spatial core dimensions (e.g. ``[y, x]``) on a dataset
+    that was originally chunked in large time batches (such as Zarr ``time=32``),
+    rechunking only the core dims could produce huge multi-timestep blocks and limit
+    worker parallelism. To avoid that, non-core batch dimensions with chunk size > 1
+    are split when the resulting block would exceed ``max_chunk_bytes``.
+    """
+    if not is_dask(da):
+        return da
+    to_rechunk = {
+        d: -1
+        for d in core_dims
+        if d in da.dims and len(da.chunksizes.get(d, ())) > 1
+    }
+    if len(core_dims) >= 2:
+        # Compute memory footprint of a single core-dim slice (e.g. one 2D (y, x) frame)
+        core_elems = 1
+        for d in core_dims:
+            if d in da.sizes:
+                core_elems *= int(da.sizes[d])
+        itemsize = max(1, int(getattr(da.dtype, "itemsize", 8)))
+        slice_bytes = core_elems * itemsize
+        # Cap non-core batch dimensions (like 'time') so each Dask task stays cache-friendly
+        # and multiple timesteps can execute in parallel across workers.
+        for d in da.dims:
+            if d in core_dims:
+                continue
+            chunks_d = da.chunksizes.get(d, ())
+            if chunks_d and max(chunks_d) > 1:
+                max_batch = max(1, max_chunk_bytes // max(1, slice_bytes))
+                if max(chunks_d) > max_batch:
+                    to_rechunk[d] = max_batch
+    return da.chunk(to_rechunk) if to_rechunk else da
+
+
+def safe_differentiate(
+    da: xr.DataArray,
+    dim: str,
+    edge_order: int = 1,
+) -> xr.DataArray:
+    """
+    Differentiate `da` along `dim` without failing on length-1 Dask sliver chunks.
+
+    Slicing or midpoint-averaging chunked Zarr/NetCDF arrays often leaves a trailing or
+    interior 1-element chunk along `dim`, causing `dask.array.gradient` to raise ValueError.
+    Any chunk smaller than `edge_order + 1` is folded into an adjacent chunk along `dim`
+    only, preserving chunk parallelism elsewhere.
+    """
+    min_chunk = edge_order + 1
+    if is_dask(da) and dim in da.dims and da.sizes[dim] >= min_chunk:
+        chunks = da.chunksizes.get(dim, ())
+        if chunks and min(chunks) < min_chunk:
+            merged = []
+            acc = 0
+            for c in chunks:
+                acc += c
+                if acc >= min_chunk:
+                    merged.append(acc)
+                    acc = 0
+            if acc > 0:
+                if merged:
+                    merged[-1] += acc
+                else:
+                    merged.append(acc)
+            da = da.chunk({dim: tuple(merged)})
+    return da.differentiate(coord=dim, edge_order=edge_order)
+
+
 def check_ndarray(
     arr,
     name: str,
@@ -206,7 +290,7 @@ def check_positive(*args, allow_zero: bool = False, **kwargs):
         if val is None:
             raise TypeError(f"Parameter '{name}' cannot be None.")
         if isinstance(val, np.ndarray) and val.ndim == 0:
-            val = val.item()
+            val = np.asarray(val).item()
         if not isinstance(val, (int, float, np.number)):
             raise TypeError(f"Parameter '{name}' must be a numeric value, got {type(val).__name__}.")
         if allow_zero:
@@ -238,11 +322,11 @@ def check_range(val, *args, **kwargs):
     if val is None:
         raise TypeError(f"Parameter '{name}' cannot be None.")
     if isinstance(val, np.ndarray) and val.ndim == 0:
-        val = val.item()
+        val = np.asarray(val).item()
     if isinstance(min_val, np.ndarray) and min_val.ndim == 0:
-        min_val = min_val.item()
+        min_val = np.asarray(min_val).item()
     if isinstance(max_val, np.ndarray) and max_val.ndim == 0:
-        max_val = max_val.item()
+        max_val = np.asarray(max_val).item()
     if not isinstance(val, (int, float, np.number)):
         raise TypeError(f"Parameter '{name}' must be a numeric value, got {type(val).__name__}.")
     if min_val is not None and max_val is not None:
@@ -367,29 +451,47 @@ def numba_merge_labels_periodic_nb(labels):
 def merge_labels(labels):
     """
     Merge diagonally and directly adjacent labels within the domain.
-    Accelerated with Numba Disjoint Set Union (DSU) algorithm.
+    Accelerated with Numba Disjoint Set Union (DSU) algorithm and lazy Dask support.
 
     Parameters
     ----------
-    labels : np.ndarray, shape (x,y)
-        2D array of labeled regions where "0" indicates no region identified.
+    labels : np.ndarray or xr.DataArray, shape (..., y, x)
+        2D/3D array of labeled regions where "0" indicates no region identified.
 
     Returns
     -------
-    new_labels : np.ndarray, shape (x,y)
-        2D array with merged labels for all adjacent regions.
+    new_labels : np.ndarray or xr.DataArray
+        Array with merged labels for all adjacent regions.
     """
     check_type(labels, (np.ndarray, xr.DataArray, list, tuple), "labels")
     try:
-        # High-performance Numba implementation
+        # Preserve xr.DataArray type, coordinates, attributes, and Dask laziness
+        if isinstance(labels, xr.DataArray):
+            core_dims = list(labels.dims[-2:])
+            labels_ready = ensure_core_dim_unchunked(labels, core_dims)
+            out = xr.apply_ufunc(
+                numba_merge_labels_nb,
+                labels_ready,
+                input_core_dims=[core_dims],
+                output_core_dims=[core_dims],
+                dask="parallelized",
+                vectorize=labels.ndim > 2,
+                output_dtypes=[labels.dtype],
+                keep_attrs=True,
+            )
+            if labels.name is not None:
+                out = out.rename(labels.name)
+            return out
+        # High-performance Numba implementation for NumPy arrays
         labels_np = np.asarray(labels)
         if labels_np.ndim == 2:
             return numba_merge_labels_nb(labels_np)
-        elif labels_np.ndim == 3:
-            out = np.empty_like(labels_np)
-            for t in range(labels_np.shape[0]):
-                out[t] = numba_merge_labels_nb(labels_np[t])
-            return out
+        elif labels_np.ndim > 2:
+            flat = labels_np.reshape(-1, labels_np.shape[-2], labels_np.shape[-1])
+            out = np.empty_like(flat)
+            for t in range(flat.shape[0]):
+                out[t] = numba_merge_labels_nb(flat[t])
+            return out.reshape(labels_np.shape)
         return labels_np
     except Exception:
         print(f"merge_labels failed\n{traceback.format_exc()}")
@@ -400,100 +502,122 @@ def merge_labels_periodic(labels):
     """
     Merge labels across periodic boundaries to ensure continuity.
     This prevents counting objects multiple times at the periodic boundaries.
-    Accelerated with Numba Disjoint Set Union (DSU) algorithm.
+    Accelerated with Numba Disjoint Set Union (DSU) algorithm and lazy Dask support.
 
     Parameters
     ----------
-    labels : np.ndarray, shape (x,y)
-        2D array of labeled regions where "0" indicates background.
+    labels : np.ndarray or xr.DataArray, shape (..., y, x)
+        2D/3D array of labeled regions where "0" indicates background.
 
     Returns
     -------
-    new_labels : np.ndarray, shape (x,y)
-        2D array with merged labels, ensuring continuity across periodic boundaries.
+    new_labels : np.ndarray or xr.DataArray
+        Array with merged labels, ensuring continuity across periodic boundaries.
     """
     check_type(labels, (np.ndarray, xr.DataArray, list, tuple), "labels")
     try:
-        # High-performance Numba implementation
+        # Preserve xr.DataArray type, coordinates, attributes, and Dask laziness
+        if isinstance(labels, xr.DataArray):
+            core_dims = list(labels.dims[-2:])
+            labels_ready = ensure_core_dim_unchunked(labels, core_dims)
+            out = xr.apply_ufunc(
+                numba_merge_labels_periodic_nb,
+                labels_ready,
+                input_core_dims=[core_dims],
+                output_core_dims=[core_dims],
+                dask="parallelized",
+                vectorize=labels.ndim > 2,
+                output_dtypes=[labels.dtype],
+                keep_attrs=True,
+            )
+            if labels.name is not None:
+                out = out.rename(labels.name)
+            return out
+        # High-performance Numba implementation for NumPy arrays
         labels_np = np.asarray(labels)
         if labels_np.ndim == 2:
             return numba_merge_labels_periodic_nb(labels_np)
-        elif labels_np.ndim == 3:
-            out = np.empty_like(labels_np)
-            for t in range(labels_np.shape[0]):
-                out[t] = numba_merge_labels_periodic_nb(labels_np[t])
-            return out
+        elif labels_np.ndim > 2:
+            flat = labels_np.reshape(-1, labels_np.shape[-2], labels_np.shape[-1])
+            out = np.empty_like(flat)
+            for t in range(flat.shape[0]):
+                out[t] = numba_merge_labels_periodic_nb(flat[t])
+            return out.reshape(labels_np.shape)
         return labels_np
     except Exception:
         print(f"__merge_labels_periodic failed\n{traceback.format_exc()}")
         return
 
 
-def keep_touching_labels(A: xr.DataArray, B: xr.DataArray):
+def _keep_touching_labels_2d(A_np: np.ndarray, B_np: np.ndarray) -> np.ndarray:
+    """Keep only labels in 2D array A_np that touch (8-connected) nonzero labels in B_np."""
+    if not np.any(A_np) or not np.any(B_np):
+        return np.zeros_like(A_np)
+
+    # Morphological dilation commutes with set union: one dilation replaces O(N_objects) scans
+    structure = np.ones((3, 3), dtype=bool)
+    mask_b_dilated = binary_dilation(B_np != 0, structure=structure)
+    labels_to_keep = np.unique(A_np[mask_b_dilated])
+    labels_to_keep = labels_to_keep[labels_to_keep != 0]
+    if labels_to_keep.size == 0:
+        return np.zeros_like(A_np)
+
+    # Fast O(1)-per-pixel boolean lookup table when labels are small non-negative integers
+    max_a = int(A_np.max()) if np.issubdtype(A_np.dtype, np.integer) else -1
+    if np.issubdtype(A_np.dtype, np.integer) and A_np.min() >= 0 and max_a < 10_000_000:
+        lut = np.zeros(max_a + 1, dtype=bool)
+        lut[labels_to_keep] = True
+        return np.where(lut[A_np], A_np, 0)
+    return np.where(np.isin(A_np, labels_to_keep), A_np, 0)
+
+
+def keep_touching_labels(
+    A: xr.DataArray | np.ndarray,
+    B: xr.DataArray | np.ndarray,
+    dim_x: str | None = None,
+    dim_y: str | None = None,
+):
     """
-    Filter labels in A to keep only those that are touching labels in B.
-    A and B must have the same dimensions and must be labeled arrays.
+    Filter labels in A to keep only those touching nonzero labels in B (8-connected).
 
-    Parameters
-    ----------
-    A : xr.DataArray or np.ndarray
-        Labeled array A from which to filter labels.
-    B : xr.DataArray or np.ndarray
-        Labeled array B used for filtering. Only labels touching those in B will be kept in A.
-
-    Returns
-    -------
-    A_filtered : np.ndarray
-        Labeled array containing only the labels from A that are touching labels from B.
+    Works identically on 2D arrays and batched N-D DataArrays (eager or Dask), applying
+    the filter lazily per 2D horizontal plane.
     """
     check_type(A, (xr.DataArray, np.ndarray), "A")
     check_type(B, (xr.DataArray, np.ndarray), "B")
-    # Checks A and B dims
     if A.shape != B.shape:
         raise ValueError(f"Shape mismatch: 'A' has shape {A.shape} but 'B' has shape {B.shape}.")
 
-    if isinstance(A, xr.DataArray):
-        A_np = A.values
-    else:
-        A_np = A
-    
-    if isinstance(B, xr.DataArray):
-        B_np = B.values
-    else:
-        B_np = B
-    
-    # Initialize filtered array (label 0 = background)
-    A_filtered = np.zeros_like(A_np)
-    
-    # Initialize empty ensemble that will save A labels touching B labels
-    labels_to_keep = set()
+    if isinstance(A, xr.DataArray) and isinstance(B, xr.DataArray):
+        if dim_x is not None and dim_y is not None:
+            core_dims = [dim_y, dim_x] if A.dims.index(dim_y) < A.dims.index(dim_x) else [dim_x, dim_y]
+        else:
+            core_dims = list(A.dims[-2:])
 
-    # Define a 3x3 structuring element to check adjacency in 2D
-    structure = np.array([[1, 1, 1],
-                          [1, 1, 1],
-                          [1, 1, 1]])
-    
-    # Loop on every B unique labels
-    for label_b in np.unique(B_np):
-        if label_b == 0:
-            continue  # Ignore label 0 (background)
+        if A.ndim > 2 or is_dask(A) or is_dask(B):
+            A_ready = ensure_core_dim_unchunked(A, core_dims)
+            B_ready = ensure_core_dim_unchunked(B, core_dims)
+            return xr.apply_ufunc(
+                _keep_touching_labels_2d,
+                A_ready,
+                B_ready,
+                input_core_dims=[core_dims, core_dims],
+                output_core_dims=[core_dims],
+                dask="parallelized",
+                vectorize=A.ndim > 2,
+                output_dtypes=[A.dtype],
+            )
+        out_np = _keep_touching_labels_2d(A.values, B.values)
+        return xr.DataArray(out_np, dims=A.dims, coords=A.coords, name=A.name, attrs=A.attrs)
 
-        # Boolean mask on current B label
-        mask_b = B_np == label_b
-        
-        # Dilate mask_b to include adjacent pixels
-        mask_b_dilated = binary_dilation(mask_b, structure=structure)
-
-        # Find A labels touching current B label
-        touching_labels = np.unique(A_np[mask_b_dilated])
-        labels_to_keep.update(touching_labels)  # Save A labels touching B labels only
-        
-    # Checks if A values are part of the labels to keep
-    # if True then keeps the value as it is
-    # if False replaces the value by 0 (= background)
-    A_filtered = np.where(np.isin(A_np, list(labels_to_keep)), A_np, 0)
-    
-    return A_filtered
+    A_np = np.asarray(A)
+    B_np = np.asarray(B)
+    if A_np.ndim > 2:
+        out = np.zeros_like(A_np)
+        for idx in np.ndindex(A_np.shape[:-2]):
+            out[idx] = _keep_touching_labels_2d(A_np[idx], B_np[idx])
+        return out
+    return _keep_touching_labels_2d(A_np, B_np)
 
 
 def create_discrete_colormap(cmap="coolwarm", num_colors=10):
@@ -582,8 +706,6 @@ def dz(
             dz_vals = np.diff(z_edges)
     else:
         raise ValueError(f"Unknown zgrid_position '{zgrid_position}'. Expected 'midpoint' or 'edge'.")
-
-    dz_vals = np.round(dz_vals, 3)
 
     if is_xr:
         return xr.DataArray(
@@ -710,7 +832,7 @@ def find_nearest_index(
         check_type(dim, str, "dim")
 
     if isinstance(coord, xr.DataArray) and dim is not None and dim in coord.dims:
-        return int(np.abs(coord - target).argmin(dim=dim).item())
+        return int(np.abs(coord - target).argmin(dim=dim))
 
     vals = coord.values if isinstance(coord, xr.DataArray) else np.asarray(coord)
     return int(np.argmin(np.abs(vals - target)))

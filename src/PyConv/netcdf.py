@@ -86,11 +86,38 @@ def list_files(path: str, rule: str, verbose=True):
     return list_of_filtered_files
 
 
-def open(
+def _resolve_chunks_arg(chunks: dict | str | int | None):
+    """Translate convenience presets ('time1') while leaving standard xarray chunks args untouched."""
+    if chunks == "time1":
+        # Open with 'auto' first so dimension names are known before applying time=1 chunking
+        return "auto"
+    return chunks
+
+
+def _apply_chunk_preset(ds: xr.Dataset, chunks: dict | str | int | None) -> xr.Dataset:
+    """
+    Rechunk ``ds`` when the user requests PyConv's task-aware 'time1' preset:
+    one chunk per timestep and an unchunked vertical column so vertical integrals and
+    per-frame 2D morphology kernels require zero cross-chunk z-communication.
+    """
+    if chunks != "time1":
+        return ds
+    chunk_map = {}
+    for d in ds.dims:
+        dl = str(d).lower()
+        if "time" in dl or dl == "t":
+            chunk_map[d] = 1
+        elif dl in ("z", "zt", "zf", "height", "height_2", "lev", "plev"):
+            chunk_map[d] = -1
+    return ds.chunk(chunk_map) if chunk_map else ds
+
+
+def open_one(
         file_index: int = None, 
         path: str = '', 
         rule: str = '(.*).nc', 
         decode_times: bool = True,
+        chunks: dict | str | int | None = 'auto',
     ):
     """
     Search for .nc files in 'path' directory, opens one chosen or prompt user to choose one
@@ -111,6 +138,11 @@ def open(
         If True, decode times encoded in the standard NetCDF datetime format 
         into datetime objects. Otherwise, leave them encoded as numbers. 
         This keyword may not be supported by all the backends
+
+    chunks : dict, str, int or None, default 'auto'
+        Chunking strategy passed to ``xr.open_dataset`` for lazy Dask loading.
+        Also supports ``chunks='time1'`` to chunk by 1 timestep while keeping vertical
+        columns unchunked, or ``None`` to load eagerly as NumPy arrays.
     
     Returns
     -------
@@ -150,17 +182,18 @@ def open(
         path_to_variable = path / file
         print(f"\nOpening file: {file}")
         
-        # Reading data
-        data = xr.open_dataset(path_to_variable, decode_times=decode_times)
+        # Reading data lazily when chunks is provided ('auto' by default)
+        data = xr.open_dataset(path_to_variable, decode_times=decode_times, chunks=_resolve_chunks_arg(chunks))
+        data = _apply_chunk_preset(data, chunks)
         
         return data, file
     except Exception:
-        print("open failed")
+        print("open_one failed")
         traceback.print_exc()
         return None, None
 
 
-def open_and_merge(
+def open_multiple_and_merge(
         files = {
             'p': 'PP.nc',
             'PP': 'PP.nc',
@@ -173,18 +206,21 @@ def open_and_merge(
             'V': 'V.nc',
             'W': 'W.nc',
         },
-        decode_times = True
+        decode_times = True,
+        chunks: dict | str | int | None = 'auto',
+        parallel: bool = True,
     ):
     """
-    Open different nc files in 'files' directories and merge into one xr.Dataset
+    Open multiple NetCDF files (or file lists / glob patterns) specified in ``files``
+    and merge them into one ``xr.Dataset``.
     
     Parameters
     ----------
     files : dict
-        Variables and associated filepath.
+        Variables and associated filepath, list of filepaths, or glob pattern.
         structure = {
-                'var1' : var1_filepath,
-                'var2' : var2_filepath,
+                'var1' : var1_filepath_or_glob,
+                'var2' : [var2_t0, var2_t1, ...],
                 ...
         }
     
@@ -192,6 +228,15 @@ def open_and_merge(
         If True, decode times encoded in the standard NetCDF datetime format 
         into datetime objects. Otherwise, leave them encoded as numbers. 
         This keyword may not be supported by all the backends
+
+    chunks : dict, str, int or None, default 'auto'
+        Chunking strategy passed to ``xr.open_dataset`` / ``xr.open_mfdataset``.
+        Also supports ``chunks='time1'`` (1 timestep per chunk, full vertical column),
+        or ``None`` to load eagerly as NumPy arrays.
+
+    parallel : bool, default True
+        Open multi-file variable series in parallel with Dask when ``varfile`` is a
+        glob pattern or sequence of paths.
 
     Returns
     -------
@@ -201,18 +246,39 @@ def open_and_merge(
     util.check_type(files, dict, "files")
     try:
         ds_full = xr.Dataset()
+        open_chunks = _resolve_chunks_arg(chunks)
+        opened_cache: dict[Path, xr.Dataset] = {}
         for var, varfile in files.items():
-            varfile_path = Path(varfile)
-            if varfile_path.is_file():
-                print(f"'{var}' : {varfile_path}")
-                var_ds = xr.open_dataset(varfile_path, decode_times=decode_times)
-                ds_full[var] = var_ds[var]
+            # Multi-file path list or glob pattern uses open_mfdataset with minimal metadata overhead
+            if isinstance(varfile, (list, tuple)) or (isinstance(varfile, str) and any(c in varfile for c in "*?[")):
+                print(f"'{var}' : {varfile}")
+                var_ds = xr.open_mfdataset(
+                    varfile,
+                    decode_times=decode_times,
+                    chunks=open_chunks,
+                    parallel=parallel,
+                    coords="minimal",
+                    data_vars="minimal",
+                    compat="override",
+                )
+                ds_full[var] = _apply_chunk_preset(var_ds, chunks)[var]
             else:
-                print(f"'{var}' : file not found : {varfile_path}")
+                varfile_path = Path(varfile)
+                if varfile_path.is_file():
+                    print(f"'{var}' : {varfile_path}")
+                    resolved = varfile_path.resolve()
+                    if resolved not in opened_cache:
+                        opened_cache[resolved] = xr.open_dataset(
+                            varfile_path, decode_times=decode_times, chunks=open_chunks
+                        )
+                    var_ds = opened_cache[resolved]
+                    ds_full[var] = _apply_chunk_preset(var_ds, chunks)[var]
+                else:
+                    print(f"'{var}' : file not found : {varfile_path}")
                 
         return ds_full
     except Exception:
-        print("open_and_merge failed")
+        print("open_multiple_and_merge failed")
         traceback.print_exc()
         return
     
@@ -499,8 +565,8 @@ def lonlat_to_xy(
     proj_wgs84 = pyproj.CRS("EPSG:4326")
     
     # Determine UTM zone depending on mean coordinates
-    lon_mean = ds[lon].mean().item()
-    lat_mean = ds[lat].mean().item()
+    lon_mean = float(ds[lon].mean())
+    lat_mean = float(ds[lat].mean())
     utm_zone_number = int((lon_mean + 180) / 6) + 1
     utm_epsg = 32600 + utm_zone_number if lat_mean >= 0 else 32700 + utm_zone_number
     proj_utm = pyproj.CRS(f"EPSG:{utm_epsg}")
@@ -520,7 +586,10 @@ def lonlat_to_xy(
     y = xr.DataArray(y2d[:, 0], dims="y", attrs={'units': 'm'})
     ds = ds.rename({lon: "x", lat: "y"})
     ds = ds.assign_coords({"x": x, "y": y})
-    ds = ds.assign_coords({lon: lon_vals, lat: lat_vals})
+    ds = ds.assign_coords({
+        lon: ("x", lon_vals.values, lon_vals.attrs),
+        lat: ("y", lat_vals.values, lat_vals.attrs),
+    })
 
     return ds
 
@@ -548,8 +617,10 @@ def xy_to_lonlat(ds: xr.Dataset):
     lat = ds.lat
     ds = ds.drop_vars(['lon', 'lat'])
     ds = ds.rename({'x': 'lon', 'y': 'lat'})
-    
-    ds = ds.assign_coords({'lon': lon, 'lat': lat})
+    ds = ds.assign_coords({
+        'lon': ('lon', lon.values, lon.attrs),
+        'lat': ('lat', lat.values, lat.attrs),
+    })
    
     return ds
 
@@ -582,13 +653,14 @@ def open_choice(
         },
         doslice: tuple[bool | slice, slice] = (False, slice(None, 2)),
         decode_times: bool = True,
+        chunks: dict | str | int | None = 'auto',
     ):
     util.check_option(model, ("SAM/RCE", "ICON/NARVAL", "SAM/DYAMOND"), "model")
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"), (dim_z, "dim_z"), (dim_time, "dim_time"))
     if model == "SAM/RCE":
-        ds, filename = open(
+        ds, filename = open_one(
             file_index=file_index, path=path, rule=rule,
-            decode_times=decode_times
+            decode_times=decode_times, chunks=chunks
         )
         if doslice[0]:
             ds = ds.isel({dim_time: doslice[1]})
@@ -607,7 +679,7 @@ def open_choice(
         base = f"{namepart1}{day}{namepart2}"
         zone = zone
         varnames = varnames
-        ds = open_and_merge(
+        ds = open_multiple_and_merge(
             files={
                 varnames["P"] :  f"{path}{base}{varnames['P']}{zone}.nc",
                 varnames["T"] :  f"{path}{base}{varnames['T']}{zone}.nc",
@@ -618,15 +690,23 @@ def open_choice(
                 varnames["QR"] : f"{path}{base}{varnames['QR']}{zone}.nc",
                 varnames["QC"] : f"{path}{base}{varnames['QC']}{zone}.nc",
             },
-            decode_times=decode_times
+            decode_times=decode_times, chunks=chunks
         )
-        filename = f"{base}_{zone}_lon{LON.start:d}-{LON.stop:d}_lat{LAT.start:d}-{LAT.stop:d}"
+        lon_str = f"lon{LON.start:g}-{LON.stop:g}" if isinstance(LON, slice) and LON.start is not None and LON.stop is not None else "lon_all"
+        lat_str = f"lat{LAT.start:g}-{LAT.stop:g}" if isinstance(LAT, slice) and LAT.start is not None and LAT.stop is not None else "lat_all"
+        filename = f"{base}_{zone}_{lon_str}_{lat_str}"
         if doslice[0]:
             ds = ds.isel({dim_time: doslice[1]})
         #-------------------------
         #   Select subregion
         #-------------------------
-        ds = ds.sel({dim_x: LON, dim_y: LAT})
+        sel_dict = {}
+        if LON is not None:
+            sel_dict[dim_x] = LON
+        if LAT is not None:
+            sel_dict[dim_y] = LAT
+        if sel_dict:
+            ds = ds.sel(sel_dict)
         #-------------------------
         #       Reindex z
         #-------------------------
@@ -652,7 +732,7 @@ def open_choice(
         ds[dim_z].attrs = {'units': 'm'}
         ds = ds.reindex({dim_z: ds[dim_z][::-1]})
     elif model == "SAM/DYAMOND":
-        ds = open_and_merge(
+        ds = open_multiple_and_merge(
             files={
                 "PP"          : f"{path}{day}{varnames['P']}{zone}.nc",
                 varnames["P"] : f"{path}{day}{varnames['P']}{zone}.nc",
@@ -665,15 +745,23 @@ def open_choice(
                 varnames["QC"]: f"{path}{day}{varnames['QC']}{zone}.nc",
                 varnames["QI"]: f"{path}{day}{varnames['QI']}{zone}.nc",
             },
-            decode_times=decode_times
+            decode_times=decode_times, chunks=chunks
         )
-        filename = f"{day}_{zone}_lon{LON.start:d}-{LON.stop:d}_lat{LAT.start:d}-{LAT.stop:d}"
+        lon_str = f"lon{LON.start:g}-{LON.stop:g}" if isinstance(LON, slice) and LON.start is not None and LON.stop is not None else "lon_all"
+        lat_str = f"lat{LAT.start:g}-{LAT.stop:g}" if isinstance(LAT, slice) and LAT.start is not None and LAT.stop is not None else "lat_all"
+        filename = f"{day}_{zone}_{lon_str}_{lat_str}"
         if doslice[0]:
             ds = ds.isel({dim_time: doslice[1]})
         #-------------------------
         #   Select subregion
         #-------------------------
-        ds = ds.sel({dim_x: LON, dim_y:LAT})
+        sel_dict = {}
+        if LON is not None:
+            sel_dict[dim_x] = LON
+        if LAT is not None:
+            sel_dict[dim_y] = LAT
+        if sel_dict:
+            ds = ds.sel(sel_dict)
         #-------------------------
         #       Convert units
         #-------------------------
@@ -768,16 +856,23 @@ def interp_to_grid(
     if target_coord is not None and len(target_coord) == n_face - 1:
         da_left = da.isel({dim: slice(0, -1)})
         da_right = da.isel({dim: slice(1, None)})
-        projected = 0.5 * (da_left + da_right.values)
+        # Use underlying .data so Dask arrays remain lazy during midpoint averaging
+        projected = da_left.copy(data=0.5 * (da_left.data + da_right.data))
+        if util.is_dask(da):
+            projected = projected.chunk({dim: da_left.chunksizes[dim]})
 
     # Case 2: Face array has length N with periodic boundary conditions (circular wrap)
     elif periodic:
         projected = 0.5 * (da + da.roll({dim: -1}, roll_coords=False))
+        if util.is_dask(da):
+            projected = projected.chunk({dim: da.chunksizes[dim]})
 
     # Case 3: Face array has length N with non-periodic boundary conditions (edge clamped)
     else:
         da_next = da.shift({dim: -1}).fillna(da.isel({dim: -1}))
         projected = 0.5 * (da + da_next)
+        if util.is_dask(da):
+            projected = projected.chunk({dim: da.chunksizes[dim]})
 
     # =========================
     #    COORDINATES & DIMS

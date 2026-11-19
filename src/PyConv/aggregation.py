@@ -1,367 +1,237 @@
-import xarray as xr
-import numpy as np
 import time as timeit
-from tqdm import tqdm
 import traceback
+import numpy as np
+import xarray as xr
 import cloudmetrics
 from scipy.ndimage import label
 from PyConv import organization_indices, util
 
-# Compatibility shim for numpy >= 2.0 where np.trapz was renamed to np.trapezoid
-if not hasattr(np, "trapz"):
-    np.trapz = getattr(np, "trapezoid", None)
-
 
 def iorg(
-        mask: xr.DataArray, 
-        periodic=False
+    mask: xr.DataArray | np.ndarray,
+    periodic: bool = False,
+    verbose: bool = True,
+    dim_x: str | None = None,
+    dim_y: str | None = None,
 ):
     """
-    Computes the organization index (Tompkins et al. 2017) using cloudmetrics Python package.
-    
+    Compute the organization index I_org (Tompkins & Semie, 2017) using ``cloudmetrics``.
+
+    Supports both single 2D fields ``(y, x)`` and N-D fields ``(time, y, x)`` with
+    eager NumPy or lazy Dask backing.
+
     Parameters
     ----------
-    mask : xr.DataArray or np.ndarray, shape (y,x)
-        Mask or labeled mask identifying objects which the spatial distribution will be compared
-        to a Poisson law. (for example Updrafts objects)
-    
-    periodic : bool
-        True if periodic array.
-    
+    mask : xr.DataArray or np.ndarray
+        Binary mask of convective objects (2D or N-D with trailing spatial dims,
+        or containing ``dim_x`` and ``dim_y`` when specified).
+    periodic : bool, default False
+        Set to True if the horizontal domain has periodic boundary conditions.
+    verbose : bool, default True
+        If True, print timing information.
+    dim_x, dim_y : str, optional
+        Names of the horizontal dimensions on ``mask``. If omitted, the last two
+        dimensions of ``mask`` are used.
+
     Returns
     -------
-    Iorg : float
-        Aggregation index, also called organization index.
+    Iorg : xr.DataArray or float
+        Organization index (float for 2D np.ndarray, xr.DataArray otherwise).
     """
     util.check_type(mask, (xr.DataArray, np.ndarray), "mask")
-    util.check_type(periodic, bool, "periodic")
+    util.check_type(periodic, (bool, np.bool_), "periodic")
+    util.check_type(verbose, bool, "verbose")
+    if (dim_x is None) != (dim_y is None):
+        raise ValueError("Both 'dim_x' and 'dim_y' must be provided together.")
+    if dim_x is not None and dim_y is not None:
+        util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
+        util.check_dataarray(mask, "mask", required_dims=[dim_y, dim_x])
+    elif mask.ndim < 2:
+        raise ValueError(f"Parameter 'mask' must have at least 2 dimensions, got {mask.ndim}.")
+
     try:
-        # Compare mask objects distribution to a Poisson law
-        iorg = cloudmetrics.mask.iorg_objects(mask=mask, periodic_domain=periodic)
-        
-        return iorg
+        if isinstance(mask, np.ndarray) and mask.ndim == 2:
+            return float(cloudmetrics.mask.iorg_objects(mask=mask, periodic_domain=periodic))
+
+        mask_da = xr.DataArray(mask) if isinstance(mask, np.ndarray) else mask
+
+        if verbose:
+            start_time = timeit.time()
+            print("Iorg...", end="\r")
+
+        if dim_x is not None and dim_y is not None:
+            # Preserve existing dimension order so apply_ufunc avoids unnecessary transposes
+            core_dims = [dim_y, dim_x] if mask_da.dims.index(dim_y) < mask_da.dims.index(dim_x) else [dim_x, dim_y]
+        else:
+            core_dims = list(mask_da.dims[-2:])
+        mask_ready = util.ensure_core_dim_unchunked(mask_da, core_dims)
+
+        Iorg = xr.apply_ufunc(
+            lambda m: float(cloudmetrics.mask.iorg_objects(mask=m, periodic_domain=periodic)),
+            mask_ready,
+            input_core_dims=[core_dims],
+            output_core_dims=[[]],
+            dask="parallelized",
+            vectorize=True,
+            output_dtypes=[float],
+        )
+        Iorg = Iorg.rename("Iorg").assign_attrs({"long_name": "Organization index", "units": ""})
+
+        if verbose:
+            print(f"Iorg... Done\t({timeit.time() - start_time:.2f}s)")
+
+        return Iorg
     except Exception:
         print("iorg failed")
         traceback.print_exc()
-        return
+        return None
 
 
-def iorg_alltimes(
-        mask: xr.DataArray,
-        dim_time: str,
-        periodic = False, 
-        verbose = True,
-        progress_bar = True
-):
-    """
-    Computes the organization index (Tompkins et al., 2017) for each time step 
-    using various detection methods.
-    We use 'cloudmetrics' package to process the NNCDF and compare it to a
-    Poisson's law.
-    
-    Parameters
-    ----------
-    mask : xr.DataArray, shape (time, y, x)
-        3D Array of identified 2D objects (labeled or True/False mask).
-    
-    dim_time : str
-        Name of the time dimension.
-    
-    periodic : bool, default False
-        True if periodic array.
-    
-    verbose : bool, default True
-        If True print details.
-    
-    progress_bar : bool, default True
-        If True and verbose True print progress_bar.
-    
-    Returns
-    -------
-    iorg : xr.DataArray, shape(t)
-        Aggregation index (also called Organization index)
-    """
-    util.check_dim_names((dim_time, "dim_time"))
-    util.check_dataarray(mask, "mask", required_dims=[dim_time])
-    util.check_type(periodic, bool, "periodic")
-    try:
-        time = mask[dim_time]
+def _lorg_2d_kernel(
+    m_2d: np.ndarray,
+    dxy: float,
+    rmax: float,
+    bins: np.ndarray,
+    periodic_BCs: bool,
+    periodic_zonal: bool,
+    clustering_algo: bool,
+    binomial_continuous: bool,
+    binomial_discrete: bool,
+    edge_mode: str,
+) -> tuple[float, float]:
+    """2D kernel computing (L_org, I_org) for a single horizontal plane."""
+    if not np.any(m_2d):
+        return np.nan, np.nan
+    _, nobj = label(m_2d)
+    if nobj < 2:
+        return np.nan, np.nan
 
-        if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(time), position=0, leave=True, desc="Iorg")
-            else:
-                start_time = timeit.time()
-                print(f"Iorg ...", end="\r")
-        
-        Iorg = xr.DataArray(
-            data = np.zeros((len(time)), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "Iorg",
-            attrs = {"long_name": "Organization index", 
-                     "units":""}
-            )
-        
-        for t in range(len(time)):
-            Iorg[{dim_time: t}] = iorg(mask=mask.isel({dim_time: t}), periodic=periodic)
-            
-            if verbose and progress_bar:
-                    pbar.update(1)
-
-        Iorg.name = "Iorg"
-        Iorg.attrs = {"long_name": f"Organization index", "units": ""}
-        
-        if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print("Iorg... Done "+
-                    f"\t({end_time - start_time:.2f}s)")
-            
-        return Iorg
-    except Exception:
-        print("iorg_alltimes failed")
-        traceback.print_exc()
-        return
+    res = organization_indices.compute_organization(
+        dxy=dxy,
+        cnv_idx=m_2d,
+        rmax=rmax,
+        bins=bins,
+        periodic_BCs=periodic_BCs,
+        periodic_zonal=periodic_zonal,
+        clustering_algo=clustering_algo,
+        binomial_continuous=binomial_continuous,
+        binomial_discrete=binomial_discrete,
+        edge_mode=edge_mode,
+    )
+    return float(res["L_org"]), float(res["I_org"])
 
 
 def Lorg(
-        mask: xr.DataArray,
-        dim_x: str,
-        periodic_BCs: bool = False,
-        periodic_zonal: bool = False,
-        clustering_algo: bool = False,
-        binomial_continuous: bool = False,
-        binomial_discrete: bool = True,
-        verbose: bool = True,
-        dim_y: str | None = None,
+    mask: xr.DataArray,
+    dim_x: str,
+    dim_y: str,
+    periodic_BCs: bool = False,
+    periodic_zonal: bool = False,
+    clustering_algo: bool = False,
+    binomial_continuous: bool = False,
+    binomial_discrete: bool = True,
+    edge_mode: str = "besag",
+    verbose: bool = True,
 ):
     """
-    Computes the organization indices Lorg and Iorg for a single 2D field
-    (Tompkins et Semie 2017, Biagioli et Tompkins 2023).
-    
+    Compute the organization indices L_org and I_org (Tompkins & Semie 2017;
+    Biagioli & Tompkins 2023) for 2D ``(y, x)`` or N-D ``(time, y, x)`` masks.
+
+    Executes lazily over Dask-backed DataArrays via ``xr.apply_ufunc``.
+
     Parameters
     ----------
     mask : xr.DataArray
-        True/False 2D DataArray of identified objects, shape (y, x).
-    
-    dim_x : str
-        Name of the x dimension.
-    
+        Binary mask of convective objects containing ``dim_x`` and ``dim_y``.
+    dim_x, dim_y : str
+        Names of the horizontal dimensions.
     periodic_BCs : bool, default False
-        Set to True if doubly periodic domain.
-    
+        Set to True if doubly periodic boundary conditions apply.
     periodic_zonal : bool, default False
-        Set to True if only zonally periodic domain (periodic_BCs must be False).
-    
+        Set to True if periodic only along the zonal direction.
     clustering_algo : bool, default False
-        Set to True to consider adjacent objects as one.
-    
+        If True, treat connected components as single entities via their centroids.
     binomial_continuous : bool, default False
-        Set to True to use the continuous binomial reference distribution.
-    
+        Use continuous binomial theoretical Besag curve.
     binomial_discrete : bool, default True
-        Set to True to use the discrete binomial reference distribution.
-    
+        Use discrete square-grid binomial theoretical Besag curve.
+    edge_mode : str, default "besag"
+        Edge correction mode when ``periodic_BCs=False`` ("besag" or "none").
     verbose : bool, default True
-        If True, print warning messages when fewer than 2 objects are present.
-    
-    dim_y : str, optional
-        Name of the y dimension.
-    
-    Returns
-    -------
-    Lorg : float
-        Organization index (Biagioli et Tompkins 2023).
-    
-    Iorg : float
-        Organization index (Tompkins et Semie 2017).
-    """
-    req_dims = [dim_x]
-    if dim_y is not None:
-        util.check_dim_names((dim_y, "dim_y"))
-        req_dims.append(dim_y)
-    util.check_dim_names((dim_x, "dim_x"))
-    util.check_dataarray(mask, "mask", required_dims=req_dims)
-    util.check_type(periodic_BCs, bool, "periodic_BCs")
-    util.check_type(periodic_zonal, bool, "periodic_zonal")
-    util.check_type(clustering_algo, bool, "clustering_algo")
-    util.check_type(binomial_continuous, bool, "binomial_continuous")
-    util.check_type(binomial_discrete, bool, "binomial_discrete")
-    util.check_type(verbose, bool, "verbose")
-    try:
-        x = mask[dim_x]
-        dxy = float(np.abs(x.diff(dim=dim_x).mean().values))
-        bins = np.sort(x.values - float(x.min().values))
-        rmax = float(bins.max())
-
-        mask_vals = mask.values
-        if bool((mask_vals == 0).all()):
-            if verbose:
-                print("no objects, cannot compute (Lorg,Iorg), returns (0,0)")
-            return 0, 0
-        
-        labeled, nobj = label(mask_vals)
-
-        if nobj < 2:
-            if verbose:
-                print("less than 2 objects, cannot compute (Lorg,Iorg), returns (0,0)")
-            return 0, 0
-        
-        i_dict = organization_indices.compute_organization(
-            dxy = dxy, # Resolution
-            cnv_idx = mask_vals, # mask (np.ndarray) : bool
-            rmax = rmax if periodic_BCs else rmax*2, # domain size | *2 if open
-            bins = bins if periodic_BCs else bins*2, # domain grid | *2 if open
-            periodic_BCs = periodic_BCs, # True if doubly periodic
-            periodic_zonal = periodic_zonal, # True if only periodic zonal (periodic_BCs must be False)
-            clustering_algo = clustering_algo, # True = merge adjacent objects
-            binomial_continuous = binomial_continuous, # Pas touche
-            binomial_discrete = binomial_discrete,  # Pas touche
-            edge_mode="none" if periodic_BCs else "besag"
-            )
-        
-        I_org = i_dict["I_org"]
-        RI_org= i_dict["RI_org"]
-        L_org = i_dict["L_org"]
-        NNCDF_theor = i_dict["NNCDF_theor"]
-        NNCDF_obs = i_dict["NNCDF_obs"]
-        Besag_theor = i_dict["Besag_theor"]
-        Besag_obs = i_dict["Besag_obs"]
-        
-        return L_org, I_org
-    except Exception:
-        print(f"Lorg failed:\n{traceback.format_exc()}")
-        return 0, 0
-
-
-def Lorg_alltimes(
-        mask: xr.DataArray,
-        dim_x: str,
-        dim_time: str,
-        periodic_BCs: bool = False,
-        periodic_zonal: bool = False,
-        clustering_algo: bool = False,
-        binomial_continuous: bool = False,
-        binomial_discrete: bool = True,
-        verbose: bool = True,
-        progress_bar: bool = True,
-        dim_y: str | None = None
-):
-    """
-    Computes the organization indices Lorg and Iorg
-    (Tompkins et al. 2017, Biagioli et Tompkins 2023) 
-    for each time step.
-    
-    Parameters
-    ----------
-    mask : xr.DataArray
-        True/False 3D DataArray of identified 2D objects, shape (time, y, x).
-    
-    dim_x : str
-        Name of the x dimension.
-
-    dim_time : str
-        Name of the time dimension.
-
-    periodic_BCs : bool, default False
-        Set to True if doubly periodic domain.
-
-    periodic_zonal : bool, default False
-        Set to True if only zonally periodic domain (periodic_BCs must be False).
-    
-    clustering_algo : bool, default False
-        Set to True to consider adjacent objects as one.
-
-    binomial_continuous : bool, default False
-        Set to True to use the continuous binomial reference distribution.
-
-    binomial_discrete : bool, default True
-        Set to True to use the discrete binomial reference distribution.
-
-    verbose : bool, default True
-        If True print details.
-    
-    progress_bar : bool, default True
-        If True and verbose True print progress_bar.
-
-    dim_y : str, optional
-        Name of the y dimension.
+        If True, print timing information.
 
     Returns
     -------
     Lorg : xr.DataArray
-        Organization index (Biagioli et Tompkins 2023).
-    
+        Biagioli & Tompkins (2023) L_org index (NaN where fewer than 2 objects exist).
     Iorg : xr.DataArray
-        Organization index (Tompkins et Semie 2017).
+        Tompkins & Semie (2017) I_org index (NaN where fewer than 2 objects exist).
     """
-    req_dims = [dim_x, dim_time]
-    if dim_y is not None:
-        util.check_dim_names((dim_y, "dim_y"))
-        req_dims.append(dim_y)
-    util.check_dim_names((dim_x, "dim_x"), (dim_time, "dim_time"))
-    util.check_dataarray(mask, "mask", required_dims=req_dims)
-    util.check_type(periodic_BCs, bool, "periodic_BCs")
-    util.check_type(periodic_zonal, bool, "periodic_zonal")
-    util.check_type(clustering_algo, bool, "clustering_algo")
-    util.check_type(binomial_continuous, bool, "binomial_continuous")
-    util.check_type(binomial_discrete, bool, "binomial_discrete")
+    util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
+    util.check_dataarray(mask, "mask", required_dims=[dim_x, dim_y])
+    util.check_type(periodic_BCs, (bool, np.bool_), "periodic_BCs")
+    util.check_type(periodic_zonal, (bool, np.bool_), "periodic_zonal")
+    util.check_type(clustering_algo, (bool, np.bool_), "clustering_algo")
+    util.check_type(binomial_continuous, (bool, np.bool_), "binomial_continuous")
+    util.check_type(binomial_discrete, (bool, np.bool_), "binomial_discrete")
+    util.check_type(edge_mode, str, "edge_mode")
+    util.check_type(verbose, bool, "verbose")
     try:
-        time = mask[dim_time]
+        if verbose:
+            start_time = timeit.time()
+            print("Lorg...", end="\r")
+
+        x = mask[dim_x]
+        y = mask[dim_y]
+        dx = float(np.abs(x.diff(dim=dim_x).mean().values))
+        dy = float(np.abs(y.diff(dim=dim_y).mean().values))
+        dxy = 0.5 * (dx + dy)
+
+        # Build distance bins along the longer axis so rectangular domains are covered
+        coord_max = x if len(x) >= len(y) else y
+        base_bins = np.sort(coord_max.values - float(coord_max.min().values))
+        base_rmax = float(base_bins.max())
+        rmax = base_rmax if periodic_BCs else base_rmax * 2.0
+        bins = base_bins if periodic_BCs else base_bins * 2.0
+        eff_edge_mode = "none" if periodic_BCs else edge_mode
+
+        core_dims = [dim_y, dim_x] if mask.dims.index(dim_y) < mask.dims.index(dim_x) else [dim_x, dim_y]
+        mask_ready = util.ensure_core_dim_unchunked(mask, core_dims)
+
+        Lorg_da, Iorg_da = xr.apply_ufunc(
+            lambda m: _lorg_2d_kernel(
+                m,
+                dxy=dxy,
+                rmax=rmax,
+                bins=bins,
+                periodic_BCs=periodic_BCs,
+                periodic_zonal=periodic_zonal,
+                clustering_algo=clustering_algo,
+                binomial_continuous=binomial_continuous,
+                binomial_discrete=binomial_discrete,
+                edge_mode=eff_edge_mode,
+            ),
+            mask_ready,
+            input_core_dims=[core_dims],
+            output_core_dims=[[], []],
+            dask="parallelized",
+            vectorize=True,
+            output_dtypes=[float, float],
+        )
+
+        Iorg_da = Iorg_da.rename("Iorg").assign_attrs({
+            "long_name": "Organization index (Tompkins & Semie 2017)",
+            "units": "",
+        })
+        Lorg_da = Lorg_da.rename("Lorg").assign_attrs({
+            "long_name": "Organization index (Biagioli & Tompkins 2023)",
+            "units": "",
+        })
 
         if verbose:
-            if progress_bar:
-                pbar = tqdm(total=len(time), position=0, leave=True, desc="Lorg")
-            else:
-                start_time = timeit.time()
-                print(f"Lorg ...", end="\r")
+            print(f"Lorg... Done\t({timeit.time() - start_time:.2f}s)")
 
-        Iorg = xr.DataArray(
-            data = np.zeros((len(time)), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "Iorg",
-            attrs = {"long_name": "Organization index (Tompkins et Semie 2017)", 
-                     "units":""}
-            )
-        Lorg_da = xr.DataArray(
-            data = np.zeros((len(time)), dtype=float),
-            dims = (dim_time),
-            coords = {dim_time: time},
-            name = "Lorg",
-            attrs = {"long_name": "Organization index (Biagioli et Tompkins 2023)", 
-                     "units":""}
-            )
-        
-        for t in range(len(time)):
-            (Lorg_da[{dim_time: t}],
-            Iorg[{dim_time: t}]) = Lorg(
-                mask                = mask.isel({dim_time: t}),
-                dim_x               = dim_x,
-                periodic_BCs        = periodic_BCs,
-                periodic_zonal      = periodic_zonal,
-                clustering_algo     = clustering_algo,
-                binomial_continuous = binomial_continuous,
-                binomial_discrete   = binomial_discrete,
-                verbose             = verbose,
-                dim_y               = dim_y
-            )
-            
-            if verbose and progress_bar:
-                    pbar.update(1)
-    
-        if verbose:
-            if progress_bar:
-                pbar.close()
-            else:
-                end_time = timeit.time()
-                print(f"Lorg... Done "+
-                      f"\t({end_time - start_time:.2f}s)")
-            
-        return Lorg_da, Iorg
+        return Lorg_da, Iorg_da
     except Exception:
-        print(f"Lorg_alltimes failed:\n{traceback.format_exc()}")
+        print(f"Lorg failed:\n{traceback.format_exc()}")
         return None, None

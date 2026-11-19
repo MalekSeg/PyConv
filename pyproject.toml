@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "PyConv"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Python library for convective organization and cold pool analysis"
 requires-python = ">=3.9"
 license = "MIT"
@@ -17,22 +17,23 @@ dependencies = [
     "h5netcdf",
     "numpy",
     "xarray",
+    "dask",
     "scipy",
     "scikit-image",
     "imageio[ffmpeg]",
     "plotly",
     "kaleido<0.3",
     "matplotlib",
-    "anywidget",
     "ipython",
-    "jupyter",
+    "ipywidgets",
     "pandas",
-    "tqdm",
     "cartopy",
     "cloudmetrics",
-    "metpy",
     "numba",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/PyConv"]
+
+[tool.hatch.version]
+path = "src/PyConv/__init__.py"

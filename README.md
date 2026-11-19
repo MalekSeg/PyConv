@@ -138,7 +138,7 @@ help(autocorrelation.multi_angle_convolution)
 from PyConv import netcdf
 
 # Open the sample NetCDF file from the tutorial directory
-ds, filename = netcdf.open(path="tutorial/", rule="tutorial_sam.nc")
+ds, filename = netcdf.open_one(path="tutorial/", rule="tutorial_sam.nc")
 
 # Standardize units to SI (Pa, kg/kg, m, K)
 ds = netcdf.standardize_units(
