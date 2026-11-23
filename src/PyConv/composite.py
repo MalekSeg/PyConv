@@ -1312,6 +1312,16 @@ def wlift(
         izshear = len(z)
 
     profile = U_profile.isel({dim_z: slice(0, izshear)})
+    if any(util.is_dask(a) for a in (profile, comp_u, comp_v, comp_w, comp_hcp) if a is not None):
+        if comp_hcp is not None:
+            profile, comp_u, comp_v, comp_w, comp_hcp = dask.compute(
+                profile, comp_u, comp_v, comp_w, comp_hcp
+            )
+        else:
+            profile, comp_u, comp_v, comp_w = dask.compute(
+                profile, comp_u, comp_v, comp_w
+            )
+
     if len(profile[dim_z]) >= 2:
         shear = float(util.safe_differentiate(profile, dim_z).mean()) * 1e3  # m/s per km
     else:
@@ -1345,9 +1355,10 @@ def wlift(
     # Step 3: Determine lifting altitude and vertical levels (i_zwlift, i_w, zbot, z_height)
     # ----------------------------------------------------------------------------------
     # If zwlift is None, default to the maximum height of the cold pool (hcp)
+    hcp_vals = comp_hcp.values if comp_hcp is not None else None
     if zwlift is None:
-        if comp_hcp is not None and not bool(np.all(np.isnan(comp_hcp.values))):
-            zwlift = float(np.nanmax(comp_hcp.values))
+        if hcp_vals is not None and not bool(np.all(np.isnan(hcp_vals))):
+            zwlift = float(np.nanmax(hcp_vals))
         elif verbose:
             print("Warning (wlift): zwlift is None and comp_hcp is all NaN, cannot determine zwlift.")
 
@@ -1388,7 +1399,7 @@ def wlift(
     # ----------------------------------------------------------------------------------
     # Step 4: Horizontal lifting positions along the cold pool front
     # ----------------------------------------------------------------------------------
-    ix = np.where(~np.isnan(comp_hcp.values))[0] if comp_hcp is not None else np.array([], dtype=int)
+    ix = np.where(~np.isnan(hcp_vals))[0] if hcp_vals is not None else np.array([], dtype=int)
 
     if len(ix) == 0:
         if verbose:
@@ -1850,7 +1861,8 @@ def find_angle_by_ray_integration(
         y_vals = field_transposed[dim_y].values.astype(float)
         x_vals = field_transposed[dim_x].values.astype(float)
         # Center around zero-mean anomaly: H' = H - mean(H)
-        data_anomaly = field_transposed.values.copy() - np.nanmean(field_transposed.values)
+        field_vals = np.asarray(field_transposed.values, dtype=float)
+        data_anomaly = field_vals - float(np.nanmean(field_vals))
     else:
         if coord_y is None or coord_x is None:
             raise ValueError("coord_y and coord_x must be provided when field is a NumPy array.")
@@ -2219,7 +2231,8 @@ def find_angle_by_convo_ray_integration(
         hov_transposed = hov.transpose(dim_y, dim_x)
         y_vals = hov_transposed[dim_y].values.astype(float)
         x_vals = hov_transposed[dim_x].values.astype(float)
-        data_anomaly = hov_transposed.values.astype(float) - float(np.nanmean(hov_transposed.values))
+        hov_vals = np.asarray(hov_transposed.values, dtype=float)
+        data_anomaly = hov_vals - float(np.nanmean(hov_vals))
     else:
         if coord_y is None or coord_x is None:
             raise ValueError("coord_y and coord_x must be provided when hov is a NumPy array.")
