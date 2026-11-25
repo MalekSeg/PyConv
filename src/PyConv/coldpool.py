@@ -93,24 +93,34 @@ def _dens_2d(
     domain_area: float,
     filter_hcp: bool = False,
 ):
-    """2D NumPy kernel for DENS: keep COLD objects touching GUST, optionally filter by hcp > hmix."""
+    """2D NumPy kernel for DENS: keep COLD objects touching GUST; optionally also return hcp-filtered mask."""
     if not np.any(cold_arr) or not np.any(gust_arr):
-        return np.zeros(cold_arr.shape, dtype=np.int32), 0, 0.0, 0.0, 0.0, 0.0
+        zeros = np.zeros(cold_arr.shape, dtype=np.int32)
+        if filter_hcp:
+            return zeros, 0, 0.0, 0.0, 0.0, 0.0, zeros.copy()
+        return zeros, 0, 0.0, 0.0, 0.0, 0.0
     dens = util.keep_touching_labels(cold_arr, gust_arr).astype(np.int32)
-    if filter_hcp and hmix_arr is not None and hcp_arr is not None:
-        dens = _filter_dens_by_hcp_2d(dens, hmix_arr, hcp_arr)
     labels = np.unique(dens)
     labels = labels[labels != 0]
     n_dens = int(len(labels))
     if n_dens == 0:
+        if filter_hcp:
+            return dens, 0, 0.0, 0.0, 0.0, 0.0, dens.copy()
         return dens, 0, 0.0, 0.0, 0.0, 0.0
     d_dens = float(n_dens / domain_area)
     areas = np.bincount(dens.ravel(), weights=cell_area.ravel())[labels]
+    if filter_hcp:
+        dens_filtered = (
+            _filter_dens_by_hcp_2d(dens, hmix_arr, hcp_arr)
+            if (hmix_arr is not None and hcp_arr is not None)
+            else dens.copy()
+        )
+        return dens, n_dens, d_dens, float(areas.sum()), float(areas.mean()), float(areas.std()), dens_filtered
     return dens, n_dens, d_dens, float(areas.sum()), float(areas.mean()), float(areas.std())
 
 
-def _cdens_2d(u_arr: np.ndarray, v_arr: np.ndarray, dens_arr: np.ndarray, gust_arr: np.ndarray) -> float:
-    """2D NumPy kernel for CDENS wake propagation speed."""
+def _cgust_2d(u_arr: np.ndarray, v_arr: np.ndarray, dens_arr: np.ndarray, gust_arr: np.ndarray) -> float:
+    """2D NumPy kernel for CGUST wake propagation speed."""
     if not np.any(dens_arr) or not np.any(gust_arr):
         return np.nan
     dens_touch = binary_dilation(dens_arr > 0, structure=np.ones((3, 3)))
@@ -1423,7 +1433,7 @@ def get_divUV_mix(
     util.check_dataarray(V, "V", required_dims=[dim_z, dim_y, dim_x])
     util.check_dataarray(rho, "rho", required_dims=[dim_z, dim_y, dim_x])
     util.check_dataarray(hmix, "hmix", required_dims=[dim_y, dim_x])
-    util.check_type(periodic, "periodic", bool)
+    util.check_type(periodic, bool, "periodic")
     util.check_option(zgrid_position, ["midpoint", "edge"], "zgrid_position")
     try:
         if verbose:
@@ -1714,7 +1724,7 @@ def get_ENV(
     if not (isinstance(GUST, (int, float)) and GUST == 0):
         util.check_dataarray(GUST, "GUST")
     util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -1784,9 +1794,9 @@ def get_COLD_byhmix(
     """
     util.check_dim_names([dim_x, dim_y], ["dim_x", "dim_y"])
     util.check_dataarray(hmix, "hmix", required_dims=[dim_y, dim_x])
-    util.check_type(hmix_threshold, "hmix_threshold", (int, float))
-    util.check_type(periodic, "periodic", bool)
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(hmix_threshold, (int, float), "hmix_threshold")
+    util.check_type(periodic, bool, "periodic")
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -1890,10 +1900,10 @@ def get_COLD(
         util.check_dataarray(GUST, "GUST", required_dims=[dim_y, dim_x])
     util.check_dataarray(theta_v_mix, "theta_v_mix", required_dims=[dim_y, dim_x])
     util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
-    util.check_type(periodic, "periodic", bool)
+    util.check_type(periodic, bool, "periodic")
     util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
     util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -2014,13 +2024,13 @@ def get_hcp_interpolate(
         Interpolated height of the environment average mixed layer [m].
     """
     util.check_dim_names([dim_z], ["dim_z"])
-    util.check_type(zmax, "zmax", (int, float, xr.DataArray))
+    util.check_type(zmax, (int, float, xr.DataArray), "zmax")
     util.check_dataarray(theta_v, "theta_v")
-    util.check_type(threshold_theta_v, "threshold_theta_v", (int, float, xr.DataArray))
+    util.check_type(threshold_theta_v, (int, float, xr.DataArray), "threshold_theta_v")
     if not (isinstance(COLD, (int, float)) and COLD == 0):
         util.check_dataarray(COLD, "COLD")
     util.check_dataarray(hmix, "hmix")
-    util.check_type(test, "test", bool)
+    util.check_type(test, bool, "test")
 
     try:
         if isinstance(COLD, (int, float)) and COLD == 0:
@@ -2143,9 +2153,9 @@ def get_hcp(
         util.check_dataarray(ENV, "ENV")
     if not (isinstance(COLD, (int, float)) and COLD == 0):
         util.check_dataarray(COLD, "COLD")
-    util.check_type(zmax, "zmax", (int, float))
-    util.check_type(interpolate, "interpolate", bool)
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(zmax, (int, float), "zmax")
+    util.check_type(interpolate, bool, "interpolate")
+    util.check_type(verbose, bool, "verbose")
 
     try:
         z = theta_v[dim_z]
@@ -2252,7 +2262,8 @@ def get_DENS(
         Cold pool height [m]. Required when ``filter_hcp=True``.
 
     filter_hcp : bool, default False
-        If True, filter out density currents whose object-mean ``(hcp - hmix) <= mean(hmix)``.
+        If True, additionally compute and return ``DENS_filtered`` excluding density currents
+        whose object-mean ``(hcp - hmix) <= mean(hmix)`` (``DENS`` and its stats remain unfiltered).
 
     periodic : bool, default False
         Set to True if horizontal domain is periodic.
@@ -2285,6 +2296,10 @@ def get_DENS(
 
     sDENSstd : xr.DataArray or float
         Standard deviation of area per DENS [m2].
+
+    DENS_filtered : xr.DataArray or int, shape (..., y, x), optional
+        Returned as a 7th element only when ``filter_hcp=True``: labeled density current
+        mask filtered by ``mean(hcp - hmix) > mean(hmix)``.
     """
     util.check_dim_names([dim_x, dim_y], ["dim_x", "dim_y"])
     if not (isinstance(GUST, (int, float)) and GUST == 0):
@@ -2303,11 +2318,11 @@ def get_DENS(
             util.check_dataarray(hmix, "hmix", required_dims=[dim_y, dim_x])
         if hcp is not None:
             util.check_dataarray(hcp, "hcp", required_dims=[dim_y, dim_x])
-    util.check_type(filter_hcp, "filter_hcp", bool)
-    util.check_type(periodic, "periodic", bool)
+    util.check_type(filter_hcp, bool, "filter_hcp")
+    util.check_type(periodic, bool, "periodic")
     util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
     util.check_option(ygrid_position, "ygrid_position", ["edge", "midpoint"])
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -2323,10 +2338,16 @@ def get_DENS(
         )
         if ref is None:
             if verbose:
-                print(
+                msg = (
                     "COLD and GUST masks are 0 and no reference DataArray provided, "
+                    "returns (0, 0, 0.0, 0.0, 0.0, 0.0, 0)"
+                    if filter_hcp
+                    else "COLD and GUST masks are 0 and no reference DataArray provided, "
                     "returns (0, 0, 0.0, 0.0, 0.0, 0.0)"
                 )
+                print(msg)
+            if filter_hcp:
+                return 0, 0, 0.0, 0.0, 0.0, 0.0, 0
             return 0, 0, 0.0, 0.0, 0.0, 0.0
 
         # Handle integer 0 fast-path lazily without triggering any Dask compute
@@ -2358,6 +2379,15 @@ def get_DENS(
                 "long_name": "Standard deviation of area per DENS",
                 "units": "m2",
             })
+            if filter_hcp:
+                DENS_filtered = xr.zeros_like(ref, dtype=np.int32).rename("DENS_filtered").assign_attrs({
+                    "long_name": "Density currents labeled mask (filtered by hcp - hmix > hmix)",
+                    "units": "",
+                })
+                if verbose:
+                    end_time = timeit.time()
+                    print(f"DENS... Done \t({end_time - start_time:.2f}s)")
+                return DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd, DENS_filtered
             if verbose:
                 end_time = timeit.time()
                 print(f"DENS... Done \t({end_time - start_time:.2f}s)")
@@ -2375,7 +2405,7 @@ def get_DENS(
         if filter_hcp and hmix is not None and hcp is not None:
             hmix_c = util.ensure_core_dim_unchunked(hmix, [dim_y, dim_x])
             hcp_c = util.ensure_core_dim_unchunked(hcp, [dim_y, dim_x])
-            DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd = xr.apply_ufunc(
+            DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd, DENS_filtered = xr.apply_ufunc(
                 lambda c, g, hm, hc: _dens_2d(
                     c, g, hm, hc, cell_area, domain_area, filter_hcp=True
                 ),
@@ -2384,12 +2414,13 @@ def get_DENS(
                 hmix_c,
                 hcp_c,
                 input_core_dims=[[dim_y, dim_x]] * 4,
-                output_core_dims=[[dim_y, dim_x], [], [], [], [], []],
+                output_core_dims=[[dim_y, dim_x], [], [], [], [], [], [dim_y, dim_x]],
                 dask="parallelized",
                 vectorize=True,
-                output_dtypes=[np.int32, int, float, float, float, float],
+                output_dtypes=[np.int32, int, float, float, float, float, np.int32],
             )
         else:
+            DENS_filtered = None
             DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd = xr.apply_ufunc(
                 lambda c, g: _dens_2d(
                     c, g, None, None, cell_area, domain_area, filter_hcp=False
@@ -2428,6 +2459,16 @@ def get_DENS(
             "units": "m2",
         })
 
+        if DENS_filtered is not None:
+            DENS_filtered = DENS_filtered.rename("DENS_filtered").assign_attrs({
+                "long_name": "Density currents labeled mask (filtered by hcp - hmix > hmix)",
+                "units": "",
+            })
+            if verbose:
+                end_time = timeit.time()
+                print(f"DENS... Done \t({end_time - start_time:.2f}s)")
+            return DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd, DENS_filtered
+
         if verbose:
             end_time = timeit.time()
             print(f"DENS... Done \t({end_time - start_time:.2f}s)")
@@ -2435,6 +2476,8 @@ def get_DENS(
         return DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd
     except Exception:
         print(f"DENS failed\n{traceback.format_exc()}")
+        if filter_hcp:
+            return None, None, None, None, None, None, None
         return None, None, None, None, None, None
 
 
@@ -2477,7 +2520,7 @@ def get_OUT(
     util.check_dataarray(theta_v_mix, "theta_v_mix")
     if not (isinstance(GUST, (int, float)) and GUST == 0):
         util.check_dataarray(GUST, "GUST")
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -2553,8 +2596,8 @@ def get_UV_at_hcp(
     util.check_dataarray(hcp, "hcp")
     util.check_dataarray(U, "U")
     util.check_dataarray(V, "V")
-    util.check_type(interpolate, "interpolate", bool)
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(interpolate, bool, "interpolate")
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -2651,7 +2694,7 @@ def get_UVscl(
     if not (isinstance(DENS, (int, float)) and DENS == 0):
         util.check_dataarray(DENS, "DENS")
     util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -2796,7 +2839,7 @@ def get_UVsteer(
     util.check_positive(Pmin, "Pmin")
     util.check_positive(Pmax, "Pmax")
     util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -2906,11 +2949,11 @@ def get_WAPE(
     util.check_dataarray(theta_v, "theta_v")
     if not (isinstance(DENS, (int, float)) and DENS == 0):
         util.check_dataarray(DENS, "DENS")
-    util.check_type(hcp, "hcp", (int, float, xr.DataArray))
+    util.check_type(hcp, (int, float, xr.DataArray), "hcp")
     util.check_positive(g, "g")
-    util.check_type(interpolate, "interpolate", bool)
+    util.check_type(interpolate, bool, "interpolate")
     util.check_option(zgrid_position, "zgrid_position", ["edge", "midpoint"])
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -3010,8 +3053,8 @@ def get_Cstar(
     """
     if WAPE is None:
         return None
-    util.check_type(WAPE, "WAPE", (int, float, xr.DataArray))
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(WAPE, (int, float, xr.DataArray), "WAPE")
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -3034,7 +3077,7 @@ def get_Cstar(
         return None
 
 
-def get_CDENS(
+def get_CGUST(
         U: xr.DataArray,
         V: xr.DataArray,
         DENS: xr.DataArray | int | float,
@@ -3044,7 +3087,7 @@ def get_CDENS(
         verbose: bool = True,
     ):
     """
-    Compute wake propagating speed ``CDENS`` [m/s] over gust fronts adjacent
+    Compute wake propagating speed ``CGUST`` [m/s] over gust fronts adjacent
     to density currents, for 2D or N-D fields (eager or Dask).
 
     Parameters
@@ -3072,7 +3115,7 @@ def get_CDENS(
 
     Returns
     -------
-    CDENS : xr.DataArray
+    CGUST : xr.DataArray
         Wake propagating speed [m/s] (NaN where no touching DENS/GUST objects exist).
     """
     util.check_dataarray(U, "U")
@@ -3087,12 +3130,12 @@ def get_CDENS(
         util.check_dim_names((dim_x, "dim_x"))
     if dim_y is not None:
         util.check_dim_names((dim_y, "dim_y"))
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
             start_time = timeit.time()
-            print("CDENS...", end="\r")
+            print("CGUST...", end="\r")
 
         if dim_x is not None and dim_y is not None:
             core_dims = [dim_y, dim_x] if U.dims.index(dim_y) < U.dims.index(dim_x) else [dim_x, dim_y]
@@ -3103,14 +3146,14 @@ def get_CDENS(
             isinstance(GUST, (int, float)) and GUST == 0
         ):
             spatial_zero = {d: 0 for d in core_dims}
-            CDENS = xr.full_like(U.isel(spatial_zero, drop=True), np.nan, dtype=float)
+            CGUST = xr.full_like(U.isel(spatial_zero, drop=True), np.nan, dtype=float)
         else:
             U_c = util.ensure_core_dim_unchunked(U, core_dims)
             V_c = util.ensure_core_dim_unchunked(V, core_dims)
             DENS_c = util.ensure_core_dim_unchunked(DENS, core_dims)
             GUST_c = util.ensure_core_dim_unchunked(GUST, core_dims)
-            CDENS = xr.apply_ufunc(
-                _cdens_2d,
+            CGUST = xr.apply_ufunc(
+                _cgust_2d,
                 U_c,
                 V_c,
                 DENS_c,
@@ -3122,17 +3165,17 @@ def get_CDENS(
                 output_dtypes=[float],
             )
 
-        CDENS = CDENS.rename("CDENS").assign_attrs({
+        CGUST = CGUST.rename("CGUST").assign_attrs({
             "long_name": "Wake propagating speed",
             "units": "m/s",
         })
         if verbose:
             end_time = timeit.time()
-            print(f"CDENS... Done \t({end_time - start_time:.2f}s)")
+            print(f"CGUST... Done \t({end_time - start_time:.2f}s)")
 
-        return CDENS
+        return CGUST
     except Exception:
-        print(f"CDENS failed\n{traceback.format_exc()}")
+        print(f"CGUST failed\n{traceback.format_exc()}")
         return None
 
 
@@ -3168,7 +3211,7 @@ def get_gust_width(
     util.check_dim_names([dim_x, dim_y], ["dim_x", "dim_y"])
     if not (isinstance(GUST, (int, float)) and GUST == 0):
         util.check_dataarray(GUST, "GUST", required_dims=[dim_y, dim_x])
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -3263,8 +3306,8 @@ def get_WGUST(
         util.check_dataarray(DENS, "DENS")
     if not (isinstance(GUST, (int, float)) and GUST == 0):
         util.check_dataarray(GUST, "GUST")
-    util.check_type(verbose, "verbose", bool)
-    util.check_type(plot, "plot", bool)
+    util.check_type(verbose, bool, "verbose")
+    util.check_type(plot, bool, "plot")
 
     try:
         if verbose:
@@ -3429,9 +3472,9 @@ def get_vorticity(
     util.check_dataarray(V, "V")
     util.check_dataarray(W, "W")
     util.check_positive(zmax, "zmax")
-    util.check_type(grid_staggered, "grid_staggered", bool)
-    util.check_type(periodic, "periodic", bool)
-    util.check_type(verbose, "verbose", bool)
+    util.check_type(grid_staggered, bool, "grid_staggered")
+    util.check_type(periodic, bool, "periodic")
+    util.check_type(verbose, bool, "verbose")
 
     try:
         if verbose:
@@ -3612,7 +3655,8 @@ def launch_algorithm(
         Set to True to vertically interpolate hmix, theta_v_mix, U/Vmix, and hcp.
 
     filter_hcp : bool, default = True
-        Set to True to keep only DENS objects where mean ``(hcp - hmix) > mean(hmix)``.
+        Set to True to also compute and include ``DENS_filtered`` (keeping only DENS objects
+        where mean ``(hcp - hmix) > mean(hmix)``), while leaving ``DENS`` unfiltered.
 
     verbose : bool, default = True
         If True print details.
@@ -3813,7 +3857,7 @@ def launch_algorithm(
         interpolate=interpolate,
         verbose=verbose,
     )
-    (DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd) = get_DENS(
+    dens_res = get_DENS(
         dim_x=dim_x,
         dim_y=dim_y,
         GUST=GUST,
@@ -3826,6 +3870,11 @@ def launch_algorithm(
         ygrid_position=ygrid_position,
         verbose=verbose,
     )
+    if filter_hcp:
+        (DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd, DENS_filtered) = dens_res
+    else:
+        (DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd) = dens_res
+        DENS_filtered = None
     OUT = get_OUT(
         dim_x=dim_x,
         dim_y=dim_y,
@@ -3847,7 +3896,7 @@ def launch_algorithm(
         U_at_hmix, V_at_hmix, theta_v_mix, h_adv, divUV, divUV_mix,
         GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
         ENV, COLD, COLD_byhmix, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd,
-        hcp, dstrat, OUT, DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd,
+        hcp, dstrat, OUT, DENS, DENS_filtered, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd,
     ]
     dataset = xr.merge(
         [v for v in vars_to_merge if isinstance(v, (xr.DataArray, xr.Dataset))],
@@ -3911,8 +3960,8 @@ def launch_algorithm_2D(
         Mixed-layer height [m], used to detect COLD_byhmix (and filter DENS when ``hcp`` is given).
 
     hcp : xr.DataArray, shape (..., y, x), optional
-        Cold pool height [m]. If provided with ``filter_hcp=True``, DENS objects
-        are filtered where object-mean ``(hcp - hmix) <= mean(hmix)``.
+        Cold pool height [m]. If provided with ``filter_hcp=True``, ``DENS_filtered`` is
+        also returned with objects filtered where object-mean ``(hcp - hmix) <= mean(hmix)``.
 
     hadv_thtv_mix_threshold : float, default = 1e-3
         Threshold to detect gusts as ``h_adv > hadv_thtv_mix_threshold`` [K/s].
@@ -3939,7 +3988,7 @@ def launch_algorithm_2D(
         Grid position for y ('edge' or 'midpoint').
 
     filter_hcp : bool, default = True
-        Set to True to filter DENS by ``dstrat > hmix`` when ``hcp`` is provided.
+        Set to True to also compute and include ``DENS_filtered`` by ``dstrat > hmix`` when ``hcp`` is provided.
 
     verbose : bool, default = True
         If True print details.
@@ -4054,7 +4103,7 @@ def launch_algorithm_2D(
     )
 
     should_filter_hcp = filter_hcp and (hcp is not None)
-    (DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd) = get_DENS(
+    dens_res = get_DENS(
         dim_x=dim_x,
         dim_y=dim_y,
         GUST=GUST,
@@ -4067,6 +4116,11 @@ def launch_algorithm_2D(
         ygrid_position=ygrid_position,
         verbose=verbose,
     )
+    if should_filter_hcp:
+        (DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd, DENS_filtered) = dens_res
+    else:
+        (DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd) = dens_res
+        DENS_filtered = None
 
     if isinstance(hcp, xr.DataArray):
         dstrat = (hcp - hmix).rename("dstrat").assign_attrs({
@@ -4088,7 +4142,7 @@ def launch_algorithm_2D(
         hmix, Umix, Vmix, theta_v_mix, h_adv,
         GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd,
         ENV, COLD, COLD_byhmix, nCOLD, dCOLD, sCOLDtot, sCOLDavg, sCOLDstd,
-        hcp, dstrat, OUT, DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd,
+        hcp, dstrat, OUT, DENS, DENS_filtered, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd,
     ]
     dataset = xr.merge(
         [v for v in vars_to_merge if isinstance(v, (xr.DataArray, xr.Dataset))],
@@ -4100,8 +4154,6 @@ def launch_algorithm_2D(
         print(f"Total time: ({end_time - start_time:.2f}s)")
 
     return dataset
-
-
 
 
 def get_fields(
@@ -4244,7 +4296,7 @@ def get_fields(
         WAPE=WAPE_val,
         verbose=verbose,
     )
-    CDENS = get_CDENS(
+    CGUST = get_CGUST(
         U=U.isel({dim_z: 0}),
         V=V.isel({dim_z: 0}),
         DENS=DENS,
@@ -4303,7 +4355,7 @@ def get_fields(
         verbose=verbose,
     )
     vars_to_merge = [
-        WAPE_val, Cstar_val, CDENS, Uscl, Vscl,
+        WAPE_val, Cstar_val, CGUST, Uscl, Vscl,
         Usteer, Vsteer,
         WGUSTmean, WGUSTmax, dgust,
         vortx, vorty, vortz,
