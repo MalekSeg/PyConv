@@ -1,4 +1,7 @@
+import math
 import time as timeit
+import dask.array as da
+from dask import delayed
 import numpy as np
 import numba as nb
 import scipy.fft as sfft
@@ -30,6 +33,168 @@ def numba_multi_angle_conv_nb(autocorr_2d, gaussians_3d):
         conv_out[ia] = s / n_pixels
 
     return conv_out
+
+
+def _gaussian_grid(length: int, width: int, gaussian_length, mu):
+    """Build centered coordinate vectors (x_c, y_c) for evaluating rotated 2D Gaussians."""
+    xx = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], length)
+    yy = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], width)
+    mu_arr = np.asarray(mu, dtype=np.float64)
+    return xx - mu_arr[0], yy - mu_arr[1]
+
+
+def _gaussian_params(theta: np.ndarray, sigma: np.ndarray, direction: str, origin: str):
+    """Precompute inverse-covariance entries and normalization factors for each angle."""
+    sigma_arr = np.asarray(sigma, dtype=np.float64)
+    _, passage = np.linalg.eig(sigma_arr)
+    n_angles = len(theta)
+    a_arr = np.empty(n_angles, dtype=np.float64)
+    b_arr = np.empty(n_angles, dtype=np.float64)
+    c_arr = np.empty(n_angles, dtype=np.float64)
+    norm_inv = np.empty(n_angles, dtype=np.float64)
+    for ia, ang in enumerate(theta):
+        rot_sig = rotate_sigma(
+            sigma=sigma_arr,
+            theta=float(ang),
+            direction=direction,
+            origin=origin,
+            passage=passage,
+        )
+        det = float(np.linalg.det(rot_sig))
+        inv = np.linalg.inv(rot_sig)
+        a_arr[ia] = inv[0, 0]
+        b_arr[ia] = 0.5 * (inv[0, 1] + inv[1, 0])
+        c_arr[ia] = inv[1, 1]
+        norm_inv[ia] = 1.0 / np.sqrt((2.0 * np.pi) ** 2 * det)
+    return a_arr, b_arr, c_arr, norm_inv
+
+
+@nb.njit(nogil=True)
+def numba_multi_angle_conv_onthefly_nb(ac_2d, x_c, y_c, a_arr, b_arr, c_arr, norm_inv):
+    """Compute multi-angle Gaussian convolution directly from 2D autocorrelation without allocating (n_angles, ny, nx)."""
+    n_angles = len(a_arr)
+    ny, nx = ac_2d.shape
+    n_pixels = float(ny * nx)
+    conv_out = np.empty(n_angles, dtype=np.float64)
+
+    for iy in range(ny):
+        for ix in range(nx):
+            if math.isnan(ac_2d[iy, ix]):
+                conv_out[:] = np.nan
+                return conv_out
+
+    use_bounds = nx >= 2 and x_c[-1] > x_c[0]
+    x0 = x_c[0]
+    inv_dx = (nx - 1) / (x_c[-1] - x0) if use_bounds else 0.0
+
+    for ia in range(n_angles):
+        a = a_arr[ia]
+        b = b_arr[ia]
+        c = c_arr[ia]
+        det_inv = a * c - b * b
+        s = 0.0
+        if use_bounds and a > 0.0 and det_inv > 0.0:
+            for iy in range(ny):
+                yv = y_c[iy]
+                disc = a * 80.0 - det_inv * yv * yv
+                if disc < 0.0:
+                    continue
+                sq = math.sqrt(disc)
+                x_lo = (-b * yv - sq) / a
+                x_hi = (-b * yv + sq) / a
+                j0 = int(math.floor((x_lo - x0) * inv_dx))
+                j1 = int(math.ceil((x_hi - x0) * inv_dx))
+                if j0 < 0:
+                    j0 = 0
+                if j1 >= nx:
+                    j1 = nx - 1
+                for ix in range(j0, j1 + 1):
+                    xv = x_c[ix]
+                    fac = a * xv * xv + 2.0 * b * xv * yv + c * yv * yv
+                    if fac <= 80.0:
+                        s += ac_2d[iy, ix] * math.exp(-0.5 * fac)
+        else:
+            for iy in range(ny):
+                yv = y_c[iy]
+                for ix in range(nx):
+                    xv = x_c[ix]
+                    fac = a * xv * xv + 2.0 * b * xv * yv + c * yv * yv
+                    s += ac_2d[iy, ix] * math.exp(-0.5 * fac)
+        conv_out[ia] = (s * norm_inv[ia]) / n_pixels
+
+    return conv_out
+
+
+@nb.njit(nogil=True)
+def numba_gaussian_means_nb(x_c, y_c, a_arr, b_arr, c_arr, norm_inv):
+    """Compute spatial mean of each rotated 2D Gaussian without allocating (n_angles, ny, nx)."""
+    n_angles = len(a_arr)
+    ny = len(y_c)
+    nx = len(x_c)
+    n_pixels = float(ny * nx)
+    means_out = np.empty(n_angles, dtype=np.float64)
+
+    use_bounds = nx >= 2 and x_c[-1] > x_c[0]
+    x0 = x_c[0]
+    inv_dx = (nx - 1) / (x_c[-1] - x0) if use_bounds else 0.0
+
+    for ia in range(n_angles):
+        a = a_arr[ia]
+        b = b_arr[ia]
+        c = c_arr[ia]
+        det_inv = a * c - b * b
+        s = 0.0
+        if use_bounds and a > 0.0 and det_inv > 0.0:
+            for iy in range(ny):
+                yv = y_c[iy]
+                disc = a * 80.0 - det_inv * yv * yv
+                if disc < 0.0:
+                    continue
+                sq = math.sqrt(disc)
+                x_lo = (-b * yv - sq) / a
+                x_hi = (-b * yv + sq) / a
+                j0 = int(math.floor((x_lo - x0) * inv_dx))
+                j1 = int(math.ceil((x_hi - x0) * inv_dx))
+                if j0 < 0:
+                    j0 = 0
+                if j1 >= nx:
+                    j1 = nx - 1
+                for ix in range(j0, j1 + 1):
+                    xv = x_c[ix]
+                    fac = a * xv * xv + 2.0 * b * xv * yv + c * yv * yv
+                    if fac <= 80.0:
+                        s += math.exp(-0.5 * fac)
+        else:
+            for iy in range(ny):
+                yv = y_c[iy]
+                for ix in range(nx):
+                    xv = x_c[ix]
+                    fac = a * xv * xv + 2.0 * b * xv * yv + c * yv * yv
+                    s += math.exp(-0.5 * fac)
+        means_out[ia] = (s * norm_inv[ia]) / n_pixels
+
+    return means_out
+
+
+@nb.njit(nogil=True)
+def numba_build_gaussians_nb(x_c, y_c, a_arr, b_arr, c_arr, norm_inv):
+    """Evaluate rotated 2D Gaussian filters of shape (n_angles, ny, nx)."""
+    n_angles = len(a_arr)
+    ny = len(y_c)
+    nx = len(x_c)
+    out = np.empty((n_angles, ny, nx), dtype=np.float64)
+    for ia in range(n_angles):
+        a = a_arr[ia]
+        b = b_arr[ia]
+        c = c_arr[ia]
+        nv = norm_inv[ia]
+        for iy in range(ny):
+            yv = y_c[iy]
+            for ix in range(nx):
+                xv = x_c[ix]
+                fac = a * xv * xv + 2.0 * b * xv * yv + c * yv * yv
+                out[ia, iy, ix] = math.exp(-0.5 * fac) * nv
+    return out
 
 
 def compute_fast_autocorr_2d(image: np.ndarray, periodic: bool) -> np.ndarray:
@@ -602,42 +767,56 @@ def multi_angle_convolution(
             length = autocorrelation.shape[1]
             width = autocorrelation.shape[0]
 
-        # [-1, 1] maps to [-3, 3] (full domain); [-0.5, 0.5] maps to [-6, 6]
-        xx = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], length)
-        yy = np.linspace(3.0 / gaussian_length[0], 3.0 / gaussian_length[1], width)
-        xx_mesh, yy_mesh = np.meshgrid(xx, yy)
-        positions = np.empty(xx_mesh.shape + (2,))
-        positions[:, :, 0] = xx_mesh
-        positions[:, :, 1] = yy_mesh
-
-        # Diagonalize covariance matrix once before rotating across all angles
-        sigma_arr = np.asarray(sigma, dtype=float)
-        _, passage = np.linalg.eig(sigma_arr)
-
         n_angles = len(theta)
-        gaussians_np = np.empty((n_angles, width, length), dtype=np.float64)
-        for i, ang in enumerate(theta):
-            rot_sig = rotate_sigma(
-                sigma=sigma_arr,
-                theta=ang,
-                direction=direction,
-                origin=origin,
-                passage=passage,
-            )
-            gaussians_np[i] = multivariate_gaussian(pos=positions, mu=mu, sigma=rot_sig)
+        x_c, y_c = _gaussian_grid(length, width, gaussian_length, mu)
+        a_arr, b_arr, c_arr, norm_inv = _gaussian_params(theta, sigma, direction, origin)
 
         if isinstance(autocorrelation, xr.DataArray):
+            ac_ready = util.ensure_core_dim_unchunked(autocorrelation.astype(np.float64), [dy, dx])
+            convolution = xr.apply_ufunc(
+                lambda ac_2d: numba_multi_angle_conv_onthefly_nb(
+                    ac_2d, x_c, y_c, a_arr, b_arr, c_arr, norm_inv
+                ),
+                ac_ready,
+                input_core_dims=[[dy, dx]],
+                output_core_dims=[["angle"]],
+                dask="parallelized",
+                vectorize=True,
+                output_dtypes=[np.float64],
+                dask_gufunc_kwargs={"output_sizes": {"angle": n_angles}},
+            ).assign_coords(angle=theta)
+
+            if util.is_dask(autocorrelation):
+                if n_angles == 0:
+                    gaussians_data = da.empty((0, width, length), dtype=np.float64)
+                else:
+                    angle_chunk = 16
+                    chunks = [
+                        da.from_delayed(
+                            delayed(numba_build_gaussians_nb)(
+                                x_c,
+                                y_c,
+                                a_arr[s:s + angle_chunk],
+                                b_arr[s:s + angle_chunk],
+                                c_arr[s:s + angle_chunk],
+                                norm_inv[s:s + angle_chunk],
+                            ),
+                            shape=(min(angle_chunk, n_angles - s), width, length),
+                            dtype=np.float64,
+                        )
+                        for s in range(0, n_angles, angle_chunk)
+                    ]
+                    gaussians_data = da.concatenate(chunks, axis=0) if len(chunks) > 1 else chunks[0]
+            else:
+                gaussians_data = numba_build_gaussians_nb(x_c, y_c, a_arr, b_arr, c_arr, norm_inv)
+
             gaussians = xr.DataArray(
-                data=gaussians_np,
+                data=gaussians_data,
                 dims=("angle", dy, dx),
                 coords={"angle": theta, dy: y_coord, dx: x_coord},
                 name="Gaussians",
                 attrs={"long_name": "Gaussians along angles.", "units": ""},
             )
-            # Divide by float(length * width) to match mean(autocorrelation * gaussian)
-            convolution = xr.dot(
-                autocorrelation.astype(np.float64), gaussians, dim=[dy, dx]
-            ) / float(length * width)
             ac_name = (
                 autocorrelation.name.strip()
                 if (autocorrelation.name and autocorrelation.name.strip())
@@ -654,8 +833,10 @@ def multi_angle_convolution(
             res_g, res_c = gaussians, convolution
         else:
             autocorr_np = np.ascontiguousarray(autocorrelation, dtype=np.float64)
-            res_c = numba_multi_angle_conv_nb(autocorr_np, gaussians_np)
-            res_g = gaussians_np
+            res_c = numba_multi_angle_conv_onthefly_nb(
+                autocorr_np, x_c, y_c, a_arr, b_arr, c_arr, norm_inv
+            )
+            res_g = numba_build_gaussians_nb(x_c, y_c, a_arr, b_arr, c_arr, norm_inv)
 
         if verbose:
             end_time = timeit.time()
@@ -793,14 +974,24 @@ def alignment(
         # stray non-dimension "angle" coordinate or triggering pandas.Index.__getitem__.
         gaussians_no_coord = gaussians.drop_vars("angle", errors="ignore")
         angles_da = xr.DataArray(convolution["angle"].values, dims=["angle"])
+        x_c, y_c = _gaussian_grid(
+            len(autocorrelation[dim_x]), len(autocorrelation[dim_y]), gaussian_length, mu
+        )
+        a_arr, b_arr, c_arr, norm_inv = _gaussian_params(theta, sigma, direction, origin)
+        gauss_means_da = xr.DataArray(
+            numba_gaussian_means_nb(x_c, y_c, a_arr, b_arr, c_arr, norm_inv),
+            dims=["angle"],
+        )
         if util.is_dask(imax):
             gaussian_max = gaussians_no_coord.chunk(
                 {"angle": -1, dim_y: -1, dim_x: -1}
             ).isel(angle=imax, drop=True)
             convolution_max_angle = angles_da.chunk({"angle": -1}).isel(angle=imax, drop=True)
+            gaussian_max_mean = gauss_means_da.chunk({"angle": -1}).isel(angle=imax, drop=True)
         else:
             gaussian_max = gaussians_no_coord.isel(angle=imax, drop=True)
             convolution_max_angle = angles_da.isel(angle=imax, drop=True)
+            gaussian_max_mean = gauss_means_da.isel(angle=imax, drop=True)
 
         gaussian_max = gaussian_max.rename(f"Gaussian_max{suffix}")
         gaussian_max.attrs = {"long_name": "Gaussian at the convolution maximum angle", "units": ""}
@@ -810,8 +1001,6 @@ def alignment(
 
         convolution_max = convolution.max(dim="angle").rename(f"Convolution_max{suffix}")
         convolution_max.attrs = {"long_name": "Value of the convolution maximum", "units": ""}
-
-        gaussian_max_mean = gaussian_max.mean(dim=(dim_y, dim_x))
         alignment_score = (convolution_max / gaussian_max_mean).rename(f"Alignment_score{suffix}")
         alignment_score.attrs = {"long_name": "Normalized alignment score C_max / mean(Gaussian_max)", "units": ""}
 

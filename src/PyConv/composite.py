@@ -6,6 +6,7 @@ import xarray as xr
 import timeit
 import traceback
 from scipy.interpolate import RegularGridInterpolator
+import scipy.fft as sfft
 from scipy.signal import find_peaks, peak_widths
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
@@ -234,7 +235,7 @@ def numba_composite_mask_block_sum_nb(mask_3d, centers_3d, sw, periodic):
     return comp_sum, ntot, nvalid, ntrue
 
 
-@nb.njit
+@nb.njit(nogil=True)
 def _numba_hovmoller_sum_nb(field_3d, centers_3d, tw, sw, periodic):
     """
     Accumulate raw Hovmöller composite sum, valid count per lag, and center count over [tw, nt - tw).
@@ -267,7 +268,93 @@ def _numba_hovmoller_sum_nb(field_3d, centers_3d, tw, sw, periodic):
     return count, hov_sum, hov_nvalid
 
 
-@nb.njit
+@nb.njit(nogil=True, parallel=True)
+def _accumulate_fft_spec_nb(F_fft, C_fft_active, active_t, active_y, n_time_lags):
+    """Accumulate cross-spectra across active (t, y) center rows in parallel over time lags."""
+    n_active, n_freq = C_fft_active.shape
+    spec_sum = np.zeros((n_time_lags, n_freq), dtype=np.complex128)
+    for dt_idx in nb.prange(n_time_lags):
+        for p in range(n_active):
+            tf = active_t[p] + dt_idx
+            yf = active_y[p]
+            for k in range(n_freq):
+                spec_sum[dt_idx, k] += F_fft[tf, yf, k] * C_fft_active[p, k]
+    return spec_sum
+
+
+def _hovmoller_fft_sum(field_3d: np.ndarray, centers_3d: np.ndarray, tw: int, sw: int, periodic: bool):
+    """Row-blocked 1D FFT Hovmöller sum along the trailing transect axis."""
+    nt, ny, nx = field_3d.shape
+    n_time_lags = 2 * tw + 1
+    n_space_lags = 2 * sw + 1
+    zeros = np.zeros((n_time_lags, n_space_lags), dtype=np.float64)
+
+    if nt <= 2 * tw or (not periodic and 2 * sw >= nx):
+        return 0, zeros, zeros.copy()
+
+    c_inner = centers_3d[tw:nt - tw]
+    if periodic:
+        c_valid = c_inner
+    else:
+        c_valid = np.zeros_like(c_inner)
+        c_valid[:, :, sw:nx - sw] = c_inner[:, :, sw:nx - sw]
+
+    count = int(c_valid.sum())
+    if count == 0:
+        return 0, zeros, zeros.copy()
+
+    has_nan = bool(np.isnan(field_3d).any())
+    n_freq = nx // 2 + 1
+    yb = max(1, min(ny, int(8_000_000 // max(1, nt * n_freq))))
+
+    spec_sum = np.zeros((n_time_lags, n_freq), dtype=np.complex128)
+    nvalid_spec_sum = np.zeros((n_time_lags, n_freq), dtype=np.complex128) if has_nan else None
+
+    for y0 in range(0, ny, yb):
+        y1 = min(y0 + yb, ny)
+        c_blk = c_valid[:, y0:y1, :]
+        row_has_center = c_blk.any(axis=2)
+        if not row_has_center.any():
+            continue
+
+        active_t, active_y = np.nonzero(row_has_center)
+        c_rows = c_blk[active_t, active_y, :].astype(np.float64)
+        C_fft_active = np.conj(sfft.rfft(c_rows, axis=-1))
+
+        f_blk = field_3d[:, y0:y1, :]
+        if has_nan:
+            nan_mask = np.isnan(f_blk)
+            f_clean = np.where(nan_mask, 0.0, f_blk).astype(np.float64)
+            v_blk = (~nan_mask).astype(np.float64)
+            F_fft = sfft.rfft(f_clean, axis=-1)
+            V_fft = sfft.rfft(v_blk, axis=-1)
+            spec_sum += _accumulate_fft_spec_nb(F_fft, C_fft_active, active_t, active_y, n_time_lags)
+            nvalid_spec_sum += _accumulate_fft_spec_nb(V_fft, C_fft_active, active_t, active_y, n_time_lags)
+        else:
+            F_fft = sfft.rfft(f_blk.astype(np.float64), axis=-1)
+            spec_sum += _accumulate_fft_spec_nb(F_fft, C_fft_active, active_t, active_y, n_time_lags)
+
+    corr_full = sfft.irfft(spec_sum, n=nx, axis=-1)
+    hov_sum = np.concatenate([corr_full[:, -sw:], corr_full[:, :sw + 1]], axis=1) if sw > 0 else corr_full[:, :1].copy()
+
+    if has_nan:
+        nv_full = sfft.irfft(nvalid_spec_sum, n=nx, axis=-1)
+        nv_sliced = np.concatenate([nv_full[:, -sw:], nv_full[:, :sw + 1]], axis=1) if sw > 0 else nv_full[:, :1].copy()
+        hov_nvalid = np.rint(nv_sliced)
+    else:
+        hov_nvalid = np.full((n_time_lags, n_space_lags), float(count), dtype=np.float64)
+
+    return count, hov_sum, hov_nvalid
+
+
+def _hovmoller_sum(field_3d: np.ndarray, centers_3d: np.ndarray, tw: int, sw: int, periodic: bool):
+    """Dispatch Hovmöller sum to FFT for large space windows (sw >= 16) or Numba for small windows."""
+    if sw >= 16:
+        return _hovmoller_fft_sum(field_3d, centers_3d, int(tw), int(sw), bool(periodic))
+    return _numba_hovmoller_sum_nb(field_3d, centers_3d, int(tw), int(sw), bool(periodic))
+
+
+@nb.njit(nogil=True)
 def numba_hovmoller_composite_nb(field_3d, centers_3d, tw, sw, periodic):
     """
     Fast Numba Hovmöller composite of a 3D field (nt, ny, nx) around 3D centers (nt, ny, nx).
@@ -289,7 +376,7 @@ def _hovmoller_chunk_worker(field_win: xr.DataArray, centers_win: xr.DataArray, 
     """Dask delayed worker for a single bounded time window [t0 - tw, t1 + tw)."""
     f_np = _as_float_np(np.asarray(field_win.values))
     c_np = np.asarray(centers_win.values, dtype=bool)
-    return _numba_hovmoller_sum_nb(f_np, c_np, int(tw), int(sw), bool(periodic))
+    return _hovmoller_sum(f_np, c_np, int(tw), int(sw), bool(periodic))
 
 
 def roll_and_slice(
@@ -1618,9 +1705,14 @@ def hovmoller_composite(
                         _as_float_da(f_t.isel({dim_time: single_slice})).data,
                         c_t.isel({dim_time: single_slice}).astype(bool).data,
                     )
-                    count, hov_vals = numba_hovmoller_composite_nb(
+                    count, hov_sum, hov_nvalid = _hovmoller_sum(
                         f_sub_np, c_sub_np, int(tw), int(sw), bool(periodic)
                     )
+                    if count > 0:
+                        with np.errstate(invalid="ignore", divide="ignore"):
+                            hov_vals = np.where(hov_nvalid > 0.0, hov_sum / hov_nvalid, np.nan)
+                    else:
+                        hov_vals = hov_sum
                 else:
                     tasks = [
                         dask.delayed(_hovmoller_chunk_worker)(
@@ -1646,9 +1738,14 @@ def hovmoller_composite(
             field_3d = _as_float_np(field.transpose(dim_time, dim_fixed, dim_transect).values)
             centers_3d = centers.transpose(dim_time, dim_fixed, dim_transect).values.astype(bool)
 
-            count, hov_vals = numba_hovmoller_composite_nb(
+            count, hov_sum, hov_nvalid = _hovmoller_sum(
                 field_3d, centers_3d, int(tw), int(sw), bool(periodic)
             )
+            if count > 0:
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    hov_vals = np.where(hov_nvalid > 0.0, hov_sum / hov_nvalid, np.nan)
+            else:
+                hov_vals = hov_sum
 
         hov = xr.DataArray(
             hov_vals,

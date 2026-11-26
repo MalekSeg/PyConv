@@ -1249,7 +1249,7 @@ def get_hadv_flux_yx_periodic(
     return adv_x, adv_y
 
 
-def get_hadv_thtv_mix(
+def get_hadv_thetavmix(
         dim_x: str, 
         dim_y: str,
         Umix: xr.DataArray, 
@@ -1297,7 +1297,7 @@ def get_hadv_thtv_mix(
     
     Returns
     -------
-    hadv_thtv_mix : xr.DataArray
+    hadv_thetavmix : xr.DataArray
         Horizontal advection of θv_mix, in K/s.
     """
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
@@ -1336,17 +1336,17 @@ def get_hadv_thtv_mix(
                 theta_v_mix.roll({dim_y: -1}, roll_coords=False)
                 - theta_v_mix.roll({dim_y: 1}, roll_coords=False)
             ) / (2.0 * dy)
-            hadv_thtv_mix = U_center * dtheta_dx + V_center * dtheta_dy
+            hadv_thetavmix = U_center * dtheta_dx + V_center * dtheta_dy
         else:
             dtheta_dx = util.safe_differentiate(theta_v_mix, dim_x)
             dtheta_dy = util.safe_differentiate(theta_v_mix, dim_y)
-            hadv_thtv_mix = U_center * dtheta_dx + V_center * dtheta_dy
+            hadv_thetavmix = U_center * dtheta_dx + V_center * dtheta_dy
         
-        hadv_thtv_mix.attrs = {
+        hadv_thetavmix.attrs = {
             "long_name": "Horizontal advection of theta_v_mix",
             "units": "K/s",
         }
-        hadv_thtv_mix = hadv_thtv_mix.rename("hadv_thtv_mix")
+        hadv_thetavmix = hadv_thetavmix.rename("hadv_thetavmix")
         
         if verbose:
             end_time = timeit.time()
@@ -1354,11 +1354,11 @@ def get_hadv_thtv_mix(
                   f"\t({end_time - start_time:.2f}s)")
         
         if test:
-            return dtheta_dx, dtheta_dy, hadv_thtv_mix
+            return dtheta_dx, dtheta_dy, hadv_thetavmix
         else:
-            return hadv_thtv_mix
+            return hadv_thetavmix
     except Exception:
-        print(f"hadv_thtv_mix failed\n{traceback.format_exc()}")
+        print(f"hadv_thetavmix failed\n{traceback.format_exc()}")
         return (None, None, None) if test else None
 
 
@@ -1519,8 +1519,8 @@ def get_divUV_mix(
 def get_GUST(
         dim_x: str,
         dim_y: str,
-        hadv_thtv_mix: xr.DataArray,
-        hadv_thtv_mix_threshold: float,
+        hadv_thetavmix: xr.DataArray,
+        hadv_thetavmix_threshold: float,
         merge: bool = True,
         periodic: bool = False,
         xgrid_position: str = "edge",
@@ -1532,7 +1532,7 @@ def get_GUST(
     Detect gust fronts in a 2D (y, x) or N-D (..., y, x) field based on
     Rochetin et al. (2021) using a threshold on horizontal advection of
     mixed-layer virtual potential temperature:
-    ``hadv_thtv_mix > hadv_thtv_mix_threshold``.
+    ``hadv_thetavmix > hadv_thetavmix_threshold``.
 
     Supports eager NumPy-backed and lazy Dask-backed ``xr.DataArray`` inputs.
 
@@ -1544,10 +1544,10 @@ def get_GUST(
     dim_y : str
         Name of the y dimension.
 
-    hadv_thtv_mix : xr.DataArray, shape (..., y, x)
+    hadv_thetavmix : xr.DataArray, shape (..., y, x)
         Horizontal advection of theta_v_mix [K/s].
 
-    hadv_thtv_mix_threshold : float
+    hadv_thetavmix_threshold : float
         Advection threshold for gust front detection [K/s].
 
     merge : bool, default True
@@ -1566,7 +1566,7 @@ def get_GUST(
         If True print timing details.
 
     plot : bool, default False
-        If True and ``hadv_thtv_mix`` is a 2D eager DataArray, plot gust diagnostics.
+        If True and ``hadv_thetavmix`` is a 2D eager DataArray, plot gust diagnostics.
 
     Returns
     -------
@@ -1589,8 +1589,8 @@ def get_GUST(
         Standard deviation of area per gust front [m2].
     """
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
-    util.check_dataarray(hadv_thtv_mix, "hadv_thtv_mix", required_dims=[dim_y, dim_x])
-    util.check_type(hadv_thtv_mix_threshold, (int, float), "hadv_thtv_mix_threshold")
+    util.check_dataarray(hadv_thetavmix, "hadv_thetavmix", required_dims=[dim_y, dim_x])
+    util.check_type(hadv_thetavmix_threshold, (int, float), "hadv_thetavmix_threshold")
     util.check_type(merge, bool, "merge")
     util.check_type(periodic, bool, "periodic")
     util.check_option(xgrid_position, ["edge", "midpoint"], "xgrid_position")
@@ -1602,17 +1602,17 @@ def get_GUST(
             start_time = timeit.time()
             print("GUST...", end="\r")
 
-        x_vals = hadv_thtv_mix[dim_x].values
-        y_vals = hadv_thtv_mix[dim_y].values
+        x_vals = hadv_thetavmix[dim_x].values
+        y_vals = hadv_thetavmix[dim_y].values
         cell_area, domain_area = _domain_area_and_cells(
             x_vals, y_vals, xgrid_position, ygrid_position
         )
 
-        GUST_mask = hadv_thtv_mix > hadv_thtv_mix_threshold
-        if plot and hadv_thtv_mix.ndim == 2 and not util.is_dask(hadv_thtv_mix):
+        GUST_mask = hadv_thetavmix > hadv_thetavmix_threshold
+        if plot and hadv_thetavmix.ndim == 2 and not util.is_dask(hadv_thetavmix):
             fig, ax = plt.subplots(1, 2, figsize=(25, 10))
             ax1, ax2 = ax
-            sc1 = ax1.pcolormesh(hadv_thtv_mix, cmap="RdBu_r", vmin=-2e-3, vmax=2e-3)
+            sc1 = ax1.pcolormesh(hadv_thetavmix, cmap="RdBu_r", vmin=-2e-3, vmax=2e-3)
             ax1.pcolormesh(
                 np.ma.masked_where(GUST_mask, np.ones_like(GUST_mask)),
                 cmap="gray",
@@ -1621,7 +1621,7 @@ def get_GUST(
                 alpha=0.5,
             )
             fig.colorbar(sc1, ax=ax1, label="K/s")
-            ax1.set_title(f"advection thtv_mix & > {hadv_thtv_mix_threshold}")
+            ax1.set_title(f"advection thtv_mix & > {hadv_thetavmix_threshold}")
             ax2.pcolormesh(GUST_mask > 0)
             ax2.set_title("GUST")
             fig.tight_layout()
@@ -1644,17 +1644,17 @@ def get_GUST(
         GUST = GUST.rename("GUST").assign_attrs({
             "long_name": "Gusts labeled mask",
             "units": "",
-            "hadv_threshold": f"{hadv_thtv_mix_threshold} K/s",
+            "hadv_threshold": f"{hadv_thetavmix_threshold} K/s",
         })
         nGUST = nGUST.rename("nGUST").assign_attrs({
             "long_name": "Gusts number",
             "units": "",
-            "hadv_threshold": f"{hadv_thtv_mix_threshold} K/s",
+            "hadv_threshold": f"{hadv_thetavmix_threshold} K/s",
         })
         dGUST = dGUST.rename("dGUST").assign_attrs({
             "long_name": "Gusts spatial density",
             "units": "/m2",
-            "hadv_threshold": f"{hadv_thtv_mix_threshold} K/s",
+            "hadv_threshold": f"{hadv_thetavmix_threshold} K/s",
         })
         sGUSTtot = sGUSTtot.rename("sGUSTtot").assign_attrs({
             "long_name": "Total GUST area",
@@ -3557,7 +3557,7 @@ def launch_algorithm(
     zmax_hmix: float = 5e3,
     threshold_hmix: float = 0.2,
     zmax_hcp: float = 0,
-    hadv_thtv_mix_threshold: float = 1e-3,
+    hadv_thetavmix_threshold: float = 1e-3,
     gust_percentile: float = 0.25,
     cp_hmix_threshold: float = 400,
     merge: bool = True,
@@ -3624,8 +3624,8 @@ def launch_algorithm(
     zmax_hcp : float, default = 0
         Maximum altitude to search for hcp [m].
 
-    hadv_thtv_mix_threshold : float, default = 1e-3
-        Threshold to detect gusts as ``hadv_thtv_mix > hadv_thtv_mix_threshold`` [K/s].
+    hadv_thetavmix_threshold : float, default = 1e-3
+        Threshold to detect gusts as ``hadv_thetavmix > hadv_thetavmix_threshold`` [K/s].
 
     gust_percentile : float, default = 0.25
         Quantile on ``theta_v_mix`` inside GUST used to detect cold pools.
@@ -3685,7 +3685,7 @@ def launch_algorithm(
     util.check_type(zmax_hmix, (int, float), "zmax_hmix")
     util.check_type(threshold_hmix, (int, float), "threshold_hmix")
     util.check_type(zmax_hcp, (int, float), "zmax_hcp")
-    util.check_type(hadv_thtv_mix_threshold, (int, float), "hadv_thtv_mix_threshold")
+    util.check_type(hadv_thetavmix_threshold, (int, float), "hadv_thetavmix_threshold")
     util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
     util.check_positive(cp_hmix_threshold=cp_hmix_threshold)
     util.check_option(xgrid_position, "xgrid_position", ["edge", "midpoint"])
@@ -3780,7 +3780,7 @@ def launch_algorithm(
         interpolate=interpolate,
         verbose=verbose,
     )
-    h_adv = get_hadv_thtv_mix(
+    h_adv = get_hadv_thetavmix(
         dim_x=dim_x,
         dim_y=dim_y,
         Umix=Umix,
@@ -3808,8 +3808,8 @@ def launch_algorithm(
     (GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd) = get_GUST(
         dim_x=dim_x,
         dim_y=dim_y,
-        hadv_thtv_mix=h_adv,
-        hadv_thtv_mix_threshold=hadv_thtv_mix_threshold,
+        hadv_thetavmix=h_adv,
+        hadv_thetavmix_threshold=hadv_thetavmix_threshold,
         merge=merge,
         periodic=periodic,
         xgrid_position=xgrid_position,
@@ -3918,7 +3918,7 @@ def launch_algorithm_2D(
     Vmix: xr.DataArray,
     hmix: xr.DataArray,
     hcp: xr.DataArray | None = None,
-    hadv_thtv_mix_threshold: float = 1e-3,
+    hadv_thetavmix_threshold: float = 1e-3,
     gust_percentile: float = 0.25,
     cp_hmix_threshold: float = 400,
     merge: bool = True,
@@ -3963,8 +3963,8 @@ def launch_algorithm_2D(
         Cold pool height [m]. If provided with ``filter_hcp=True``, ``DENS_filtered`` is
         also returned with objects filtered where object-mean ``(hcp - hmix) <= mean(hmix)``.
 
-    hadv_thtv_mix_threshold : float, default = 1e-3
-        Threshold to detect gusts as ``h_adv > hadv_thtv_mix_threshold`` [K/s].
+    hadv_thetavmix_threshold : float, default = 1e-3
+        Threshold to detect gusts as ``h_adv > hadv_thetavmix_threshold`` [K/s].
 
     gust_percentile : float, default = 0.25
         Quantile on ``theta_v_mix`` inside GUST used to detect cold pools.
@@ -4011,7 +4011,7 @@ def launch_algorithm_2D(
     util.check_dataarray(hmix, "hmix", required_dims=[dim_y, dim_x])
     if hcp is not None:
         util.check_dataarray(hcp, "hcp", required_dims=[dim_y, dim_x])
-    util.check_type(hadv_thtv_mix_threshold, (int, float), "hadv_thtv_mix_threshold")
+    util.check_type(hadv_thetavmix_threshold, (int, float), "hadv_thetavmix_threshold")
     util.check_range(gust_percentile, "gust_percentile", 0.0, 1.0)
     util.check_positive(cp_hmix_threshold=cp_hmix_threshold)
     util.check_option(xgrid_position, ["edge", "midpoint"], "xgrid_position")
@@ -4051,7 +4051,7 @@ def launch_algorithm_2D(
             if hcp is not None:
                 hcp = persisted.get(id(hcp), hcp)
 
-    h_adv = get_hadv_thtv_mix(
+    h_adv = get_hadv_thetavmix(
         dim_x=dim_x,
         dim_y=dim_y,
         Umix=Umix,
@@ -4065,8 +4065,8 @@ def launch_algorithm_2D(
     (GUST, nGUST, dGUST, sGUSTtot, sGUSTavg, sGUSTstd) = get_GUST(
         dim_x=dim_x,
         dim_y=dim_y,
-        hadv_thtv_mix=h_adv,
-        hadv_thtv_mix_threshold=hadv_thtv_mix_threshold,
+        hadv_thetavmix=h_adv,
+        hadv_thetavmix_threshold=hadv_thetavmix_threshold,
         merge=merge,
         periodic=periodic,
         xgrid_position=xgrid_position,
