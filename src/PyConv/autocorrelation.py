@@ -228,7 +228,7 @@ def compute_fast_autocorr_2d(image: np.ndarray, periodic: bool) -> np.ndarray:
     # not the (huge) contribution of the mean value.
     mean_val = np.nanmean(image)
     if np.isnan(mean_val):
-        raise ValueError("image is entirely NaN")
+        return np.full((ny, nx), np.nan, dtype=np.float64)
     if np.isnan(image).any():
         image = np.nan_to_num(image, nan=0.0)
     c_img = image - mean_val
@@ -268,9 +268,10 @@ def compute_fast_autocorr_2d(image: np.ndarray, periodic: bool) -> np.ndarray:
         autocorr = full_corr[sy:sy + ny, sx:sx + nx]
 
     # Normalize by the maximum, which is the zero-lag value (the variance), so AC(0,0) = 1.
+    # Return NaN for flat/dry zero-variance slices instead of raising (matches compute_fast_autocorr_3d).
     max_val = np.max(autocorr)
-    if max_val <= 0:
-        raise ValueError("max value of autocorrelation is equal to 0")
+    if not np.isfinite(max_val) or max_val <= 0:
+        return np.full((ny, nx), np.nan, dtype=np.float64)
     return autocorr / max_val
 
 
@@ -968,7 +969,9 @@ def alignment(
         convolution = convolution.rename(f"Convolution{suffix}")
 
         # 3) Convolution maximum and alignment score
-        imax = convolution.argmax(dim="angle")
+        # Replace all-NaN slices safely before argmax so dry/flat snapshots yield NaNs instead of failing
+        valid_conv = convolution.notnull().any(dim="angle")
+        imax = convolution.fillna(-np.inf).argmax(dim="angle")
         # Drop the "angle" PandasIndex coordinate before indexing so both 0-D Dask
         # imax (single 2D Dask image) and N-D imax index cleanly without leaving a
         # stray non-dimension "angle" coordinate or triggering pandas.Index.__getitem__.
@@ -993,15 +996,15 @@ def alignment(
             convolution_max_angle = angles_da.isel(angle=imax, drop=True)
             gaussian_max_mean = gauss_means_da.isel(angle=imax, drop=True)
 
-        gaussian_max = gaussian_max.rename(f"Gaussian_max{suffix}")
+        gaussian_max = gaussian_max.where(valid_conv).rename(f"Gaussian_max{suffix}")
         gaussian_max.attrs = {"long_name": "Gaussian at the convolution maximum angle", "units": ""}
 
-        convolution_max_angle = convolution_max_angle.rename(f"Convolution_max_angle{suffix}")
+        convolution_max_angle = convolution_max_angle.where(valid_conv).rename(f"Convolution_max_angle{suffix}")
         convolution_max_angle.attrs = {"long_name": "Angle of the convolution maximum", "units": "rad"}
 
-        convolution_max = convolution.max(dim="angle").rename(f"Convolution_max{suffix}")
+        convolution_max = convolution.max(dim="angle", skipna=True).where(valid_conv).rename(f"Convolution_max{suffix}")
         convolution_max.attrs = {"long_name": "Value of the convolution maximum", "units": ""}
-        alignment_score = (convolution_max / gaussian_max_mean).rename(f"Alignment_score{suffix}")
+        alignment_score = (convolution_max / gaussian_max_mean).where(valid_conv).rename(f"Alignment_score{suffix}")
         alignment_score.attrs = {"long_name": "Normalized alignment score C_max / mean(Gaussian_max)", "units": ""}
 
         if verbose:
