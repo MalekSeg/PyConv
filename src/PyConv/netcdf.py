@@ -208,7 +208,7 @@ def open_multiple_and_merge(
         },
         decode_times = True,
         chunks: dict | str | int | None = 'auto',
-        parallel: bool = True,
+        parallel: bool = False,
     ):
     """
     Open multiple NetCDF files (or file lists / glob patterns) specified in ``files``
@@ -234,9 +234,10 @@ def open_multiple_and_merge(
         Also supports ``chunks='time1'`` (1 timestep per chunk, full vertical column),
         or ``None`` to load eagerly as NumPy arrays.
 
-    parallel : bool, default True
+    parallel : bool, default False
         Open multi-file variable series in parallel with Dask when ``varfile`` is a
-        glob pattern or sequence of paths.
+        glob pattern or sequence of paths. Defaults to False because libnetcdf/HDF5
+        is not thread-safe under Dask's threaded scheduler.
 
     Returns
     -------
@@ -710,10 +711,17 @@ def open_choice(
         #-------------------------
         #       Reindex z
         #-------------------------
-        ds[varnames["W"]] = ds[varnames["W"]].rename({'height_2': dim_z})
-        if len(ds[varnames["W"]][dim_z]) > len(ds[dim_z]):
-            ds[varnames["W"]] = ds[varnames["W"]].isel({dim_z: slice(0, len(ds[dim_z]))})
-        ds[varnames["W"]] = ds[varnames["W"]].assign_coords({dim_z: ds[dim_z]})
+        # Raw ICON height_2 is ordered top-to-bottom (0 = 30 km top, -1 = 0 m ground).
+        # Drop the model-top interface before reversing so ground stays at index 0
+        # and the last level (top) is deleted in surface-to-top order.
+        w_da = ds[varnames["W"]]
+        if "height_2" in w_da.dims:
+            n_z = ds.sizes[dim_z]
+            if w_da.sizes["height_2"] > n_z:
+                w_da = w_da.isel(height_2=slice(w_da.sizes["height_2"] - n_z, None))
+            w_da = w_da.rename({"height_2": dim_z}).assign_coords({dim_z: ds[dim_z]})
+            ds = ds.drop_vars(varnames["W"]).drop_dims("height_2", errors="ignore")
+            ds[varnames["W"]] = w_da
         ds.coords[dim_z] = np.array(
             [30000, 28795.119, 27645.499, 26500.66, 25500.824, 
             24500.989, 23546.733, 22636.251, 21767.907, 20940.211, 
