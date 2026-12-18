@@ -190,7 +190,7 @@ def should_log_time(verbose: bool, *objs) -> bool:
 
     When inputs are Dask-backed, most PyConv functions only build a task graph
     and return in milliseconds; printing ``"... Done (0.00s)"`` for each step
-    is misleading and clutters logs. Use :func:`compute` instead to measure real
+    is misleading and clutters logs. Use :func:`dask_compute` instead to measure real
     execution time when the graph is evaluated. When all inputs are eager
     (in-memory NumPy or xarray arrays), the function runs immediately and its
     per-function timer stays enabled.
@@ -216,7 +216,7 @@ def should_log_time(verbose: bool, *objs) -> bool:
     return not any(is_dask(obj) for obj in objs if obj is not None)
 
 
-def compute(
+def dask_compute(
     *args,
     label: str = "",
     verbose: bool = True,
@@ -230,7 +230,7 @@ def compute(
     Acts as a drop-in wrapper around ``dask.compute(*args, **kwargs)`` that
     measures true wall-clock duration once, when the task graph actually runs.
     Because PyConv suppresses per-function timers on Dask-backed inputs (see
-    :func:`should_log_time`), calling ``util.compute`` at the end of a lazy
+    :func:`should_log_time`), calling ``util.dask_compute`` at the end of a lazy
     pipeline gives accurate timing without breaking Dask graph fusion or forcing
     extra passes over the input data.
 
@@ -268,7 +268,7 @@ def compute(
     Any or tuple
         - If a **single** argument is passed, returns the computed object
           directly (unlike raw ``dask.compute(x)``, which returns a 1-tuple
-          ``(x,)``). This lets ``ds = util.compute(ds)`` replace
+          ``(x,)``). This lets ``ds = util.dask_compute(ds)`` replace
           ``ds = ds.compute()`` directly.
         - If **multiple** arguments are passed, returns a tuple of computed
           objects in the same order as ``args`` (preserving any ``None``
@@ -294,19 +294,19 @@ def compute(
     --------
     Evaluate a single lazy Dataset (replaces ``ds_out = ds_out.compute()``):
 
-    >>> ds_out = util.compute(ds_out, label="NARVAL2_afr_box")
+    >>> ds_out = util.dask_compute(ds_out, label="NARVAL2_afr_box")
 
     Evaluate multiple targets in one fused pass, including a delayed NetCDF
     write and an optional ``None`` placeholder:
 
-    >>> ds_out, t_z0, _ = util.compute(
+    >>> ds_out, t_z0, _ = util.dask_compute(
     ...     ds_out, t_z0_da, nc_delayed,
     ...     label=stem, verbose=verbose, profile=False,
     ... )
 
     Enable profiling to inspect the slowest Dask kernels:
 
-    >>> ds_out, _ = util.compute(ds_out, nc_delayed, label=stem, profile=True, top_n=10)
+    >>> ds_out, _ = util.dask_compute(ds_out, nc_delayed, label=stem, profile=True, top_n=10)
     """
     # Validate control parameters before launching a potentially long computation
     check_type(label, str, "label")
