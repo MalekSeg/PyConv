@@ -176,7 +176,8 @@ def updraft(
         if method == "Tompkins":
             util.check_dataarray(P, "P", required_dims=[dim_z])
 
-        if verbose:
+        show_timer = util.should_log_time(verbose, P, W)
+        if show_timer:
             start_time = timeit.time()
             print(f"Updrafts ({method})...", end="\r")
 
@@ -227,7 +228,7 @@ def updraft(
         sUPavg = sUPavg.rename("sUPavg").assign_attrs({"long_name": f"Mean area per updraft ({method}, {level_desc})", "units": "m2"})
         sUPstd = sUPstd.rename("sUPstd").assign_attrs({"long_name": f"Standard deviation of area per updraft ({method}, {level_desc})", "units": "m2"})
 
-        if verbose:
+        if show_timer:
             print(f"Updrafts ({method}, {level_desc})... Done \t({timeit.time() - start_time:.2f}s)")
 
         return UP, nUP, dUP, sUPtot, sUPavg, sUPstd
@@ -260,7 +261,8 @@ def Mb(
         util.check_dim_names((dim_z, "dim_z"))
     util.check_type(verbose, bool, "verbose")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, updraft, rho, W)
+        if show_timer:
             start_time = timeit.time()
             print("Mb...", end="\r")
 
@@ -290,7 +292,7 @@ def Mb(
         Mb_out = (rho_sel * W_sel * S).where(updraft != 0, 0.0)
         Mb_out = Mb_out.rename("Mb").assign_attrs({"long_name": "Deep convective mass flux", "units": "kg/s"})
 
-        if verbose:
+        if show_timer:
             print(f"Mb... Done\t({timeit.time() - start_time:.2f}s)")
 
         return Mb_out

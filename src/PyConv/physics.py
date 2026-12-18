@@ -38,7 +38,8 @@ def density(T: xr.DataArray,
     util.check_dataarray(P, "P")
     util.check_positive(Rd, "Rd")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, T, P)
+        if show_timer:
             start_time = time.time()
             print("Density...", end="\r")
         
@@ -48,7 +49,7 @@ def density(T: xr.DataArray,
             "units": "kg/m3",
         }
         rho = rho.rename("rho")
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print("Density... Done"+
                   f"\t({end_time - start_time:.2f}s)")
@@ -108,7 +109,8 @@ def precipitable_water(dim_z: str | None = None,
     util.check_dataarray(rho, "rho", required_dims=[dim_z])
     util.check_option(zgrid_position, ("midpoint", "edge"), "zgrid_position")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, QV, rho, z)
+        if show_timer:
             start_time = time.time()
             print(f"Precipitable Water...", end="\r")
         
@@ -129,7 +131,7 @@ def precipitable_water(dim_z: str | None = None,
             }
         PW = PW.rename("PW")
         
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"Precipitable Water... Done \t({end_time - start_time:.2f}s)")
         
@@ -146,7 +148,8 @@ def sigma_PW(PW: xr.DataArray,
     util.check_dim_names((dim_x, "dim_x"), (dim_y, "dim_y"))
     util.check_dataarray(PW, "PW", required_dims=[dim_x, dim_y])
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, PW)
+        if show_timer:
             start_time = time.time()
             print(f"Precipitable Water Standard Deviation...", end="\r")
         
@@ -158,7 +161,7 @@ def sigma_PW(PW: xr.DataArray,
                 }
         sigma = sigma.rename("sigma_PW")
 
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"Precipitable Water Standard Deviation... Done \t({end_time - start_time:.2f}s)")
 
@@ -204,7 +207,8 @@ def liquid_water_path(dim_z: str,
     util.check_dataarray(rho, "rho", required_dims=[dim_z])
     util.check_option(zgrid_position, ("midpoint", "edge"), "zgrid_position")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, QC, rho)
+        if show_timer:
             start_time = time.time()
             print(f"Liquid Water Path...", end="\r")
         
@@ -219,7 +223,7 @@ def liquid_water_path(dim_z: str,
             "units" : "kg/m2 or mm",
             }
         LWP = LWP.rename("LWP")
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"Liquid Water Path... Done \t({end_time - start_time:.2f}s)")
         
@@ -265,7 +269,8 @@ def ice_water_path(dim_z: str,
     util.check_dataarray(rho, "rho", required_dims=[dim_z])
     util.check_option(zgrid_position, ("midpoint", "edge"), "zgrid_position")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, QI, rho)
+        if show_timer:
             start_time = time.time()
             print(f"Ice Water Path...", end="\r")
         
@@ -281,7 +286,7 @@ def ice_water_path(dim_z: str,
             }
         IWP = IWP.rename("IWP")
         
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"Ice Water Path... Done \t({end_time - start_time:.2f}s)")
         
@@ -320,7 +325,8 @@ def precipitation(QR: xr.DataArray,
     util.check_dataarray(QR, "QR")
     util.check_dataarray(rho, "rho")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, QR, rho, z)
+        if show_timer:
             start_time = time.time()
             print("Precipitation...", end="\r")
         
@@ -345,7 +351,7 @@ def precipitation(QR: xr.DataArray,
             }
         Precipitation = Precipitation.rename("PREC")
         
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print("Precipitation... Done"+
                   f"\t({end_time - start_time:.2f}s)")
@@ -395,7 +401,8 @@ def condensation(dim_z: str,
     util.check_dataarray(rho, "rho")
     util.check_type(return_3D, bool, "return_3D")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, W, QV, rho)
+        if show_timer:
             start_time = time.time()
             print("Condensation...", end="\r")
 
@@ -436,7 +443,7 @@ def condensation(dim_z: str,
             }
             CR = CR.rename("CR")
 
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"Condensation... Done\t({end_time - start_time:.2f}s)")
 
@@ -1002,7 +1009,8 @@ def parcel_profile(dim_z: str,
     util.check_dataarray(P, "P")
     util.check_dataarray(Td, "Td")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, P, T, Td)
+        if show_timer:
             start_time = time.time()
             print("Parcel Profile...", end="\r")
         dims = list(T.dims)
@@ -1030,7 +1038,7 @@ def parcel_profile(dim_z: str,
 
         T_PARCEL.attrs = {"long_name": "Parcel Temperature", "units": "K"}
         T_PARCEL = T_PARCEL.rename("T_PARCEL")
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"Parcel Profile... Done\t({end_time - start_time:.2f}s)")
         return T_PARCEL
@@ -1063,7 +1071,8 @@ def dewpoint_temperature(P: xr.DataArray,
     util.check_dataarray(P, "P")
     util.check_dataarray(QV, "QV")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, P, QV)
+        if show_timer:
             start_time = time.time()
             print("Dewpoint Temperature...", end="\r")
         
@@ -1081,7 +1090,7 @@ def dewpoint_temperature(P: xr.DataArray,
         }
         Td = Td.rename("Td")
         
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"Dewpoint Temperature... Done\t({end_time - start_time:.2f}s)")
         
@@ -1132,7 +1141,8 @@ def lcl(P: xr.DataArray,
     util.check_dataarray(z, "z", required_dims=[dim_z])
     util.check_type(interpolate, bool, "interpolate")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, P, T, Td, z)
+        if show_timer:
             start_time = time.time()
             print("LCL...", end="\r")
             
@@ -1177,7 +1187,7 @@ def lcl(P: xr.DataArray,
         z_lcl.attrs = {"long_name": "Lifting Condensation Level Altitude", "units": "m"}
         z_lcl = z_lcl.rename("z_LCL")
         
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"LCL... Done\t({end_time - start_time:.2f}s)")
             
@@ -1241,7 +1251,8 @@ def lfc(P: xr.DataArray,
     util.check_type(interpolate, bool, "interpolate")
     util.check_dataarray(T_parcel, "T_parcel", allow_none=True)
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, P, T, Td, z, T_parcel)
+        if show_timer:
             start_time = time.time()
             print("LFC...", end="\r")
 
@@ -1290,7 +1301,7 @@ def lfc(P: xr.DataArray,
         T_LFC = T_LFC.rename("T_LFC")
         z_LFC = z_LFC.rename("z_LFC")
 
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"LFC... Done\t({end_time - start_time:.2f}s)")
 
@@ -1333,7 +1344,8 @@ def cape_cin(dim_z: str,
     util.check_dataarray(P, "P")
     util.check_dataarray(Td, "Td")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, P, T, Td)
+        if show_timer:
             start_time = time.time()
             print("CAPE & CIN...", end="\r")
 
@@ -1371,7 +1383,7 @@ def cape_cin(dim_z: str,
         CAPE = CAPE.rename("CAPE")
         CIN = CIN.rename("CIN")
 
-        if verbose:
+        if show_timer:
             end_time = time.time()
             print(f"CAPE & CIN... Done\t({end_time - start_time:.2f}s)")
         return CAPE, CIN

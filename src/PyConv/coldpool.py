@@ -179,7 +179,8 @@ def get_density(
         util.check_dataarray(P, "P")
         util.check_positive(Rd, "Rd")
         try:
-            if verbose:
+            show_timer = util.should_log_time(verbose, T, P)
+            if show_timer:
                 start_time = timeit.time()
                 print("Density...", end="\r")
 
@@ -191,7 +192,7 @@ def get_density(
             }
             rho = rho.rename("rho")
 
-            if verbose:
+            if show_timer:
                 end_time = timeit.time()
                 print("Density... Done"+
                       f"\t({end_time - start_time:.2f}s)")
@@ -245,7 +246,8 @@ def get_potential_temperature(
     util.check_positive(Rd, "Rd")
     util.check_positive(Cp, "Cp")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, T, P)
+        if show_timer:
             start_time = timeit.time()
             print("Potential temperature...", end="\r")
 
@@ -258,7 +260,7 @@ def get_potential_temperature(
             }
         theta = theta.rename("theta")
         
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("Potential temperature... Done"+
                   f"\t({end_time - start_time:.2f}s)")
@@ -297,7 +299,8 @@ def get_virtual_potential_temperature(
     util.check_dataarray(QV, "QV")
     util.check_dataarray(theta, "theta")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, QV, theta)
+        if show_timer:
             start_time = timeit.time()
             print("Virtual potential temperature...", end="\r")
         
@@ -309,7 +312,7 @@ def get_virtual_potential_temperature(
             }
         theta_v = theta_v.rename("theta_v")
         
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("Virtual potential temperature... Done"+
                   f"\t({end_time - start_time:.2f}s)")
@@ -363,7 +366,8 @@ def get_theta_v_tilde(
     util.check_positive(zmax, "zmax")
     util.check_option(zgrid_position, ["midpoint", "edge"], "zgrid_position")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, rho, theta_v)
+        if show_timer:
             start_time = timeit.time()
             print("Virtual potential temperature mass weigthed average...", end="\r")
         
@@ -396,7 +400,7 @@ def get_theta_v_tilde(
         }
         theta_v_tilde = theta_v_tilde.rename("theta_v_tilde")
         
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("Virtual potential temperature mass weigthed average... Done"+
                   f"\t({end_time - start_time:.2f}s)")
@@ -543,7 +547,8 @@ def get_hmix(
         # Clamp zmax to actual z range
         zmax = min(zmax, float(z[-1].values)) # In case zmax > z.max()
 
-        if verbose:
+        show_timer = util.should_log_time(verbose, theta_v, theta_v_tilde)
+        if show_timer:
             start_time = timeit.time()
             print(f"hmix (interpolate {interpolate})...", end="\r")
         
@@ -574,7 +579,7 @@ def get_hmix(
         hmix.attrs = {"long_name": "Mixed layer height", "units" : "m"}
         hmix = hmix.rename("hmix")
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"hmix (interpolate {interpolate})... Done "+
                 f"\t({end_time - start_time:.2f}s)")    
@@ -943,7 +948,8 @@ def get_UV_at_hmix(
     util.check_dataarray(U, "U", required_dims=[dim_z])
     util.check_dataarray(V, "V", required_dims=[dim_z])
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, hmix, U, V)
+        if show_timer:
                 start_time = timeit.time()
                 print(f"U_at_hmix, V_at_hmix (interpolate {interpolate})...", end="\r")
 
@@ -961,7 +967,7 @@ def get_UV_at_hmix(
             U_at_hmix = _select_z_level(dim_z=dim_z, variable=U, z_target=hmix)
             V_at_hmix = _select_z_level(dim_z=dim_z, variable=V, z_target=hmix)
             
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"U_at_hmix, V_at_hmix (interpolate {interpolate})... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -1033,7 +1039,8 @@ def get_UV_mix(
     util.check_dataarray(hmix, "hmix")
     util.check_option(zgrid_position, ["midpoint", "edge"], "zgrid_position")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, U, V, rho, hmix)
+        if show_timer:
             start_time = timeit.time()
             print(f"Umix, Vmix (interpolate {interpolate})...", end="\r")
         
@@ -1098,7 +1105,7 @@ def get_UV_mix(
         Umix = Umix.rename("Umix")
         Vmix = Vmix.rename("Vmix")
             
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"Umix, Vmix (interpolate {interpolate})... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -1148,7 +1155,8 @@ def get_theta_v_mix(
     util.check_dataarray(hmix, "hmix")
     util.check_dataarray(theta_v_tilde, "theta_v_tilde", required_dims=[dim_z])
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, hmix, theta_v_tilde)
+        if show_timer:
             start_time = timeit.time()
             print(f"theta_v_mix (interpolate {interpolate})...", end="\r")
 
@@ -1168,7 +1176,7 @@ def get_theta_v_mix(
                                             "units" : "K"}
         theta_v_mix = theta_v_mix.rename("theta_v_mix")
             
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"theta_v_mix (interpolate {interpolate})... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -1305,7 +1313,8 @@ def get_hadv_thetavmix(
     util.check_dataarray(Vmix, "Vmix", required_dims=[dim_y, dim_x])
     util.check_dataarray(theta_v_mix, "theta_v_mix", required_dims=[dim_y, dim_x])
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, Umix, Vmix, theta_v_mix)
+        if show_timer:
             start_time = timeit.time()
             print(f"Horizontal advection of theta_v_mix...", end="\r")
 
@@ -1348,7 +1357,7 @@ def get_hadv_thetavmix(
         }
         hadv_thetavmix = hadv_thetavmix.rename("hadv_thetavmix")
         
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"Horizontal advection of theta_v_mix... Done "
                   f"\t({end_time - start_time:.2f}s)")
@@ -1436,7 +1445,8 @@ def get_divUV_mix(
     util.check_type(periodic, bool, "periodic")
     util.check_option(zgrid_position, ["midpoint", "edge"], "zgrid_position")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, U, V, rho, hmix)
+        if show_timer:
             start_time = timeit.time()
             print(f"divUV_mix (interpolate {interpolate})...", end="\r")
         
@@ -1505,7 +1515,7 @@ def get_divUV_mix(
             "units": "/s",
         })
         
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"divUV_mix (interpolate {interpolate})... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -1598,7 +1608,8 @@ def get_GUST(
     util.check_type(verbose, bool, "verbose")
     util.check_type(plot, bool, "plot")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, hadv_thetavmix)
+        if show_timer:
             start_time = timeit.time()
             print("GUST...", end="\r")
 
@@ -1669,7 +1680,7 @@ def get_GUST(
             "units": "m2",
         })
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"GUST... Done \t({end_time - start_time:.2f}s)")
 
@@ -1727,7 +1738,8 @@ def get_ENV(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, GUST, theta_v_mix)
+        if show_timer:
             start_time = timeit.time()
             print("ENV...", end="\r")
 
@@ -1744,7 +1756,7 @@ def get_ENV(
 
         ENV = ENV_mask.rename("ENV").assign_attrs({"long_name": "Environment mask", "units": ""})
         
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("ENV... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -1799,7 +1811,8 @@ def get_COLD_byhmix(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, hmix)
+        if show_timer:
             start_time = timeit.time()
             print("COLD_byhmix...", end="\r")
 
@@ -1819,7 +1832,7 @@ def get_COLD_byhmix(
             "hmix_threshold": f"{hmix_threshold} m",
         })
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"COLD_byhmix... Done \t({end_time - start_time:.2f}s)")
 
@@ -1906,7 +1919,8 @@ def get_COLD(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, GUST, theta_v_mix)
+        if show_timer:
             start_time = timeit.time()
             print("COLD...", end="\r")
 
@@ -1968,7 +1982,7 @@ def get_COLD(
             "units": "m2",
         })
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"COLD... Done \t({end_time - start_time:.2f}s)")
 
@@ -2160,7 +2174,8 @@ def get_hcp(
     try:
         z = theta_v[dim_z]
         
-        if verbose:
+        show_timer = util.should_log_time(verbose, hmix, theta_v, theta_v_mix, ENV, COLD)
+        if show_timer:
             start_time = timeit.time()
             print(f"hcp (interpolate {interpolate})...", end="\r")
 
@@ -2213,7 +2228,7 @@ def get_hcp(
             }
         hcp = hcp.rename("hcp")
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"hcp (interpolate {interpolate})... Done "
                   f"\t({end_time - start_time:.2f}s)")
@@ -2325,7 +2340,8 @@ def get_DENS(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, GUST, COLD, hmix, hcp)
+        if show_timer:
             start_time = timeit.time()
             print("DENS...", end="\r")
 
@@ -2384,11 +2400,11 @@ def get_DENS(
                     "long_name": "Density currents labeled mask (filtered by hcp - hmix > hmix)",
                     "units": "",
                 })
-                if verbose:
+                if show_timer:
                     end_time = timeit.time()
                     print(f"DENS... Done \t({end_time - start_time:.2f}s)")
                 return DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd, DENS_filtered
-            if verbose:
+            if show_timer:
                 end_time = timeit.time()
                 print(f"DENS... Done \t({end_time - start_time:.2f}s)")
             return DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd
@@ -2464,12 +2480,12 @@ def get_DENS(
                 "long_name": "Density currents labeled mask (filtered by hcp - hmix > hmix)",
                 "units": "",
             })
-            if verbose:
+            if show_timer:
                 end_time = timeit.time()
                 print(f"DENS... Done \t({end_time - start_time:.2f}s)")
             return DENS, nDENS, dDENS, sDENStot, sDENSavg, sDENSstd, DENS_filtered
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"DENS... Done \t({end_time - start_time:.2f}s)")
 
@@ -2523,7 +2539,8 @@ def get_OUT(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, GUST, theta_v_mix)
+        if show_timer:
             start_time = timeit.time()
             print("OUT...", end="\r")
         
@@ -2540,7 +2557,7 @@ def get_OUT(
 
         OUT = OUT_mask.rename("OUT").assign_attrs({"long_name": "OUT mask", "units": ""})
         
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("OUT... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -2600,7 +2617,8 @@ def get_UV_at_hcp(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, hcp, U, V)
+        if show_timer:
                 start_time = timeit.time()
                 print(f"U_at_hcp, V_at_hcp (interpolate {interpolate})...", end="\r")
 
@@ -2618,7 +2636,7 @@ def get_UV_at_hcp(
             U_at_hcp = _select_z_level(dim_z=dim_z, variable=U, z_target=hcp)
             V_at_hcp = _select_z_level(dim_z=dim_z, variable=V, z_target=hcp)
             
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"U_at_hcp, V_at_hcp (interpolate {interpolate})... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -2697,7 +2715,8 @@ def get_UVscl(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, U, V, hcp, DENS)
+        if show_timer:
             start_time = timeit.time()
             print("Uscl...", end="\r")
         
@@ -2765,7 +2784,7 @@ def get_UVscl(
         Uscl = Uscl.rename("Uscl")
         Vscl = Vscl.rename("Vscl")
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("Uscl... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -2842,7 +2861,8 @@ def get_UVsteer(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, P, U, V)
+        if show_timer:
             start_time = timeit.time()
             print("Usteer...", end="\r")
         
@@ -2882,7 +2902,7 @@ def get_UVsteer(
         Usteer = Usteer.rename("Usteer")
         Vsteer = Vsteer.rename("Vsteer")
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("Usteer... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -2956,7 +2976,8 @@ def get_WAPE(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, theta_v, DENS, hcp)
+        if show_timer:
             start_time = timeit.time()
             print(f"WAPE (interpolate {interpolate})...", end="\r")
 
@@ -3020,7 +3041,7 @@ def get_WAPE(
         WAPE.attrs = {"long_name" : ("Wake available potential energy"+
                                     f"(interpolate {interpolate})"),
                                     "units" : "m2/s2 or J/kg"}
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"WAPE (interpolate {interpolate})... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -3057,7 +3078,8 @@ def get_Cstar(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, WAPE)
+        if show_timer:
             start_time = timeit.time()
             print(f"Cstar...", end="\r")
 
@@ -3066,7 +3088,7 @@ def get_Cstar(
         Cstar = Cstar.rename("Cstar")
         Cstar.attrs = {"long_name" : "Wake spreading speed",
                        "units" : "m/s"}
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"Cstar... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -3133,7 +3155,8 @@ def get_CGUST(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, U, V, DENS, GUST)
+        if show_timer:
             start_time = timeit.time()
             print("CGUST...", end="\r")
 
@@ -3169,7 +3192,7 @@ def get_CGUST(
             "long_name": "Wake propagating speed",
             "units": "m/s",
         })
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"CGUST... Done \t({end_time - start_time:.2f}s)")
 
@@ -3214,7 +3237,8 @@ def get_gust_width(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, GUST)
+        if show_timer:
             start_time = timeit.time()
             print("dgust...", end="\r")
 
@@ -3240,7 +3264,7 @@ def get_gust_width(
             "units": "m",
         })
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"dgust... Done \t({end_time - start_time:.2f}s)")
 
@@ -3310,7 +3334,8 @@ def get_WGUST(
     util.check_type(plot, bool, "plot")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, W, hcp, DENS, GUST)
+        if show_timer:
             start_time = timeit.time()
             print("WGUST...", end="\r")
 
@@ -3400,7 +3425,7 @@ def get_WGUST(
             "units": "m/s",
         }
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"WGUST... Done \t({end_time - start_time:.2f}s)")
 
@@ -3477,7 +3502,8 @@ def get_vorticity(
     util.check_type(verbose, bool, "verbose")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, U, V, W)
+        if show_timer:
             start_time = timeit.time()
             print(f"vorticity...", end="\r")
         
@@ -3528,7 +3554,7 @@ def get_vorticity(
             "long_name" : "Z vorticity component",
             "units" : "/s"
         }
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print(f"vorticity... Done "+
                 f"\t({end_time - start_time:.2f}s)")
@@ -3700,7 +3726,9 @@ def launch_algorithm(
     util.check_type(plot, bool, "plot")
     util.check_type(persist_inputs, bool, "persist_inputs")
 
-    start_time = timeit.time()
+    show_timer = util.should_log_time(verbose, T, P, U, V, QV, U_anomaly)
+    if show_timer:
+        start_time = timeit.time()
 
     if persist_inputs:
         to_persist = [
@@ -3903,7 +3931,7 @@ def launch_algorithm(
         join="outer",
     )
 
-    if verbose:
+    if show_timer:
         end_time = timeit.time()
         print(f"Total time: ({end_time - start_time:.2f}s)")
 
@@ -4035,7 +4063,9 @@ def launch_algorithm_2D(
     if isinstance(hcp, xr.DataArray) and hcp.name is None:
         hcp = hcp.rename("hcp")
 
-    start_time = timeit.time()
+    show_timer = util.should_log_time(verbose, theta_v_mix, Umix, Vmix, hmix, hcp)
+    if show_timer:
+        start_time = timeit.time()
 
     if persist_inputs:
         to_persist = [
@@ -4149,7 +4179,7 @@ def launch_algorithm_2D(
         join="outer",
     )
 
-    if verbose:
+    if show_timer:
         end_time = timeit.time()
         print(f"Total time: ({end_time - start_time:.2f}s)")
 
@@ -4271,7 +4301,9 @@ def get_fields(
     util.check_type(periodic, bool, "periodic")
     util.check_type(verbose, bool, "verbose")
 
-    start_time = timeit.time()
+    show_timer = util.should_log_time(verbose, P, U, V, W, theta_v, hcp, GUST, DENS)
+    if show_timer:
+        start_time = timeit.time()
 
     if isinstance(hcp, xr.DataArray) and not (isinstance(DENS, (int, float)) and DENS == 0):
         hcp_wape = hcp.where(DENS != 0).mean(dim=[dim_y, dim_x])
@@ -4365,7 +4397,7 @@ def get_fields(
         join="outer",
     )
 
-    if verbose:
+    if show_timer:
         end_time = timeit.time()
         print(f"Total time: ({end_time - start_time:.2f}s)")
 

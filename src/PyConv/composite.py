@@ -725,7 +725,8 @@ def composite_times(
         raise ValueError(f"Parameter 'sw' must be a positive integer, got {sw}")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, field, centers)
+        if show_timer:
             start_time = timeit.default_timer()
             print("Composite...", end="\r")
 
@@ -836,7 +837,7 @@ def composite_times(
         # comp.values /= count_tot
         # =====================================================================
 
-        if verbose:
+        if show_timer:
             print(f"Composite... Done\t({timeit.default_timer() - start_time:.2f}s)")
 
         return count_tot, comp
@@ -1107,7 +1108,8 @@ def composite_mask_times(
             raise ValueError(f"Parameter 'min_frac_valid' must be between 0.0 and 1.0, got {min_frac_valid}")
 
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, mask, centers)
+        if show_timer:
             start_time = timeit.default_timer()
             print("composite mask...", end="\r")
 
@@ -1171,7 +1173,7 @@ def composite_mask_times(
             ntrue_tot = ntrue_tot.drop_vars([c for c in ntrue_tot.coords if c != dim1], errors="ignore").rename("ntrue").assign_attrs({
                 "long_name": "number of True transects per x_lag (summed over time)",
             })
-            if verbose:
+            if show_timer:
                 print(f"composite mask... Done	({timeit.default_timer() - start_time:.2f}s)")
             return comp_out, ntot, nvalid_tot, ntrue_tot
 
@@ -1258,7 +1260,7 @@ def composite_mask_times(
             },
         )
 
-        if verbose:
+        if show_timer:
             print(f"composite mask... Done\t({timeit.default_timer() - start_time:.2f}s)")
 
         return comp, ntot, nvalid, ntrue

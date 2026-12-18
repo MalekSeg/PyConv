@@ -365,7 +365,8 @@ def normalized_autocorrelation(
         util.check_dim_names((dim_y, "dim_y"))
     util.check_type(verbose, bool, "verbose")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, image)
+        if show_timer:
             start_time = timeit.time()
             print("Normalized autocorrelation...", end="\r")
 
@@ -407,7 +408,7 @@ def normalized_autocorrelation(
                 flat = img_np.reshape(-1, ny, nx)
                 autocorrelation = compute_fast_autocorr_3d(flat, bool(periodic)).reshape(lead_shape + (ny, nx))
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("Normalized autocorrelation... Done" + f"\t({end_time - start_time:.2f}s)")
 
@@ -747,7 +748,8 @@ def multi_angle_convolution(
         util.check_dim_names((dim_y, "dim_y"))
     util.check_type(verbose, bool, "verbose")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, autocorrelation)
+        if show_timer:
             start_time = timeit.time()
             print("Multi angle convolution...", end="\r")
 
@@ -839,7 +841,7 @@ def multi_angle_convolution(
             )
             res_g = numba_build_gaussians_nb(x_c, y_c, a_arr, b_arr, c_arr, norm_inv)
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("Multi angle convolution... Done" + f"\t({end_time - start_time:.2f}s)")
 
@@ -932,7 +934,8 @@ def alignment(
     util.check_type(theta_range_rad, (xr.DataArray, np.ndarray, list, tuple), "theta_range_rad")
     util.check_type(verbose, bool, "verbose")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, image)
+        if show_timer:
             start_time = timeit.time()
             print("Alignment...", end="\r")
 
@@ -1007,7 +1010,7 @@ def alignment(
         alignment_score = (convolution_max / gaussian_max_mean).where(valid_conv).rename(f"Alignment_score{suffix}")
         alignment_score.attrs = {"long_name": "Normalized alignment score C_max / mean(Gaussian_max)", "units": ""}
 
-        if verbose:
+        if show_timer:
             end_time = timeit.time()
             print("Alignment... Done" + f"\t({end_time - start_time:.2f}s)")
 

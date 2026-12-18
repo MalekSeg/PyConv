@@ -1,3 +1,7 @@
+import time
+from collections import defaultdict
+import dask
+from dask.diagnostics import Profiler
 import numpy as np
 import numba as nb
 import xarray as xr
@@ -148,13 +152,233 @@ def check_dataset(
             )
 
 
+# =============================================================================
+# Dask Detection, Timing & Evaluation Helpers
+# =============================================================================
+
 def is_dask(obj) -> bool:
-    """Return True if an xarray DataArray or Dataset is backed by Dask."""
+    """
+    Return ``True`` if ``obj`` is backed by Dask (lazy xarray or Dask collection).
+
+    Checks ``xarray.DataArray`` and ``xarray.Dataset`` directly via their
+    underlying ``.data`` arrays, then falls back to ``dask.is_dask_collection``
+    so standalone ``dask.array.Array`` and ``dask.delayed.Delayed`` objects are
+    also recognized.
+
+    Parameters
+    ----------
+    obj : Any
+        Object to inspect (e.g., ``xr.DataArray``, ``xr.Dataset``, ``np.ndarray``,
+        Dask collection, scalar, or ``None``).
+
+    Returns
+    -------
+    bool
+        ``True`` if ``obj`` carries a Dask task graph, ``False`` otherwise.
+    """
     if isinstance(obj, xr.DataArray):
         return hasattr(obj.data, "dask")
     if isinstance(obj, xr.Dataset):
         return any(hasattr(obj[v].data, "dask") for v in obj.data_vars)
-    return False
+    # Catch raw dask.array.Array, dask.delayed.Delayed, and other Dask collections
+    return bool(dask.is_dask_collection(obj))
+
+
+def should_log_time(verbose: bool, *objs) -> bool:
+    """
+    Decide whether a lazy-capable PyConv function should print its local timer.
+
+    When inputs are Dask-backed, most PyConv functions only build a task graph
+    and return in milliseconds; printing ``"... Done (0.00s)"`` for each step
+    is misleading and clutters logs. Use :func:`compute` instead to measure real
+    execution time when the graph is evaluated. When all inputs are eager
+    (in-memory NumPy or xarray arrays), the function runs immediately and its
+    per-function timer stays enabled.
+
+    Parameters
+    ----------
+    verbose : bool
+        Caller-supplied verbosity flag. ``False`` always disables the timer.
+    *objs : Any
+        Input arrays or objects that govern whether execution is lazy.
+        ``None`` values and non-array arguments are safely ignored.
+
+    Returns
+    -------
+    bool
+        ``True`` if ``verbose`` is truthy and none of ``objs`` is Dask-backed;
+        ``False`` otherwise.
+    """
+    # Short-circuit before inspecting inputs when verbose output is disabled
+    if not verbose:
+        return False
+    # Suppress per-function timers whenever any input will trigger lazy execution
+    return not any(is_dask(obj) for obj in objs if obj is not None)
+
+
+def compute(
+    *args,
+    label: str = "",
+    verbose: bool = True,
+    profile: bool = False,
+    top_n: int = 12,
+    **kwargs,
+):
+    """
+    Evaluate one or more lazy Dask objects in a single pass and log execution time.
+
+    Acts as a drop-in wrapper around ``dask.compute(*args, **kwargs)`` that
+    measures true wall-clock duration once, when the task graph actually runs.
+    Because PyConv suppresses per-function timers on Dask-backed inputs (see
+    :func:`should_log_time`), calling ``util.compute`` at the end of a lazy
+    pipeline gives accurate timing without breaking Dask graph fusion or forcing
+    extra passes over the input data.
+
+    Parameters
+    ----------
+    *args : Any
+        One or more objects to evaluate jointly (e.g., ``xr.DataArray``,
+        ``xr.Dataset``, ``dask.array.Array``, or ``dask.delayed.Delayed``).
+        Eager objects and ``None`` are passed through unchanged, matching
+        ``dask.compute``.
+    label : str, optional
+        Optional tag printed in brackets before the timing message to identify
+        the simulation, domain, or batch (e.g., an output filename stem).
+        Default is ``""``.
+    verbose : bool, optional
+        If ``True`` (default), print the wall-clock duration after evaluation
+        (plus the profile breakdown when ``profile=True``). If ``False``,
+        compute silently without printing.
+    profile : bool, optional
+        If ``True`` (and ``verbose=True``), wrap ``dask.compute`` in
+        ``dask.diagnostics.Profiler`` and print the ``top_n`` slowest Dask task
+        groups ranked by cumulative worker time, along with total worker time
+        and effective parallelism (``worker_time / wall_time``). Default is
+        ``False`` to avoid profiling overhead on routine runs.
+    top_n : int, optional
+        Maximum number of task rows to display when ``profile=True``. Must be
+        non-negative; ``0`` prints only the summary line without individual
+        rows. Default is ``12``.
+    **kwargs : Any
+        Extra keyword arguments forwarded directly to ``dask.compute`` (such as
+        ``scheduler="threads"`` or ``num_workers=4``).
+
+    Returns
+    -------
+    Any or tuple
+        - If a **single** argument is passed, returns the computed object
+          directly (unlike raw ``dask.compute(x)``, which returns a 1-tuple
+          ``(x,)``). This lets ``ds = util.compute(ds)`` replace
+          ``ds = ds.compute()`` directly.
+        - If **multiple** arguments are passed, returns a tuple of computed
+          objects in the same order as ``args`` (preserving any ``None``
+          entries).
+        - If **no** arguments are passed, returns an empty tuple ``()``.
+
+    Notes
+    -----
+    - ``dask.diagnostics.Profiler`` only records tasks executed by Dask's local
+      schedulers (``threads``, ``processes``, ``synchronous``). If a
+      ``dask.distributed`` client is active (or all inputs are already eager),
+      no task records are collected and only wall-clock time is shown.
+    - **Worker time** sums execution durations across all worker threads or
+      processes, so it can exceed wall-clock time. The ratio
+      ``tot_worker / wall`` gives the effective parallel speedup (values well
+      below ``num_workers`` usually indicate I/O stalls, GIL contention, or
+      chunks that are too large/few).
+    - Tasks are grouped by stripping the trailing Dask hash token (e.g.,
+      ``"apply_ufunc-a1b2c3..."`` -> ``"apply_ufunc"``) so all chunks belonging
+      to the same logical kernel are summed into one row.
+
+    Examples
+    --------
+    Evaluate a single lazy Dataset (replaces ``ds_out = ds_out.compute()``):
+
+    >>> ds_out = util.compute(ds_out, label="NARVAL2_afr_box")
+
+    Evaluate multiple targets in one fused pass, including a delayed NetCDF
+    write and an optional ``None`` placeholder:
+
+    >>> ds_out, t_z0, _ = util.compute(
+    ...     ds_out, t_z0_da, nc_delayed,
+    ...     label=stem, verbose=verbose, profile=False,
+    ... )
+
+    Enable profiling to inspect the slowest Dask kernels:
+
+    >>> ds_out, _ = util.compute(ds_out, nc_delayed, label=stem, profile=True, top_n=10)
+    """
+    # Validate control parameters before launching a potentially long computation
+    check_type(label, str, "label")
+    check_type(verbose, bool, "verbose")
+    check_type(profile, bool, "profile")
+    if isinstance(top_n, bool) or not isinstance(top_n, (int, np.integer)):
+        raise TypeError(f"Parameter 'top_n' must be an integer, got {type(top_n).__name__}.")
+    if top_n < 0:
+        raise ValueError(f"Parameter 'top_n' must be non-negative, got {top_n}.")
+
+    # Match dask.compute() when called with no targets
+    if not args:
+        return ()
+
+    # Show a transient status line matching PyConv's existing verbose convention
+    prefix = f"[{label}] " if label else ""
+    if verbose:
+        print(f"{prefix}Dask compute...", end="\r", flush=True)
+
+    # Attach Profiler only when profiling output will actually be displayed
+    use_profiler = profile and verbose
+    t0 = time.perf_counter()
+    prof = None
+    if use_profiler:
+        with Profiler() as prof:
+            result = dask.compute(*args, **kwargs)
+    else:
+        result = dask.compute(*args, **kwargs)
+    wall = time.perf_counter() - t0
+
+    if verbose:
+        # Flush immediately so redirected batch logs (e.g. SLURM) stay up to date
+        print(f"{prefix}Dask compute... Done ({wall:.2f}s)", flush=True)
+
+        if prof is not None:
+            if not prof.results:
+                # Happens when all inputs are already eager or a distributed client is active
+                print(f"{prefix}  (no local Dask task profile recorded)", flush=True)
+            else:
+                # Sum worker time and task counts by logical operation prefix.
+                # Dask keys are usually tuples ("op-<hash>", i, j) or strings "op-<hash>".
+                by_name: defaultdict[str, float] = defaultdict(float)
+                counts: defaultdict[str, int] = defaultdict(int)
+                for rec in prof.results:
+                    raw_key = rec.key[0] if isinstance(rec.key, tuple) and rec.key else rec.key
+                    key_str = str(raw_key)
+                    # Strip trailing "-<hash>" so all chunks of one operation merge into one row
+                    name = key_str.rsplit("-", 1)[0] if "-" in key_str else key_str
+                    by_name[name] += max(0.0, rec.end_time - rec.start_time)
+                    counts[name] += 1
+
+                # Report cumulative worker time and effective parallel speedup over wall time
+                tot_worker = sum(by_name.values())
+                speedup = tot_worker / wall if wall > 0.0 else 0.0
+                print(
+                    f"{prefix}  worker={tot_worker:.2f}s, wall={wall:.2f}s "
+                    f"(effective speedup {speedup:.2f}x, {len(prof.results)} tasks)",
+                    flush=True,
+                )
+
+                # Print the slowest top_n task groups in descending worker-time order
+                if top_n > 0:
+                    ranked = sorted(by_name.items(), key=lambda kv: kv[1], reverse=True)
+                    for name, dt in ranked[: int(top_n)]:
+                        pct = (100.0 * dt / tot_worker) if tot_worker > 0.0 else 0.0
+                        print(
+                            f"    {dt:7.2f}s ({pct:5.1f}%)  x{counts[name]:<5d}  {name}",
+                            flush=True,
+                        )
+
+    # Unwrap 1-element results for convenience (matches obj.compute()); keep tuple for multi-arg calls
+    return result[0] if len(args) == 1 else result
 
 
 def ensure_core_dim_unchunked(

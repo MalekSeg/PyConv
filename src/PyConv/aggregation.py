@@ -55,7 +55,8 @@ def iorg(
 
         mask_da = xr.DataArray(mask) if isinstance(mask, np.ndarray) else mask
 
-        if verbose:
+        show_timer = util.should_log_time(verbose, mask)
+        if show_timer:
             start_time = timeit.time()
             print("Iorg...", end="\r")
 
@@ -77,7 +78,7 @@ def iorg(
         )
         Iorg = Iorg.rename("Iorg").assign_attrs({"long_name": "Organization index", "units": ""})
 
-        if verbose:
+        if show_timer:
             print(f"Iorg... Done\t({timeit.time() - start_time:.2f}s)")
 
         return Iorg
@@ -177,7 +178,8 @@ def Lorg(
     util.check_type(edge_mode, str, "edge_mode")
     util.check_type(verbose, bool, "verbose")
     try:
-        if verbose:
+        show_timer = util.should_log_time(verbose, mask)
+        if show_timer:
             start_time = timeit.time()
             print("Lorg...", end="\r")
 
@@ -228,7 +230,7 @@ def Lorg(
             "units": "",
         })
 
-        if verbose:
+        if show_timer:
             print(f"Lorg... Done\t({timeit.time() - start_time:.2f}s)")
 
         return Lorg_da, Iorg_da
