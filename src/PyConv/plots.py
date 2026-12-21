@@ -3070,3 +3070,1071 @@ def animate(
         print(f"animate failed\n{traceback.format_exc()}")
         return None
 
+#-----------------------------------------------------------------------------
+# Modular High-Level Figure & Animation API (deep_merge, render_figure, animate_figure)
+#-----------------------------------------------------------------------------
+import copy as _copy
+from matplotlib.ticker import ScalarFormatter as _ScalarFormatter
+
+
+def deep_merge(base: dict | None, override: dict | None) -> dict:
+    """
+    Recursively merge two dictionaries without mutating either input.
+
+    Nested dictionaries are merged key-by-key so a per-axis or per-layer override
+    (for example ``{"cbar_kw": {"extend": "neither"}}``) preserves sibling defaults
+    (such as ``"fraction"`` and ``"pad"``) defined at the figure level.
+
+    Parameters
+    ----------
+    base : dict or None
+        Base dictionary providing default values.
+    override : dict or None
+        Override dictionary whose keys take precedence over ``base``.
+
+    Returns
+    -------
+    dict
+        New merged dictionary.
+    """
+    out = _copy.deepcopy(base) if base else {}
+    if not override:
+        return out
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(out.get(key), dict):
+            out[key] = deep_merge(out[key], val)
+        else:
+            out[key] = _copy.deepcopy(val)
+    return out
+
+
+def format_axis_scientific(
+    ax,
+    axis: str = "y",
+    fontsize: int = 32,
+    xpad: float | None = None,
+    ypad: float | None = None,
+    use_math_text: bool = False,
+    powerlimits: tuple[int, int] = (-2, 3),
+    append_to_label: bool = False,
+) -> None:
+    """
+    Apply scientific ``ScalarFormatter`` tick labels and relocate the scale multiplier.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes or None
+        Target axes object.
+    axis : {"x", "y", "both"}, default "y"
+        Axis or axes to format.
+    fontsize : int, default 32
+        Font size for the relocated offset annotation when ``append_to_label=False``.
+    xpad, ypad : float or None, optional
+        Annotation point offsets relative to the axis corner.
+    use_math_text : bool, default False
+        Render the scientific scale factor using Matplotlib math text (e.g. ``10^3``).
+    powerlimits : tuple of (int, int), default (-2, 3)
+        Exponent thresholds outside which scientific formatting activates.
+    append_to_label : bool, default False
+        If True, append ``[<offset>]`` to the axis label instead of drawing an annotation.
+    """
+    if ax is None:
+        return
+    targets = ("y", "x") if axis == "both" else (axis,)
+    for ax_name in targets:
+        axis_obj = ax.yaxis if ax_name == "y" else ax.xaxis
+        formatter = axis_obj.get_major_formatter()
+        if not isinstance(formatter, _ScalarFormatter):
+            formatter = _ScalarFormatter(useMathText=use_math_text)
+            axis_obj.set_major_formatter(formatter)
+        formatter.set_powerlimits(powerlimits)
+        formatter.set_useMathText(use_math_text)
+        axis_obj.get_offset_text().set_visible(False)
+        formatter.set_locs(axis_obj.get_majorticklocs())
+        offset = formatter.get_offset()
+        if offset:
+            if append_to_label:
+                curr = ax.get_ylabel() if ax_name == "y" else ax.get_xlabel()
+                if offset not in curr:
+                    lbl = f"{curr} [{offset}]" if curr else offset
+                    if ax_name == "y":
+                        ax.set_ylabel(lbl)
+                    else:
+                        ax.set_xlabel(lbl)
+            else:
+                if ax_name == "y":
+                    ax.annotate(
+                        offset,
+                        xy=(0.0, 1.0),
+                        xycoords="axes fraction",
+                        xytext=(0 if xpad is None else xpad, 10 if ypad is None else ypad),
+                        textcoords="offset points",
+                        fontsize=fontsize,
+                        ha="left",
+                        va="bottom",
+                    )
+                else:
+                    ax.annotate(
+                        offset,
+                        xy=(1.0, 0.0),
+                        xycoords="axes fraction",
+                        xytext=(10 if xpad is None else xpad, -20 if ypad is None else ypad),
+                        textcoords="offset points",
+                        fontsize=fontsize,
+                        ha="left",
+                        va="top",
+                    )
+
+
+def format_cbar_scientific_bottom(
+    cbar,
+    fontsize: int = 36,
+    xpad: float = -0.5,
+    ypad: float = 1.0,
+    use_math_text: bool = False,
+    powerlimits: tuple[int, int] = (-2, 3),
+) -> None:
+    """
+    Format a vertical colorbar using scientific notation and place the scale factor at the bottom.
+
+    Parameters
+    ----------
+    cbar : matplotlib.colorbar.Colorbar or None
+        Colorbar instance to format.
+    fontsize : int, default 36
+        Font size for the scientific offset label.
+    xpad, ypad : float, default (-0.5, 1.0)
+        Point offsets relative to the bottom-right corner of the colorbar axis.
+    use_math_text : bool, default False
+        Whether to format the scientific factor as math text.
+    powerlimits : tuple of (int, int), default (-2, 3)
+        Exponent thresholds for scientific notation.
+    """
+    if cbar is None:
+        return
+    cbar.formatter.set_powerlimits(powerlimits)
+    cbar.formatter.set_useMathText(use_math_text)
+    cbar.update_ticks()
+    cbar.ax.yaxis.get_offset_text().set_visible(False)
+    cbar.formatter.set_locs(cbar.ax.yaxis.get_majorticklocs())
+    offset = cbar.formatter.get_offset()
+    if offset:
+        cbar.ax.annotate(
+            offset,
+            xy=(1.0, 0.0),
+            xycoords="axes fraction",
+            xytext=(xpad, ypad),
+            textcoords="offset points",
+            fontsize=fontsize,
+            ha="left",
+            va="top",
+        )
+
+
+def _slice_with_sel(arr, slice_sel: dict | None):
+    """Slice an ``xr.DataArray`` along every dimension present in ``slice_sel``."""
+    if arr is None or not slice_sel or not hasattr(arr, "dims"):
+        return arr
+    sel = {d: idx for d, idx in slice_sel.items() if d in arr.dims and idx is not None}
+    return arr.isel(sel) if sel else arr
+
+
+def _compute_layer_bounds(
+    data,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    qbounds: tuple[float, float] | None = None,
+    symmetric: bool = False,
+) -> tuple[float | None, float | None]:
+    """
+    Resolve finite ``(vmin, vmax)`` color limits with quantile and symmetric-bound support.
+
+    Guards against all-NaN or constant fields so Matplotlib never raises normalization errors.
+    """
+    arr = np.asarray(data.values if hasattr(data, "values") else data, dtype=float)
+    finite = np.isfinite(arr)
+    if symmetric:
+        if vmin is None and vmax is None:
+            q_hi = float(qbounds[1]) if (qbounds is not None and len(qbounds) == 2) else 0.99
+            lim = float(np.nanpercentile(np.abs(arr), q_hi * 100.0)) if np.any(finite) else 1.0
+            lim = 1.0 if (not np.isfinite(lim) or lim == 0.0) else lim
+            return -lim, lim
+        if vmin is None and vmax is not None:
+            return -abs(float(vmax)), abs(float(vmax))
+        if vmax is None and vmin is not None:
+            return -abs(float(vmin)), abs(float(vmin))
+        return float(vmin), float(vmax)
+
+    if qbounds is not None and len(qbounds) == 2:
+        qmin, qmax = float(qbounds[0]), float(qbounds[1])
+        if vmin is None:
+            vmin = float(np.nanquantile(arr, qmin)) if np.any(finite) else 0.0
+        if vmax is None:
+            vmax = float(np.nanquantile(arr, qmax)) if np.any(finite) else 1.0
+
+    if vmin is not None and not np.isfinite(vmin):
+        vmin = float(np.nanmin(arr)) if np.any(finite) else 0.0
+    if vmax is not None and not np.isfinite(vmax):
+        vmax = float(np.nanmax(arr)) if np.any(finite) else (0.0 if vmin is None else vmin) + 1.0
+    if vmin is not None and vmax is not None and vmax <= vmin:
+        dmax = float(np.nanmax(arr)) if np.any(finite) else vmin + 1.0
+        vmax = dmax if (np.isfinite(dmax) and dmax > vmin) else vmin + 1.0
+    return vmin, vmax
+
+
+def _setup_geo_axis_once(ax, gridlabel_kw: dict | None = None, geo_kw: dict | None = None) -> None:
+    """Configure coastlines, borders, land/ocean, and lat/lon gridlines once per Cartopy GeoAxes."""
+    if getattr(ax, "_pyconv_geo_ready", False):
+        return
+    geo_opts = {
+        "coastlines_res": "10m",
+        "borders": True,
+        "land": True,
+        "ocean": True,
+        "gridlines": True,
+        **(geo_kw or {}),
+    }
+    if geo_opts.get("coastlines_res"):
+        ax.coastlines(resolution=geo_opts["coastlines_res"])
+    if geo_opts.get("borders", True):
+        ax.add_feature(cfeature.BORDERS, linestyle=":")
+    if geo_opts.get("land", True):
+        ax.add_feature(cfeature.LAND, facecolor="lightgray")
+    if geo_opts.get("ocean", True):
+        ax.add_feature(cfeature.OCEAN, facecolor="lightblue")
+    if geo_opts.get("gridlines", True):
+        gl = ax.gridlines(draw_labels=True)
+        gl.top_labels = False
+        gl.right_labels = False
+        gl_style = {"size": 15, **(gridlabel_kw or {})}
+        gl.xlabel_style = gl_style
+        gl.ylabel_style = gl_style
+    ax._pyconv_geo_ready = True
+
+
+def _format_auto_panel_title(
+    primary_data,
+    mask_labels: list[str],
+    subtitles: list,
+    slice_sel: dict | None,
+    z_coord=None,
+    show_slice_info: bool = False,
+) -> str:
+    """Build a multi-line panel title from primary field metadata, scalar subtitles, and masks."""
+    data_name = ""
+    if primary_data is not None:
+        attrs = getattr(primary_data, "attrs", {}) or {}
+        data_name = str(attrs.get("long_name", getattr(primary_data, "name", "Field")) or "Field").strip()
+
+    lines = []
+    if data_name and (show_slice_info or (not subtitles and not mask_labels)):
+        lines.append(data_name)
+
+    if show_slice_info and slice_sel:
+        info_bits = []
+        for dim_name, idx in slice_sel.items():
+            if idx is None:
+                continue
+            if dim_name in ("z", "zt", "height"):
+                if z_coord is not None:
+                    info_bits.append(f"{float(z_coord[idx]):.1f} m")
+                elif primary_data is not None and hasattr(primary_data, "coords") and dim_name in primary_data.coords:
+                    info_bits.append(f"{float(primary_data.coords[dim_name].values[idx]):.1f} m")
+                else:
+                    info_bits.append(f"{dim_name}={idx}")
+            elif dim_name == "time":
+                info_bits.append(f"t{idx}")
+            else:
+                info_bits.append(f"{dim_name}={idx}")
+        if info_bits:
+            lines.append(" - ".join(info_bits))
+
+    if subtitles:
+        sub_parts = []
+        for s in subtitles:
+            s_sl = _slice_with_sel(s, slice_sel)
+            s_val = float(s_sl) if np.ndim(s_sl) == 0 else float(np.nanmean(s_sl))
+            sub_parts.append(f"{getattr(s, 'name', 'metric')} {s_val:.2f}")
+        lines.append(" ".join(sub_parts))
+
+    if mask_labels:
+        lines.append(" ".join(mask_labels))
+
+    if not lines:
+        return ""
+    return "\n" + "\n".join(lines) + "\n"
+
+
+def render_figure(
+    panels: list[dict],
+    x=None,
+    y=None,
+    nrows: int | None = None,
+    ncols: int | None = None,
+    figsize: tuple[float, float] | None = None,
+    dpi: int = 100,
+    layout: str | None = "compressed",
+    gridspec_kw: dict | None = None,
+    sharex: bool | str = False,
+    sharey: bool | str = False,
+    project: bool = False,
+    map_crs=ccrs.PlateCarree(),
+    data_crs=ccrs.PlateCarree(),
+    slice_sel: dict | None = None,
+    suptitle: str | None = None,
+    suptitle_kw: dict | None = None,
+    common_kw: dict | None = None,
+    map_kw: dict | None = None,
+    contour_kw: dict | None = None,
+    contourf_kw: dict | None = None,
+    plot_kw: dict | None = None,
+    streamplot_kw: dict | None = None,
+    layout_pad_kw: dict | None = None,
+    return_axes: bool = False,
+):
+    """
+    Build a modular single- or multi-axis Matplotlib figure from declarative panel specs.
+
+    Each entry in ``panels`` describes one axis (projected Cartopy ``GeoAxes`` or
+    Cartesian ``Axes``) containing any ordered stack of composable ``layers``
+    (``"pcolormesh"``, ``"contourf"``, ``"contour"``, ``"streamplot"``, ``"quiver"``,
+    ``"line"``, ``"scatter"``, ``"bar"``, ``"axvline"``, ``"axhline"``, ``"rect"``,
+    or ``"custom"``). Every figure-level style dictionary (``common_kw``, ``map_kw``,
+    ``contour_kw``, ``contourf_kw``, ``plot_kw``, ``streamplot_kw``) is recursively
+    merged with per-panel and per-layer overrides via :func:`deep_merge`, allowing
+    e.g. ``cbar_kw={"extend": "both"}`` on axis 1 and ``cbar_kw={"extend": "neither"}``
+    on axis 2 without repeating unchanged colorbar options.
+
+    Parameters
+    ----------
+    panels : list of dict
+        Ordered list of panel specification dictionaries. Supported panel keys:
+
+        - ``layers`` : list of dict
+            Ordered drawing layers on this axis. Each layer dict specifies ``kind``
+            (default ``"pcolormesh"`` if ``"data"`` is provided) plus layer options:
+
+            * ``"pcolormesh"``: ``data``, optional ``x``/``y``, ``cmap``,
+              ``discrete_cmap``, ``num_colors``, ``vmin``, ``vmax``, ``qbounds``
+              (tuple ``(qmin, qmax)``), ``symmetric`` (bool), ``bounds_from_full``
+              (bool, default ``False``), ``pcolor_kw``, ``cbar`` (bool, default True),
+              ``cbar_group`` (str to share one colorbar across multiple panels),
+              ``cbar_kw``, ``cbarlabel_kw``, ``cbarticks_kw``, ``cbar_nbins`` (int),
+              ``cbar_sci_bottom`` (bool or dict), ``map_kw``.
+            * ``"contourf"``: ``data``, optional ``x``/``y``, ``mask`` (bool: draws
+              ``data > threshold`` with ``levels=[0.5, 1.5]``, skips empty masks),
+              ``threshold`` (float, default ``0.0``), ``auto_levels`` (tuple
+              ``(frac_lo, frac_hi, n_levels)`` for positive overlays such as 2D Gaussians),
+              ``contourf_kw``, ``colors``/``cmap``/``levels``/``alpha``, ``cbar`` (bool),
+              ``cbar_kw``, ``cbarlabel_kw``, ``cbarticks_kw``, ``label`` (str).
+            * ``"contour"``: ``data``, optional ``x``/``y``, ``mask`` (bool: single
+              ``levels=[0.5]`` boundary), ``threshold`` (float, default ``0.0``),
+              ``contour_kw``, ``colors``/``linewidths``/``levels``, ``label`` (str).
+            * ``"streamplot"``: ``u``, ``v`` (or ``w``), optional ``x``/``y``,
+              ``streamplot_kw``.
+            * ``"quiver"``: ``u``, ``v``, optional ``x``/``y``, ``quiver_kw``.
+            * ``"line"`` (alias ``"plot"``): ``x``, ``y``, ``plot_kw`` (or inline style
+              keys such as ``color``, ``linewidth``, ``linestyle``, ``marker``, ``label``).
+            * ``"scatter"``: ``x``, ``y``, ``scatter_kw`` (or inline style keys).
+            * ``"bar"``: ``x``, ``height`` (or ``y``), ``bar_kw`` (or inline style keys).
+            * ``"axvline"`` / ``"axhline"``: ``pos`` (or ``x``/``y``), ``kw`` (or inline keys).
+            * ``"rect"`` / ``"patch"``: ``xy``, ``width``, ``height``, ``patch_kw``
+              (or pre-built ``patch`` artist).
+            * ``"custom"``: ``fn`` callable ``fn(fig, ax, slice_sel)``.
+
+        - ``x``, ``y`` : array-like, optional
+            Panel-level coordinates overriding figure-level ``x``, ``y``.
+        - ``project`` : bool, optional
+            Override figure-level ``project`` for this axis (allows mixing Cartopy
+            maps and Cartesian transects/curves in the same figure).
+        - ``map_crs``, ``data_crs``, ``geo_kw`` : optional
+            Per-panel Cartopy projection and map-feature options.
+        - ``grid_pos`` : tuple, optional
+            Explicit GridSpec position ``(row, col)`` (slices supported).
+        - ``sharex_with``, ``sharey_with`` : int, optional
+            Panel index whose x- or y-axis this panel shares.
+        - ``title`` : str or ``"auto"``, optional
+            Axis title string, or ``"auto"`` to compose title from field/subtitles/masks.
+        - ``subtitles`` : list of xr.DataArray, optional
+            Scalar or spatially averaged metrics appended to ``title="auto"``.
+        - ``z_coord`` : array-like, optional
+            Altitude coordinate used when ``show_slice_info=True`` in auto titles.
+        - ``show_slice_info`` : bool, optional
+            Include sliced ``z``/``time`` values in ``title="auto"``.
+        - ``common_kw``, ``map_kw`` : dict, optional
+            Per-panel style overrides deep-merged over figure defaults.
+        - ``xlim``, ``ylim``, ``extent``, ``aspect``, ``invert_yaxis`` : optional
+            Axis limits, geographic extent, aspect ratio, and y-axis inversion.
+        - ``nbins`` : int or tuple of (int, int), optional
+            Call ``ax.locator_params`` on Cartesian axes.
+        - ``xticks``, ``yticks`` : sequence, optional
+            Explicit tick positions.
+        - ``grid_kw`` : dict, optional
+            Passed to ``ax.grid(**grid_kw)``.
+        - ``spine_kw`` : dict, optional
+            Mapping ``{spine_name: bool}`` to toggle axis spines.
+        - ``legend_kw`` : dict or bool, optional
+            Legend configuration (``True`` uses defaults; dict forwards to ``ax.legend``).
+        - ``legend_handles``, ``legend_labels`` : list, optional
+            Explicit handles/labels passed to ``ax.legend``.
+        - ``sci_axis`` : str or dict, optional
+            Format axis ticks with :func:`format_axis_scientific` (e.g. ``"y"`` or
+            ``{"axis": "y", "append_to_label": True}``).
+        - ``post_fn`` : callable, optional
+            Final callback ``post_fn(fig, ax)`` invoked after all layers and styling.
+    x, y : array-like or None, optional
+        Default horizontal/vertical coordinates shared by panels unless overridden.
+    nrows, ncols : int or None, optional
+        Subplot grid dimensions. When omitted, chosen automatically from ``len(panels)``.
+    figsize : tuple of (float, float) or None, optional
+        Figure size in inches. Defaults to ``(14 * ncols, 11 * nrows)``.
+    dpi : int, default 100
+        Figure resolution in dots per inch.
+    layout : str or None, default "compressed"
+        Matplotlib figure layout engine (``"compressed"``, ``"constrained"``, ``"tight"``, or ``None``).
+    gridspec_kw : dict or None, optional
+        Arguments forwarded to ``fig.add_gridspec`` (e.g. ``{"height_ratios": [3, 1]}``).
+    sharex, sharey : bool or str, default False
+        Share x- or y-axes across Cartesian panels (when ``True``, shares with first Cartesian axis).
+    project : bool, default False
+        Default Cartopy projection flag for panels that do not specify ``"project"``.
+    map_crs, data_crs : cartopy.crs.CRS, default ccrs.PlateCarree()
+        Default display and data CRS for projected panels.
+    slice_sel : dict or None, optional
+        Dimension-to-index mapping applied to every xarray layer before plotting
+        (e.g. ``{"time": 0, "z": 0}``).
+    suptitle : str or None, optional
+        Optional figure-level title passed to ``fig.suptitle``.
+    suptitle_kw : dict or None, optional
+        Styling kwargs for ``fig.suptitle``.
+    common_kw : dict or None, optional
+        Figure-level defaults for ``title_kw``, ``xlabel_kw``, ``ylabel_kw``,
+        ``xticks_kw``, ``yticks_kw``, and ``gridlabel_kw``.
+    map_kw : dict or None, optional
+        Figure-level defaults for ``pcolormesh`` layers (``cmap``, ``cbar_kw``,
+        ``cbarlabel_kw``, ``cbarticks_kw``, ``pcolor_kw``, ``discrete_cmap``, ``num_colors``).
+    contour_kw, contourf_kw, plot_kw, streamplot_kw : dict or None, optional
+        Figure-level defaults for the corresponding layer kinds.
+    layout_pad_kw : dict or None, optional
+        Optional padding dictionary passed to ``fig.get_layout_engine().set(**layout_pad_kw)``.
+    return_axes : bool, default False
+        If True, return ``(fig, axes)``; otherwise return ``fig``.
+
+    Returns
+    -------
+    matplotlib.figure.Figure or tuple of (Figure, list[Axes])
+        The rendered figure (and axes list when ``return_axes=True``).
+    """
+    n_panels = len(panels)
+    if n_panels == 0:
+        raise ValueError("render_figure requires at least one panel specification in `panels`.")
+
+    # Resolve subplot grid dimensions
+    if nrows is None and ncols is None:
+        ncols = 1 if n_panels == 1 else (2 if n_panels % 2 == 0 else min(3, n_panels))
+        nrows = int(np.ceil(n_panels / ncols))
+    elif nrows is None:
+        nrows = int(np.ceil(n_panels / int(ncols)))
+    elif ncols is None:
+        ncols = int(np.ceil(n_panels / int(nrows)))
+    nrows, ncols = int(nrows), int(ncols)
+
+    if figsize is None:
+        figsize = (14.0 * ncols, 11.0 * nrows)
+
+    # Base styling defaults (can be overridden cleanly at figure, panel, or layer level)
+    base_common_kw = deep_merge(
+        {
+            "title_kw":     {"fontsize": 30},
+            "xlabel_kw":    {"xlabel": "", "fontsize": 20},
+            "ylabel_kw":    {"ylabel": "", "fontsize": 20},
+            "xticks_kw":    {"rotation": 0, "labelsize": 15, "top": True, "bottom": True, "left": True, "right": True, "direction": "out"},
+            "yticks_kw":    {"rotation": 0, "labelsize": 15, "top": True, "bottom": True, "left": True, "right": True, "direction": "out"},
+            "gridlabel_kw": {"size": 15},
+        },
+        common_kw,
+    )
+    base_map_kw = deep_merge(
+        {
+            "cmap":          "RdBu_r",
+            "discrete_cmap": False,
+            "num_colors":    10,
+            "pcolor_kw":     {},
+            "cbar_kw":       {"fraction": 0.06, "pad": 0.04, "orientation": "vertical", "extend": "both"},
+            "cbarlabel_kw":  {"fontsize": 20},
+            "cbarticks_kw":  {"labelsize": 15},
+        },
+        map_kw,
+    )
+    base_contour_kw    = deep_merge({"colors": "black", "linewidths": 2}, contour_kw)
+    base_contourf_kw   = deep_merge({"antialiased": False}, contourf_kw)
+    base_plot_kw       = deep_merge({}, plot_kw)
+    base_streamplot_kw = deep_merge({"density": 2, "linewidth": 1.5, "color": "black", "arrowsize": 2}, streamplot_kw)
+
+    fig_kwargs = {"figsize": figsize, "dpi": dpi}
+    if layout is not None:
+        fig_kwargs["layout"] = layout
+    fig = plt.figure(**fig_kwargs)
+    gs = fig.add_gridspec(nrows, ncols, **(gridspec_kw or {}))
+
+    # Build axes (each panel independently chooses Cartopy GeoAxes or plain Cartesian Axes)
+    axes = []
+    first_cartesian_ax = None
+    for idx, pspec in enumerate(panels):
+        p_proj = bool(pspec.get("project", project))
+        p_crs = pspec.get("map_crs", map_crs)
+        gpos = pspec.get("grid_pos")
+        slot = gs[gpos[0], gpos[1]] if gpos is not None else gs[idx // ncols, idx % ncols]
+
+        sp_kw = {}
+        if p_proj:
+            sp_kw["projection"] = p_crs
+        else:
+            sx_with = pspec.get("sharex_with")
+            sy_with = pspec.get("sharey_with")
+            if sx_with is not None and 0 <= int(sx_with) < len(axes):
+                sp_kw["sharex"] = axes[int(sx_with)]
+            elif sharex is True and first_cartesian_ax is not None:
+                sp_kw["sharex"] = first_cartesian_ax
+            if sy_with is not None and 0 <= int(sy_with) < len(axes):
+                sp_kw["sharey"] = axes[int(sy_with)]
+            elif sharey is True and first_cartesian_ax is not None:
+                sp_kw["sharey"] = first_cartesian_ax
+
+        ax = fig.add_subplot(slot, **sp_kw)
+        if not p_proj and first_cartesian_ax is None:
+            first_cartesian_ax = ax
+        axes.append(ax)
+
+    # Track shared colorbar groups so one colorbar can span multiple axes cleanly
+    shared_cbars = {}
+
+    for idx, (ax, pspec) in enumerate(zip(axes, panels)):
+        p_proj = bool(pspec.get("project", project))
+        p_data_crs = pspec.get("data_crs", data_crs)
+        p_x = pspec.get("x", x)
+        p_y = pspec.get("y", y)
+        p_common = deep_merge(base_common_kw, pspec.get("common_kw"))
+        p_map_kw = deep_merge(base_map_kw, pspec.get("map_kw"))
+        # Allow convenient panel-level map shortcuts (e.g. panel["cbar_kw"] = {"extend": "neither"})
+        for _pm_key in ("cmap", "discrete_cmap", "num_colors", "vmin", "vmax", "pcolor_kw", "cbar_kw", "cbarlabel_kw", "cbarticks_kw"):
+            if _pm_key in pspec and pspec[_pm_key] is not None:
+                if isinstance(pspec[_pm_key], dict) and isinstance(p_map_kw.get(_pm_key), dict):
+                    p_map_kw[_pm_key] = deep_merge(p_map_kw[_pm_key], pspec[_pm_key])
+                else:
+                    p_map_kw[_pm_key] = _copy.deepcopy(pspec[_pm_key])
+        layers = pspec.get("layers") or []
+
+        if p_proj:
+            _setup_geo_axis_once(ax, gridlabel_kw=p_common.get("gridlabel_kw"), geo_kw=pspec.get("geo_kw"))
+
+        primary_data = None
+        mask_labels = []
+        has_mesh_or_plot = False
+        has_mask_only_layer = False
+        mask_coord_pair = None
+
+        for layer in layers:
+            kind = str(layer.get("kind", "pcolormesh" if "data" in layer else "line")).lower()
+            lx = layer.get("x", p_x)
+            ly = layer.get("y", p_y)
+            l_data_crs = layer.get("data_crs", p_data_crs)
+            geo_transform_kw = {"transform": l_data_crs} if p_proj else {}
+
+            if kind in ("pcolormesh", "pcolor", "map"):
+                has_mesh_or_plot = True
+                raw_data = layer["data"]
+                if primary_data is None:
+                    primary_data = raw_data
+                sliced = _slice_with_sel(raw_data, slice_sel)
+
+                l_mkw = deep_merge(p_map_kw, layer.get("map_kw"))
+                for k_ov in ("cmap", "discrete_cmap", "num_colors", "vmin", "vmax", "pcolor_kw", "cbar_kw", "cbarlabel_kw", "cbarticks_kw"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        if isinstance(layer[k_ov], dict) and isinstance(l_mkw.get(k_ov), dict):
+                            l_mkw[k_ov] = deep_merge(l_mkw[k_ov], layer[k_ov])
+                        else:
+                            l_mkw[k_ov] = _copy.deepcopy(layer[k_ov])
+
+                if layer.get("bounds_source") is not None:
+                    bounds_src = layer["bounds_source"]
+                elif layer.get("bounds_from_full", False):
+                    # Keep vertical level fixed when computing full-time bounds on 4D fields
+                    z_only_sel = {d: idx for d, idx in (slice_sel or {}).items() if d in ("z", "zt", "height")}
+                    bounds_src = _slice_with_sel(raw_data, z_only_sel) if (z_only_sel and layer.get("bounds_keep_z", True)) else raw_data
+                else:
+                    bounds_src = sliced
+                vmin, vmax = _compute_layer_bounds(
+                    bounds_src,
+                    vmin=l_mkw.get("vmin"),
+                    vmax=l_mkw.get("vmax"),
+                    qbounds=layer.get("qbounds"),
+                    symmetric=bool(layer.get("symmetric", False)),
+                )
+
+                cmap_obj = l_mkw.get("cmap", "RdBu_r")
+                if l_mkw.get("discrete_cmap", False):
+                    cmap_obj = create_discrete_colormap(cmap=cmap_obj, num_colors=int(l_mkw.get("num_colors", 10)))
+
+                pc_kw = deep_merge(l_mkw.get("pcolor_kw"), geo_transform_kw)
+                arr_vals = sliced.values if hasattr(sliced, "values") else np.asarray(sliced)
+                mesh = ax.pcolormesh(lx, ly, arr_vals, cmap=cmap_obj, vmin=vmin, vmax=vmax, **pc_kw)
+
+                want_cbar = layer.get("cbar", True)
+                cbar_group = layer.get("cbar_group")
+                cbar_label_kw = _copy.deepcopy(l_mkw.get("cbarlabel_kw") or {})
+                if "label" not in cbar_label_kw:
+                    attrs = getattr(raw_data, "attrs", {}) or {}
+                    dname = str(attrs.get("long_name", getattr(raw_data, "name", "")) or "").strip()
+                    dunits = str(attrs.get("units", "") or "").strip()
+                    cbar_label_kw["label"] = f"{dname} [{dunits}]" if (dname and dunits) else dname
+
+                if cbar_group is not None:
+                    grp = shared_cbars.setdefault(
+                        cbar_group,
+                        {
+                            "mappable": mesh,
+                            "axes": [],
+                            "cbar_kw": _copy.deepcopy(l_mkw.get("cbar_kw") or {}),
+                            "cbarlabel_kw": cbar_label_kw,
+                            "cbarticks_kw": _copy.deepcopy(l_mkw.get("cbarticks_kw") or {}),
+                            "cbar_nbins": layer.get("cbar_nbins"),
+                            "cbar_sci_bottom": layer.get("cbar_sci_bottom", False),
+                        },
+                    )
+                    grp["axes"].append(ax)
+                elif want_cbar:
+                    cbar_opts = _copy.deepcopy(l_mkw.get("cbar_kw") or {})
+                    cbar_opts.pop("ax", None)
+                    cbar = fig.colorbar(mesh, ax=ax, **cbar_opts)
+                    lbl_text = cbar_label_kw.pop("label", "")
+                    if lbl_text:
+                        cbar.set_label(lbl_text, **cbar_label_kw)
+                    cb_ticks_kw = _copy.deepcopy(l_mkw.get("cbarticks_kw") or {})
+                    if cb_ticks_kw:
+                        cbar.ax.tick_params(**cb_ticks_kw)
+                    if layer.get("cbar_nbins") is not None:
+                        cbar.ax.locator_params(nbins=int(layer["cbar_nbins"]))
+                    sci_opt = layer.get("cbar_sci_bottom", False)
+                    if sci_opt:
+                        sci_kw = sci_opt if isinstance(sci_opt, dict) else {"fontsize": cb_ticks_kw.get("labelsize", 36)}
+                        format_cbar_scientific_bottom(cbar, **sci_kw)
+
+            elif kind == "contourf":
+                raw_data = layer["data"]
+                sliced = _slice_with_sel(raw_data, slice_sel)
+                is_mask = bool(layer.get("mask", False))
+                l_cf_kw = deep_merge(base_contourf_kw, layer.get("contourf_kw"))
+                for k_ov in ("colors", "cmap", "levels", "alpha", "hatches", "extend", "zorder", "antialiased"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        l_cf_kw[k_ov] = layer[k_ov]
+                l_cf_kw.update(geo_transform_kw)
+
+                if is_mask:
+                    has_mask_only_layer = True
+                    if mask_coord_pair is None and lx is not None and ly is not None:
+                        mask_coord_pair = (lx, ly)
+                    thresh = float(layer.get("threshold", 0.0))
+                    arr_vals = np.asarray(sliced.values if hasattr(sliced, "values") else sliced)
+                    mask_arr = arr_vals > thresh
+                    color_lbl = l_cf_kw.get("colors", "red")
+                    if isinstance(color_lbl, (list, tuple)) and color_lbl:
+                        color_lbl = color_lbl[0]
+                    lbl = layer.get("label") or getattr(raw_data, "name", "mask")
+                    mask_labels.append(f"{lbl} ({color_lbl})")
+                    if not np.any(mask_arr):
+                        continue
+                    l_cf_kw.setdefault("levels", [0.5, 1.5])
+                    l_cf_kw.setdefault("colors", "red")
+                    ax.contourf(lx, ly, mask_arr, **l_cf_kw)
+                else:
+                    has_mesh_or_plot = True
+                    if primary_data is None:
+                        primary_data = raw_data
+                    arr_vals = np.asarray(sliced.values if hasattr(sliced, "values") else sliced, dtype=float)
+                    if not np.any(np.isfinite(arr_vals)):
+                        continue
+                    if "auto_levels" in layer and "levels" not in l_cf_kw:
+                        frac_lo, frac_hi, n_lev = layer["auto_levels"]
+                        g_max = float(np.nanmax(arr_vals))
+                        if g_max <= 0.0:
+                            continue
+                        l_cf_kw["levels"] = np.linspace(float(frac_lo) * g_max, float(frac_hi) * g_max, int(n_lev))
+                    cf = ax.contourf(lx, ly, arr_vals, **l_cf_kw)
+                    if layer.get("cbar", False):
+                        l_mkw = deep_merge(p_map_kw, layer.get("map_kw"))
+                        cbar_opts = deep_merge(l_mkw.get("cbar_kw"), layer.get("cbar_kw"))
+                        cbar_opts.pop("ax", None)
+                        cbar = fig.colorbar(cf, ax=ax, **cbar_opts)
+                        cbar_label_kw = deep_merge(l_mkw.get("cbarlabel_kw"), layer.get("cbarlabel_kw"))
+                        lbl_text = cbar_label_kw.pop("label", "")
+                        if lbl_text:
+                            cbar.set_label(lbl_text, **cbar_label_kw)
+                        cb_ticks_kw = deep_merge(l_mkw.get("cbarticks_kw"), layer.get("cbarticks_kw"))
+                        if cb_ticks_kw:
+                            cbar.ax.tick_params(**cb_ticks_kw)
+
+            elif kind == "contour":
+                raw_data = layer["data"]
+                sliced = _slice_with_sel(raw_data, slice_sel)
+                is_mask = bool(layer.get("mask", False))
+                l_c_kw = deep_merge(base_contour_kw, layer.get("contour_kw"))
+                for k_ov in ("colors", "cmap", "levels", "linewidths", "linestyles", "alpha", "zorder"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        l_c_kw[k_ov] = layer[k_ov]
+                l_c_kw.update(geo_transform_kw)
+                arr_vals = np.asarray(sliced.values if hasattr(sliced, "values") else sliced)
+                if is_mask:
+                    has_mask_only_layer = True
+                    if mask_coord_pair is None and lx is not None and ly is not None:
+                        mask_coord_pair = (lx, ly)
+                    thresh = float(layer.get("threshold", 0.0))
+                    arr_vals = arr_vals > thresh
+                    color_lbl = l_c_kw.get("colors", "black")
+                    lbl = layer.get("label") or getattr(raw_data, "name", "contour")
+                    mask_labels.append(f"{lbl} ({color_lbl})")
+                    if not np.any(arr_vals):
+                        continue
+                    l_c_kw.setdefault("levels", [0.5])
+                else:
+                    if not np.any(np.isfinite(arr_vals)):
+                        continue
+                ax.contour(lx, ly, arr_vals, **l_c_kw)
+
+            elif kind == "streamplot":
+                has_mesh_or_plot = True
+                u_arr = _slice_with_sel(layer["u"], slice_sel)
+                v_arr = _slice_with_sel(layer.get("v", layer.get("w")), slice_sel)
+                u_vals = np.asarray(u_arr.values if hasattr(u_arr, "values") else u_arr, dtype=float)
+                v_vals = np.asarray(v_arr.values if hasattr(v_arr, "values") else v_arr, dtype=float)
+                sp_kw = deep_merge(base_streamplot_kw, layer.get("streamplot_kw"))
+                ax.streamplot(lx, ly, u_vals, v_vals, **sp_kw)
+
+            elif kind == "quiver":
+                has_mesh_or_plot = True
+                u_arr = _slice_with_sel(layer["u"], slice_sel)
+                v_arr = _slice_with_sel(layer.get("v", layer.get("w")), slice_sel)
+                q_kw = deep_merge(layer.get("quiver_kw"), geo_transform_kw)
+                ax.quiver(lx, ly, u_arr, v_arr, **q_kw)
+
+            elif kind in ("line", "plot"):
+                has_mesh_or_plot = True
+                px = _slice_with_sel(layer["x"], slice_sel)
+                py = _slice_with_sel(layer["y"], slice_sel)
+                l_p_kw = deep_merge(base_plot_kw, layer.get("plot_kw"))
+                for k_ov in ("color", "c", "linewidth", "lw", "linestyle", "ls", "marker", "markersize", "alpha", "label", "zorder"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        l_p_kw[k_ov] = layer[k_ov]
+                l_p_kw.update(geo_transform_kw)
+                ax.plot(px, py, **l_p_kw)
+
+            elif kind == "scatter":
+                has_mesh_or_plot = True
+                sx = _slice_with_sel(layer["x"], slice_sel)
+                sy = _slice_with_sel(layer["y"], slice_sel)
+                sc_kw = deep_merge(layer.get("scatter_kw"), geo_transform_kw)
+                for k_ov in ("c", "color", "s", "marker", "linewidth", "linewidths", "edgecolor", "edgecolors", "alpha", "label", "zorder"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        sc_kw[k_ov] = layer[k_ov]
+                ax.scatter(sx, sy, **sc_kw)
+
+            elif kind == "bar":
+                has_mesh_or_plot = True
+                bx = _slice_with_sel(layer["x"], slice_sel)
+                bh = _slice_with_sel(layer.get("height", layer.get("y")), slice_sel)
+                b_kw = _copy.deepcopy(layer.get("bar_kw") or {})
+                for k_ov in ("width", "color", "alpha", "edgecolor", "align", "label", "zorder"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        b_kw[k_ov] = layer[k_ov]
+                ax.bar(bx, bh, **b_kw)
+
+            elif kind == "axvline":
+                pos = layer.get("pos", layer.get("x"))
+                av_kw = _copy.deepcopy(layer.get("kw") or {})
+                for k_ov in ("color", "linestyle", "linewidth", "alpha", "label", "zorder"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        av_kw[k_ov] = layer[k_ov]
+                ax.axvline(pos, **av_kw)
+
+            elif kind == "axhline":
+                pos = layer.get("pos", layer.get("y"))
+                ah_kw = _copy.deepcopy(layer.get("kw") or {})
+                for k_ov in ("color", "linestyle", "linewidth", "alpha", "label", "zorder"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        ah_kw[k_ov] = layer[k_ov]
+                ax.axhline(pos, **ah_kw)
+
+            elif kind in ("rect", "patch"):
+                if "patch" in layer and layer["patch"] is not None:
+                    ax.add_patch(layer["patch"])
+                else:
+                    p_kw = _copy.deepcopy(layer.get("patch_kw") or {})
+                    ax.add_patch(Rectangle(layer["xy"], layer["width"], layer["height"], **p_kw))
+
+            elif kind == "custom":
+                fn = layer.get("fn")
+                if callable(fn):
+                    fn(fig, ax, slice_sel)
+            else:
+                raise ValueError(f"Unsupported layer kind in render_figure: {kind!r}")
+
+        # Keep mask-only panels locked to their full domain even if every mask slice is empty
+        if has_mask_only_layer and not has_mesh_or_plot and mask_coord_pair is not None:
+            mx, my = mask_coord_pair
+            xmin, xmax = float(np.nanmin(mx)), float(np.nanmax(mx))
+            ymin, ymax = float(np.nanmin(my)), float(np.nanmax(my))
+            if p_proj:
+                ax.set_extent([xmin, xmax, ymin, ymax], crs=p_data_crs)
+            else:
+                if pspec.get("xlim") is None:
+                    ax.set_xlim(xmin, xmax)
+                if pspec.get("ylim") is None:
+                    ax.set_ylim(ymin, ymax)
+
+        # Panel-level Cartesian axis formatting
+        if p_proj:
+            if pspec.get("extent") is not None:
+                ax.set_extent(pspec["extent"], crs=p_data_crs)
+        else:
+            if pspec.get("xlim") is not None and pspec["xlim"] != (None, None):
+                ax.set_xlim(pspec["xlim"])
+            if pspec.get("ylim") is not None and pspec["ylim"] != (None, None):
+                ax.set_ylim(pspec["ylim"])
+            if pspec.get("invert_yaxis", False):
+                ax.invert_yaxis()
+            ax.set_aspect(pspec.get("aspect", "auto"))
+
+            xl_kw = _copy.deepcopy(p_common.get("xlabel_kw") or {})
+            yl_kw = _copy.deepcopy(p_common.get("ylabel_kw") or {})
+            if xl_kw.get("xlabel"):
+                ax.set_xlabel(**xl_kw)
+            if yl_kw.get("ylabel"):
+                ax.set_ylabel(**yl_kw)
+
+            xt_kw = _copy.deepcopy(p_common.get("xticks_kw") or {})
+            yt_kw = _copy.deepcopy(p_common.get("yticks_kw") or {})
+            if xt_kw:
+                ax.tick_params(axis="x", **xt_kw)
+            if yt_kw:
+                ax.tick_params(axis="y", **yt_kw)
+            if pspec.get("xticks") is not None:
+                ax.set_xticks(pspec["xticks"])
+            if pspec.get("yticks") is not None:
+                ax.set_yticks(pspec["yticks"])
+            if pspec.get("nbins") is not None:
+                nb_val = pspec["nbins"]
+                if isinstance(nb_val, (tuple, list)):
+                    if nb_val[0] is not None:
+                        ax.locator_params(axis="x", nbins=int(nb_val[0]))
+                    if nb_val[1] is not None:
+                        ax.locator_params(axis="y", nbins=int(nb_val[1]))
+                else:
+                    ax.locator_params(axis="both", nbins=int(nb_val))
+
+            if pspec.get("grid_kw") is not None:
+                g_opts = _copy.deepcopy(pspec["grid_kw"])
+                g_opts.pop("show", None)
+                ax.grid(**g_opts)
+
+            for spine_name, visible in (pspec.get("spine_kw") or {}).items():
+                if spine_name in ax.spines:
+                    ax.spines[spine_name].set_visible(bool(visible))
+
+            sci_axis = pspec.get("sci_axis")
+            if sci_axis:
+                if isinstance(sci_axis, dict):
+                    format_axis_scientific(ax, **sci_axis)
+                else:
+                    format_axis_scientific(ax, axis=str(sci_axis), fontsize=yt_kw.get("labelsize", 20))
+
+        # Title handling ("auto" or explicit string)
+        t_kw = _copy.deepcopy(p_common.get("title_kw") or {})
+        title_spec = pspec.get("title", t_kw.pop("label", None))
+        if title_spec == "auto":
+            title_text = _format_auto_panel_title(
+                primary_data=primary_data,
+                mask_labels=mask_labels,
+                subtitles=pspec.get("subtitles") or [],
+                slice_sel=slice_sel,
+                z_coord=pspec.get("z_coord"),
+                show_slice_info=bool(pspec.get("show_slice_info", False)),
+            )
+            if title_text:
+                ax.set_title(title_text, **t_kw)
+        elif title_spec is not None and str(title_spec) != "":
+            ax.set_title(str(title_spec), **t_kw)
+
+        # Legend handling
+        leg_spec = pspec.get("legend_kw")
+        leg_handles = pspec.get("legend_handles")
+        leg_labels = pspec.get("legend_labels")
+        if leg_handles is not None:
+            l_kw = leg_spec if isinstance(leg_spec, dict) else {}
+            ax.legend(handles=leg_handles, labels=leg_labels, **l_kw)
+        elif leg_spec:
+            l_kw = leg_spec if isinstance(leg_spec, dict) else {}
+            handles, labels = ax.get_legend_handles_labels()
+            if handles or "labels" in l_kw:
+                ax.legend(**l_kw)
+
+        # Optional per-panel post-processing hook
+        post_fn = pspec.get("post_fn")
+        if callable(post_fn):
+            post_fn(fig, ax)
+
+    # Finalize shared colorbars spanning multiple panels
+    for grp in shared_cbars.values():
+        cbar_opts = _copy.deepcopy(grp["cbar_kw"])
+        cbar_opts.pop("ax", None)
+        cbar = fig.colorbar(grp["mappable"], ax=grp["axes"], **cbar_opts)
+        cbar_label_kw = _copy.deepcopy(grp["cbarlabel_kw"])
+        lbl_text = cbar_label_kw.pop("label", "")
+        if lbl_text:
+            cbar.set_label(lbl_text, **cbar_label_kw)
+        if grp["cbarticks_kw"]:
+            cbar.ax.tick_params(**grp["cbarticks_kw"])
+        if grp["cbar_nbins"] is not None:
+            cbar.ax.locator_params(nbins=int(grp["cbar_nbins"]))
+        if grp["cbar_sci_bottom"]:
+            sci_opt = grp["cbar_sci_bottom"]
+            sci_kw = sci_opt if isinstance(sci_opt, dict) else {"fontsize": grp["cbarticks_kw"].get("labelsize", 36)}
+            format_cbar_scientific_bottom(cbar, **sci_kw)
+
+    if suptitle:
+        fig.suptitle(suptitle, **(suptitle_kw or {}))
+
+    if layout_pad_kw and fig.get_layout_engine() is not None:
+        try:
+            fig.get_layout_engine().set(**layout_pad_kw)
+        except Exception:
+            pass
+
+    return (fig, axes) if return_axes else fig
+
+
+def animate_figure(
+    panels: list[dict],
+    sweep_dim: str = "time",
+    sweep_indices=None,
+    sweep_coord=None,
+    base_slice_sel: dict | None = None,
+    fps: int = 5,
+    dpi: int = 100,
+    filepath: Path | str = "",
+    filename: str = "animation",
+    output_fmt: str = "mp4",
+    render_kw: dict | None = None,
+    keep_frames: bool = True,
+    verbose: bool = True,
+) -> list[Path]:
+    """
+    Animate any :func:`render_figure` specification along an arbitrary dimension.
+
+    Unlike :func:`animate`, which assumes a time-only callback taking ``it=``,
+    ``animate_figure`` sweeps any coordinate dimension (e.g. ``sweep_dim="time"``
+    for time animations or ``sweep_dim="z"`` for altitude sweeps) by updating
+    ``slice_sel={**base_slice_sel, sweep_dim: idx}`` on each frame and streaming
+    PNG frames directly into ``.mp4`` and/or ``.gif`` output files.
+
+    Parameters
+    ----------
+    panels : list of dict
+        Panel specifications passed to :func:`render_figure`.
+    sweep_dim : str, default "time"
+        Dimension name to iterate over (e.g. ``"time"``, ``"z"``, ``"zt"``).
+    sweep_indices : sequence of int or None, optional
+        Explicit integer indices along ``sweep_dim``. If None, inferred from
+        ``sweep_coord`` length.
+    sweep_coord : array-like or None, optional
+        Coordinate array used to infer ``range(len(sweep_coord))`` when
+        ``sweep_indices`` is None.
+    base_slice_sel : dict or None, optional
+        Fixed dimension indices held constant across all frames (e.g. ``{"z": 0}``
+        for a time animation, or ``{"time": 0}`` for an altitude sweep).
+    fps : int, default 5
+        Output animation frames per second.
+    dpi : int, default 100
+        Rendered frame DPI.
+    filepath : Path or str, default ""
+        Parent directory in which frame images and animation files are written.
+    filename : str, default "animation"
+        Base output filename stem (without extension).
+    output_fmt : {"mp4", "gif", "both"}, default "mp4"
+        Target animation format(s).
+    render_kw : dict or None, optional
+        Additional keyword arguments forwarded to :func:`render_figure`
+        (e.g. ``x``, ``y``, ``nrows``, ``ncols``, ``figsize``, ``project``,
+        ``common_kw``, ``map_kw``, ``layout_pad_kw``).
+    keep_frames : bool, default True
+        Keep individual rendered PNG frames inside ``<filepath>/<filename>/``.
+    verbose : bool, default True
+        Print progress and saved output paths.
+
+    Returns
+    -------
+    list of Path
+        List of written animation file paths.
+    """
+    import imageio.v2 as imageio_v2
+
+    util.check_positive(fps, "fps")
+    if sweep_indices is None:
+        if sweep_coord is None:
+            raise ValueError("Provide either `sweep_indices` or `sweep_coord` to animate_figure.")
+        indices = list(range(len(sweep_coord)))
+    else:
+        indices = list(sweep_indices)
+    if not indices:
+        if verbose:
+            print("animate_figure: empty sweep_indices, nothing to render.")
+        return []
+
+    fname_path = Path(filename)
+    frames_dir = (Path(filepath) / fname_path).with_suffix("")
+    frames_dir.mkdir(parents=True, exist_ok=True)
+
+    r_kw = dict(render_kw or {})
+    r_kw.setdefault("dpi", dpi)
+    frame_paths = []
+
+    for k, idx in enumerate(indices):
+        if verbose:
+            print(f"Frame {k + 1}/{len(indices)} ({sweep_dim}={idx})", end="\r", flush=True)
+        cur_sel = {**(base_slice_sel or {}), sweep_dim: int(idx)}
+        fig = render_figure(panels=panels, slice_sel=cur_sel, **r_kw)
+        if fig is None:
+            continue
+        img_path = frames_dir / f"frame_{k:04d}.png"
+        fig.savefig(img_path, dpi=dpi)
+        plt.close(fig)
+        frame_paths.append(img_path)
+
+    if verbose:
+        print()
+
+    if not frame_paths:
+        if verbose:
+            print("animate_figure: no frames produced, aborting save.")
+        return []
+
+    fmt = str(output_fmt).lower()
+    exts = (".gif",) if fmt == "gif" else ((".mp4",) if fmt == "mp4" else (".gif", ".mp4"))
+    saved_files = []
+    for ext in exts:
+        out_file = check_filename(filepath=frames_dir / fname_path.stem, extension=ext)
+        writer_kw = {"macro_block_size": 1} if ext == ".mp4" else {}
+        with imageio_v2.get_writer(out_file, fps=fps, **writer_kw) as writer:
+            for p in frame_paths:
+                writer.append_data(imageio_v2.imread(p)[:, :, :3])
+        saved_files.append(out_file)
+        if verbose:
+            print(f"Saved: {out_file}")
+
+    if not keep_frames:
+        for p in frame_paths:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    return saved_files
