@@ -3239,6 +3239,87 @@ def _slice_with_sel(arr, slice_sel: dict | None):
     return arr.isel(sel) if sel else arr
 
 
+def _collect_finite_sample(data, max_samples: int = 4_000_000) -> np.ndarray:
+    """
+    Extract a compact 1D finite sample without loading huge 3D/4D arrays into RAM.
+    """
+    is_xr = hasattr(data, "dims") and hasattr(data, "isel")
+    n_total = int(data.size) if hasattr(data, "size") else 0
+    if n_total == 0:
+        return np.empty(0, dtype=np.float32)
+
+    def _to_finite_1d(obj) -> np.ndarray:
+        if getattr(obj, "chunks", None) is not None and hasattr(obj, "compute"):
+            raw = obj.compute().values
+        else:
+            raw = obj.values if hasattr(obj, "values") else np.asarray(obj)
+        arr = np.asarray(raw)
+        if not np.issubdtype(arr.dtype, np.floating):
+            arr = arr.astype(np.float32, copy=False)
+        return arr[np.isfinite(arr)]
+
+    if n_total <= max_samples:
+        return _to_finite_1d(data)
+
+    ndim = int(data.ndim)
+    shape = tuple(int(s) for s in data.shape)
+    if ndim >= 3:
+        n0 = shape[0]
+        idx0 = np.unique(np.linspace(0, n0 - 1, min(n0, 32), dtype=int))
+        slice_size = max(1, n_total // max(n0, 1))
+        per_slice = max(1, max_samples // max(len(idx0), 1))
+        spatial_stride = max(1, int(np.ceil(np.sqrt(slice_size / per_slice))))
+        # Group sampled leading indices by Dask chunk (or single slab) so each HDF5 chunk is decompressed once
+        if is_xr and getattr(data, "chunks", None) is not None and len(data.chunks) >= 1:
+            d0 = data.dims[0]
+            bounds = np.cumsum((0,) + tuple(int(c) for c in data.chunks[0]))
+            groups = {}
+            for i0 in idx0:
+                c_idx = int(np.searchsorted(bounds, int(i0), side="right") - 1)
+                groups.setdefault(c_idx, []).append(int(i0))
+            parts = []
+            for grp_idx in groups.values():
+                sel_dict = {d0: grp_idx}
+                if spatial_stride > 1 and ndim >= 2:
+                    sel_dict[data.dims[-2]] = slice(None, None, spatial_stride)
+                    sel_dict[data.dims[-1]] = slice(None, None, spatial_stride)
+                fin = _to_finite_1d(data.isel(sel_dict))
+                if fin.size > 0:
+                    parts.append(fin)
+            return np.concatenate(parts) if parts else np.empty(0, dtype=np.float32)
+
+        parts = []
+        for i0 in idx0:
+            if is_xr:
+                d0 = data.dims[0]
+                sl = data.isel({d0: int(i0)})
+                if spatial_stride > 1 and sl.ndim >= 2:
+                    sl = sl.isel({
+                        sl.dims[-2]: slice(None, None, spatial_stride),
+                        sl.dims[-1]: slice(None, None, spatial_stride),
+                    })
+            else:
+                sl = data[int(i0)]
+                if spatial_stride > 1 and sl.ndim >= 2:
+                    sl = sl[..., ::spatial_stride, ::spatial_stride]
+            fin = _to_finite_1d(sl)
+            if fin.size > 0:
+                parts.append(fin)
+        return np.concatenate(parts) if parts else np.empty(0, dtype=np.float32)
+
+    if ndim == 2:
+        step = max(1, int(np.ceil(np.sqrt(n_total / max_samples))))
+        if is_xr:
+            sl = data.isel({data.dims[0]: slice(None, None, step), data.dims[1]: slice(None, None, step)})
+        else:
+            sl = data[::step, ::step]
+        return _to_finite_1d(sl)
+
+    step = max(1, int(np.ceil(n_total / max_samples)))
+    sl = data.isel({data.dims[0]: slice(None, None, step)}) if is_xr else data[::step]
+    return _to_finite_1d(sl)
+
+
 def _compute_layer_bounds(
     data,
     vmin: float | None = None,
@@ -3249,35 +3330,50 @@ def _compute_layer_bounds(
     """
     Resolve finite ``(vmin, vmax)`` color limits with quantile and symmetric-bound support.
 
-    Guards against all-NaN or constant fields so Matplotlib never raises normalization errors.
+    Skips materializing ``data`` when explicit finite bounds are already supplied, and
+    streams large/Dask arrays via compact finite sampling to avoid out-of-memory errors.
     """
-    arr = np.asarray(data.values if hasattr(data, "values") else data, dtype=float)
-    finite = np.isfinite(arr)
     if symmetric:
-        if vmin is None and vmax is None:
-            q_hi = float(qbounds[1]) if (qbounds is not None and len(qbounds) == 2) else 0.99
-            lim = float(np.nanpercentile(np.abs(arr), q_hi * 100.0)) if np.any(finite) else 1.0
-            lim = 1.0 if (not np.isfinite(lim) or lim == 0.0) else lim
-            return -lim, lim
+        if vmin is not None and vmax is not None:
+            return float(vmin), float(vmax)
         if vmin is None and vmax is not None:
             return -abs(float(vmax)), abs(float(vmax))
         if vmax is None and vmin is not None:
             return -abs(float(vmin)), abs(float(vmin))
-        return float(vmin), float(vmax)
+        fin = _collect_finite_sample(data)
+        q_hi = float(qbounds[1]) if (qbounds is not None and len(qbounds) == 2) else 0.99
+        lim = float(np.quantile(np.abs(fin), q_hi)) if fin.size > 0 else 1.0
+        lim = 1.0 if (not np.isfinite(lim) or lim == 0.0) else lim
+        return -lim, lim
 
+    if vmin is not None and vmax is not None:
+        v0, v1 = float(vmin), float(vmax)
+        if np.isfinite(v0) and np.isfinite(v1) and v1 > v0:
+            return v0, v1
+
+    if qbounds is None and vmin is None and vmax is None:
+        return None, None
+
+    fin = _collect_finite_sample(data)
     if qbounds is not None and len(qbounds) == 2:
         qmin, qmax = float(qbounds[0]), float(qbounds[1])
-        if vmin is None:
-            vmin = float(np.nanquantile(arr, qmin)) if np.any(finite) else 0.0
-        if vmax is None:
-            vmax = float(np.nanquantile(arr, qmax)) if np.any(finite) else 1.0
+        if vmin is None and vmax is None:
+            if fin.size > 0:
+                q_lo, q_hi = np.quantile(fin, [qmin, qmax])
+                vmin, vmax = float(q_lo), float(q_hi)
+            else:
+                vmin, vmax = 0.0, 1.0
+        elif vmin is None:
+            vmin = float(np.quantile(fin, qmin)) if fin.size > 0 else 0.0
+        elif vmax is None:
+            vmax = float(np.quantile(fin, qmax)) if fin.size > 0 else 1.0
 
     if vmin is not None and not np.isfinite(vmin):
-        vmin = float(np.nanmin(arr)) if np.any(finite) else 0.0
+        vmin = float(fin.min()) if fin.size > 0 else 0.0
     if vmax is not None and not np.isfinite(vmax):
-        vmax = float(np.nanmax(arr)) if np.any(finite) else (0.0 if vmin is None else vmin) + 1.0
+        vmax = float(fin.max()) if fin.size > 0 else (0.0 if vmin is None else vmin) + 1.0
     if vmin is not None and vmax is not None and vmax <= vmin:
-        dmax = float(np.nanmax(arr)) if np.any(finite) else vmin + 1.0
+        dmax = float(fin.max()) if fin.size > 0 else vmin + 1.0
         vmax = dmax if (np.isfinite(dmax) and dmax > vmin) else vmin + 1.0
     return vmin, vmax
 
