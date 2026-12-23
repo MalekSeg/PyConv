@@ -3073,8 +3073,8 @@ def animate(
 #-----------------------------------------------------------------------------
 # Modular High-Level Figure & Animation API (deep_merge, render_figure, animate_figure)
 #-----------------------------------------------------------------------------
-import copy as _copy
-from matplotlib.ticker import ScalarFormatter as _ScalarFormatter
+import copy
+from matplotlib.ticker import ScalarFormatter
 
 
 def deep_merge(base: dict | None, override: dict | None) -> dict:
@@ -3097,14 +3097,14 @@ def deep_merge(base: dict | None, override: dict | None) -> dict:
     dict
         New merged dictionary.
     """
-    out = _copy.deepcopy(base) if base else {}
+    out = copy.deepcopy(base) if base else {}
     if not override:
         return out
     for key, val in override.items():
         if isinstance(val, dict) and isinstance(out.get(key), dict):
             out[key] = deep_merge(out[key], val)
         else:
-            out[key] = _copy.deepcopy(val)
+            out[key] = copy.deepcopy(val)
     return out
 
 
@@ -3144,8 +3144,8 @@ def format_axis_scientific(
     for ax_name in targets:
         axis_obj = ax.yaxis if ax_name == "y" else ax.xaxis
         formatter = axis_obj.get_major_formatter()
-        if not isinstance(formatter, _ScalarFormatter):
-            formatter = _ScalarFormatter(useMathText=use_math_text)
+        if not isinstance(formatter, ScalarFormatter):
+            formatter = ScalarFormatter(useMathText=use_math_text)
             axis_obj.set_major_formatter(formatter)
         formatter.set_powerlimits(powerlimits)
         formatter.set_useMathText(use_math_text)
@@ -3391,21 +3391,172 @@ def _setup_geo_axis_once(ax, gridlabel_kw: dict | None = None, geo_kw: dict | No
         **(geo_kw or {}),
     }
     if geo_opts.get("coastlines_res"):
-        ax.coastlines(resolution=geo_opts["coastlines_res"])
+        coast_kw = dict(geo_opts.get("coastlines_kw") or {})
+        ax.coastlines(resolution=geo_opts["coastlines_res"], **coast_kw)
     if geo_opts.get("borders", True):
-        ax.add_feature(cfeature.BORDERS, linestyle=":")
+        borders_kw = {"linestyle": ":", **(geo_opts.get("borders_kw") or {})}
+        ax.add_feature(cfeature.BORDERS, **borders_kw)
     if geo_opts.get("land", True):
-        ax.add_feature(cfeature.LAND, facecolor="lightgray")
+        land_kw = {"facecolor": "lightgray", **(geo_opts.get("land_kw") or {})}
+        ax.add_feature(cfeature.LAND, **land_kw)
     if geo_opts.get("ocean", True):
-        ax.add_feature(cfeature.OCEAN, facecolor="lightblue")
+        ocean_kw = {"facecolor": "lightblue", **(geo_opts.get("ocean_kw") or {})}
+        ax.add_feature(cfeature.OCEAN, **ocean_kw)
     if geo_opts.get("gridlines", True):
-        gl = ax.gridlines(draw_labels=True)
+        gl_kw = {"draw_labels": True, **(geo_opts.get("gridlines_kw") or {})}
+        gl = ax.gridlines(**gl_kw)
         gl.top_labels = False
         gl.right_labels = False
         gl_style = {"size": 15, **(gridlabel_kw or {})}
         gl.xlabel_style = gl_style
         gl.ylabel_style = gl_style
     ax._pyconv_geo_ready = True
+
+
+def format_time_value(t_val, it: int | None = None, units: str | None = None) -> str:
+    """
+    Format a timestamp (``datetime64``, ``cftime``/``datetime``, or numeric day/hour/second)
+    into a compact human-readable label for figure suptitles.
+    """
+    try:
+        arr = np.asarray(t_val)
+        val = arr[()] if arr.ndim == 0 else t_val
+    except Exception:
+        val = t_val
+
+    try:
+        if hasattr(val, "strftime"):
+            return val.strftime("%Y-%m-%d %H:%M")
+        if isinstance(val, np.datetime64) or np.issubdtype(type(val), np.datetime64):
+            return np.datetime_as_string(np.datetime64(val, "m")).replace("T", " ")
+        if isinstance(val, np.timedelta64) or np.issubdtype(type(val), np.timedelta64):
+            total_min = int(round(val / np.timedelta64(1, "m")))
+            day, rem = divmod(total_min, 1440)
+            hh, mm = divmod(rem, 60)
+            return f"Day {day} - {hh:02d}:{mm:02d}" if day > 0 else f"{hh:02d}:{mm:02d}"
+        u = str(units or "").strip().lower()
+        if isinstance(val, (int, np.integer)) and not u:
+            return f"t = {int(val)}"
+        fval = float(val)
+        if not np.isfinite(fval):
+            return f"t = {it}" if it is not None else ""
+        if u.startswith("h"):
+            total_min = int(round(fval * 60.0))
+            hh, mm = divmod(total_min, 60)
+            return f"{hh}h{mm:02d}"
+        if u.startswith("s"):
+            return f"t = {fval:.0f} s"
+        day = int(np.floor(fval))
+        total_min = int(round((fval - day) * 24.0 * 60.0))
+        if total_min >= 1440:
+            day += total_min // 1440
+            total_min %= 1440
+        hh, mm = divmod(total_min, 60)
+        return f"Day {day} - {hh:02d}:{mm:02d}"
+    except Exception:
+        return f"t = {it}" if it is not None else str(val)
+
+
+def _extract_coord_entry(panels: list[dict], dim_name: str, idx: int | None = None):
+    """Return ``(value, units)`` for ``dim_name`` from the first xarray object found in ``panels``."""
+    for pspec in panels:
+        candidates = []
+        for layer in (pspec.get("layers") or ()):
+            for key in ("data", "u", "v", "w", "x", "y"):
+                if key in layer and layer[key] is not None:
+                    candidates.append(layer[key])
+        for sub in (pspec.get("subtitles") or ()):
+            candidates.append(sub)
+        for obj in candidates:
+            if not (hasattr(obj, "coords") and dim_name in obj.coords):
+                continue
+            coord = obj.coords[dim_name]
+            units = (getattr(coord, "attrs", {}) or {}).get("units", "")
+            arr = np.asarray(coord.values)
+            if arr.ndim == 0:
+                return arr[()], units
+            if idx is not None and 0 <= int(idx) < len(arr):
+                return arr[int(idx)], units
+            if idx is None and len(arr) == 1:
+                return arr[0], units
+    return None, ""
+
+
+def format_slice_time(ds_or_panels, slice_sel: dict | None = None, dim_time: str = "time") -> str:
+    """
+    Format the time coordinate for ``slice_sel`` from a Dataset, DataArray, or ``panels`` list.
+    """
+    idx = (slice_sel or {}).get(dim_time)
+    if isinstance(ds_or_panels, list):
+        val, units = _extract_coord_entry(ds_or_panels, dim_time, idx=idx)
+        if val is not None:
+            return format_time_value(val, it=idx, units=units)
+        return f"t = {idx}" if idx is not None else ""
+    if hasattr(ds_or_panels, "coords") and dim_time in ds_or_panels.coords:
+        coord = ds_or_panels.coords[dim_time]
+        units = (getattr(coord, "attrs", {}) or {}).get("units", "")
+        arr = np.asarray(coord.values)
+        if arr.ndim == 0:
+            return format_time_value(arr[()], it=idx, units=units)
+        if idx is not None and 0 <= int(idx) < len(arr):
+            return format_time_value(arr[int(idx)], it=idx, units=units)
+    return f"t = {idx}" if idx is not None else ""
+
+
+def _resolve_suptitle(
+    suptitle,
+    panels: list[dict],
+    slice_sel: dict | None,
+    sweep_dim: str | None = None,
+    sweep_coord=None,
+) -> str | None:
+    """Resolve static, dynamic callable, or automatic time/slice suptitle text."""
+    if suptitle is None or suptitle is False or suptitle == "":
+        return None
+    if callable(suptitle):
+        res = suptitle(slice_sel)
+        return str(res) if res else None
+
+    mode = str(suptitle)
+    if mode not in ("time", "auto"):
+        return mode
+
+    sel = slice_sel or {}
+    parts = []
+
+    # 1. Time coordinate (prefer explicit time dim in slice_sel or scalar coord on panels)
+    t_idx = sel.get("time")
+    t_val, t_units = _extract_coord_entry(panels, "time", idx=t_idx)
+    if t_val is None and sweep_dim == "time" and sweep_coord is not None and t_idx is not None:
+        arr_sc = np.asarray(sweep_coord)
+        if 0 <= int(t_idx) < len(arr_sc):
+            t_val = arr_sc[int(t_idx)]
+    if t_val is not None:
+        parts.append(format_time_value(t_val, it=t_idx, units=t_units))
+    elif t_idx is not None:
+        parts.append(f"t = {int(t_idx)}")
+
+    # 2. For mode=="auto", also append swept non-time coordinate (e.g. altitude sweep along z/zt)
+    if mode == "auto":
+        alt_dim = sweep_dim if (sweep_dim and sweep_dim != "time") else None
+        if alt_dim is None and not parts:
+            alt_dim = next((d for d in sel if d != "time" and sel[d] is not None), None)
+        if alt_dim is not None and sel.get(alt_dim) is not None:
+            a_idx = int(sel[alt_dim])
+            a_val, a_units = _extract_coord_entry(panels, alt_dim, idx=a_idx)
+            if a_val is None and sweep_dim == alt_dim and sweep_coord is not None:
+                arr_sc = np.asarray(sweep_coord)
+                if 0 <= a_idx < len(arr_sc):
+                    a_val = arr_sc[a_idx]
+            if alt_dim in ("z", "zt", "height") and a_val is not None:
+                parts.append(f"z = {float(a_val):.1f} m")
+            elif a_val is not None:
+                u_sfx = f" {a_units}" if a_units else ""
+                parts.append(f"{alt_dim} = {a_val}{u_sfx}")
+            else:
+                parts.append(f"{alt_dim} = {a_idx}")
+
+    return "  |  ".join(parts) if parts else None
 
 
 def _format_auto_panel_title(
@@ -3477,7 +3628,7 @@ def render_figure(
     map_crs=ccrs.PlateCarree(),
     data_crs=ccrs.PlateCarree(),
     slice_sel: dict | None = None,
-    suptitle: str | None = None,
+    suptitle=None,
     suptitle_kw: dict | None = None,
     common_kw: dict | None = None,
     map_kw: dict | None = None,
@@ -3667,9 +3818,15 @@ def render_figure(
     base_plot_kw       = deep_merge({}, plot_kw)
     base_streamplot_kw = deep_merge({"density": 2, "linewidth": 1.5, "color": "black", "arrowsize": 2}, streamplot_kw)
 
+    eff_layout = layout
+    if eff_layout == "compressed" and any(
+        isinstance(p.get("grid_pos"), tuple) and any(isinstance(g, slice) for g in p["grid_pos"])
+        for p in panels
+    ):
+        eff_layout = "constrained"
     fig_kwargs = {"figsize": figsize, "dpi": dpi}
-    if layout is not None:
-        fig_kwargs["layout"] = layout
+    if eff_layout is not None:
+        fig_kwargs["layout"] = eff_layout
     fig = plt.figure(**fig_kwargs)
     gs = fig.add_gridspec(nrows, ncols, **(gridspec_kw or {}))
 
@@ -3710,6 +3867,8 @@ def render_figure(
         p_data_crs = pspec.get("data_crs", data_crs)
         p_x = pspec.get("x", x)
         p_y = pspec.get("y", y)
+        ignore_dims = set(pspec.get("ignore_slice_dims") or ())
+        p_slice_sel = {d: v for d, v in (slice_sel or {}).items() if d not in ignore_dims} if ignore_dims else slice_sel
         p_common = deep_merge(base_common_kw, pspec.get("common_kw"))
         p_map_kw = deep_merge(base_map_kw, pspec.get("map_kw"))
         # Allow convenient panel-level map shortcuts (e.g. panel["cbar_kw"] = {"extend": "neither"})
@@ -3718,7 +3877,7 @@ def render_figure(
                 if isinstance(pspec[_pm_key], dict) and isinstance(p_map_kw.get(_pm_key), dict):
                     p_map_kw[_pm_key] = deep_merge(p_map_kw[_pm_key], pspec[_pm_key])
                 else:
-                    p_map_kw[_pm_key] = _copy.deepcopy(pspec[_pm_key])
+                    p_map_kw[_pm_key] = copy.deepcopy(pspec[_pm_key])
         layers = pspec.get("layers") or []
 
         if p_proj:
@@ -3742,7 +3901,7 @@ def render_figure(
                 raw_data = layer["data"]
                 if primary_data is None:
                     primary_data = raw_data
-                sliced = _slice_with_sel(raw_data, slice_sel)
+                sliced = _slice_with_sel(raw_data, p_slice_sel)
 
                 l_mkw = deep_merge(p_map_kw, layer.get("map_kw"))
                 for k_ov in ("cmap", "discrete_cmap", "num_colors", "vmin", "vmax", "pcolor_kw", "cbar_kw", "cbarlabel_kw", "cbarticks_kw"):
@@ -3750,13 +3909,13 @@ def render_figure(
                         if isinstance(layer[k_ov], dict) and isinstance(l_mkw.get(k_ov), dict):
                             l_mkw[k_ov] = deep_merge(l_mkw[k_ov], layer[k_ov])
                         else:
-                            l_mkw[k_ov] = _copy.deepcopy(layer[k_ov])
+                            l_mkw[k_ov] = copy.deepcopy(layer[k_ov])
 
                 if layer.get("bounds_source") is not None:
                     bounds_src = layer["bounds_source"]
                 elif layer.get("bounds_from_full", False):
                     # Keep vertical level fixed when computing full-time bounds on 4D fields
-                    z_only_sel = {d: idx for d, idx in (slice_sel or {}).items() if d in ("z", "zt", "height")}
+                    z_only_sel = {d: idx for d, idx in (p_slice_sel or {}).items() if d in ("z", "zt", "height")}
                     bounds_src = _slice_with_sel(raw_data, z_only_sel) if (z_only_sel and layer.get("bounds_keep_z", True)) else raw_data
                 else:
                     bounds_src = sliced
@@ -3778,7 +3937,7 @@ def render_figure(
 
                 want_cbar = layer.get("cbar", True)
                 cbar_group = layer.get("cbar_group")
-                cbar_label_kw = _copy.deepcopy(l_mkw.get("cbarlabel_kw") or {})
+                cbar_label_kw = copy.deepcopy(l_mkw.get("cbarlabel_kw") or {})
                 if "label" not in cbar_label_kw:
                     attrs = getattr(raw_data, "attrs", {}) or {}
                     dname = str(attrs.get("long_name", getattr(raw_data, "name", "")) or "").strip()
@@ -3791,22 +3950,22 @@ def render_figure(
                         {
                             "mappable": mesh,
                             "axes": [],
-                            "cbar_kw": _copy.deepcopy(l_mkw.get("cbar_kw") or {}),
+                            "cbar_kw": copy.deepcopy(l_mkw.get("cbar_kw") or {}),
                             "cbarlabel_kw": cbar_label_kw,
-                            "cbarticks_kw": _copy.deepcopy(l_mkw.get("cbarticks_kw") or {}),
+                            "cbarticks_kw": copy.deepcopy(l_mkw.get("cbarticks_kw") or {}),
                             "cbar_nbins": layer.get("cbar_nbins"),
                             "cbar_sci_bottom": layer.get("cbar_sci_bottom", False),
                         },
                     )
                     grp["axes"].append(ax)
                 elif want_cbar:
-                    cbar_opts = _copy.deepcopy(l_mkw.get("cbar_kw") or {})
+                    cbar_opts = copy.deepcopy(l_mkw.get("cbar_kw") or {})
                     cbar_opts.pop("ax", None)
                     cbar = fig.colorbar(mesh, ax=ax, **cbar_opts)
                     lbl_text = cbar_label_kw.pop("label", "")
                     if lbl_text:
                         cbar.set_label(lbl_text, **cbar_label_kw)
-                    cb_ticks_kw = _copy.deepcopy(l_mkw.get("cbarticks_kw") or {})
+                    cb_ticks_kw = copy.deepcopy(l_mkw.get("cbarticks_kw") or {})
                     if cb_ticks_kw:
                         cbar.ax.tick_params(**cb_ticks_kw)
                     if layer.get("cbar_nbins") is not None:
@@ -3818,7 +3977,7 @@ def render_figure(
 
             elif kind == "contourf":
                 raw_data = layer["data"]
-                sliced = _slice_with_sel(raw_data, slice_sel)
+                sliced = _slice_with_sel(raw_data, p_slice_sel)
                 is_mask = bool(layer.get("mask", False))
                 l_cf_kw = deep_merge(base_contourf_kw, layer.get("contourf_kw"))
                 for k_ov in ("colors", "cmap", "levels", "alpha", "hatches", "extend", "zorder", "antialiased"):
@@ -3847,6 +4006,13 @@ def render_figure(
                     has_mesh_or_plot = True
                     if primary_data is None:
                         primary_data = raw_data
+                    l_mkw = deep_merge(p_map_kw, layer.get("map_kw"))
+                    for k_ov in ("cmap", "discrete_cmap", "num_colors", "vmin", "vmax", "cbar_kw", "cbarlabel_kw", "cbarticks_kw"):
+                        if k_ov in layer and layer[k_ov] is not None:
+                            if isinstance(layer[k_ov], dict) and isinstance(l_mkw.get(k_ov), dict):
+                                l_mkw[k_ov] = deep_merge(l_mkw[k_ov], layer[k_ov])
+                            else:
+                                l_mkw[k_ov] = copy.deepcopy(layer[k_ov])
                     arr_vals = np.asarray(sliced.values if hasattr(sliced, "values") else sliced, dtype=float)
                     if not np.any(np.isfinite(arr_vals)):
                         continue
@@ -3856,23 +4022,73 @@ def render_figure(
                         if g_max <= 0.0:
                             continue
                         l_cf_kw["levels"] = np.linspace(float(frac_lo) * g_max, float(frac_hi) * g_max, int(n_lev))
+                    elif "levels" not in l_cf_kw:
+                        if layer.get("bounds_source") is not None:
+                            b_src = layer["bounds_source"]
+                        elif layer.get("bounds_from_full", False):
+                            z_only_sel = {d: idx for d, idx in (p_slice_sel or {}).items() if d in ("z", "zt", "height")}
+                            b_src = _slice_with_sel(raw_data, z_only_sel) if (z_only_sel and layer.get("bounds_keep_z", True)) else raw_data
+                        else:
+                            b_src = sliced
+                        cf_vmin, cf_vmax = _compute_layer_bounds(
+                            b_src,
+                            vmin=l_mkw.get("vmin"),
+                            vmax=l_mkw.get("vmax"),
+                            qbounds=layer.get("qbounds"),
+                            symmetric=bool(layer.get("symmetric", False)),
+                        )
+                        if cf_vmin is not None and cf_vmax is not None:
+                            n_lev = int(layer.get("n_levels", 15))
+                            l_cf_kw["levels"] = np.linspace(cf_vmin, cf_vmax, max(2, n_lev))
+                    if "colors" not in l_cf_kw and "cmap" not in l_cf_kw:
+                        cmap_obj = l_mkw.get("cmap", "RdBu_r")
+                        if l_mkw.get("discrete_cmap", False):
+                            cmap_obj = create_discrete_colormap(cmap=cmap_obj, num_colors=int(l_mkw.get("num_colors", 10)))
+                        l_cf_kw["cmap"] = cmap_obj
+                    if "extend" not in l_cf_kw and isinstance(l_mkw.get("cbar_kw"), dict) and "extend" in l_mkw["cbar_kw"]:
+                        l_cf_kw["extend"] = l_mkw["cbar_kw"]["extend"]
                     cf = ax.contourf(lx, ly, arr_vals, **l_cf_kw)
-                    if layer.get("cbar", False):
-                        l_mkw = deep_merge(p_map_kw, layer.get("map_kw"))
-                        cbar_opts = deep_merge(l_mkw.get("cbar_kw"), layer.get("cbar_kw"))
+                    cbar_group = layer.get("cbar_group")
+                    cbar_label_kw = copy.deepcopy(l_mkw.get("cbarlabel_kw") or {})
+                    if "label" not in cbar_label_kw:
+                        attrs = getattr(raw_data, "attrs", {}) or {}
+                        dname = str(attrs.get("long_name", getattr(raw_data, "name", "")) or "").strip()
+                        dunits = str(attrs.get("units", "") or "").strip()
+                        cbar_label_kw["label"] = f"{dname} [{dunits}]" if (dname and dunits) else dname
+                    if cbar_group is not None:
+                        grp = shared_cbars.setdefault(
+                            cbar_group,
+                            {
+                                "mappable": cf,
+                                "axes": [],
+                                "cbar_kw": copy.deepcopy(l_mkw.get("cbar_kw") or {}),
+                                "cbarlabel_kw": cbar_label_kw,
+                                "cbarticks_kw": copy.deepcopy(l_mkw.get("cbarticks_kw") or {}),
+                                "cbar_nbins": layer.get("cbar_nbins"),
+                                "cbar_sci_bottom": layer.get("cbar_sci_bottom", False),
+                            },
+                        )
+                        grp["axes"].append(ax)
+                    elif layer.get("cbar", False):
+                        cbar_opts = copy.deepcopy(l_mkw.get("cbar_kw") or {})
                         cbar_opts.pop("ax", None)
                         cbar = fig.colorbar(cf, ax=ax, **cbar_opts)
-                        cbar_label_kw = deep_merge(l_mkw.get("cbarlabel_kw"), layer.get("cbarlabel_kw"))
                         lbl_text = cbar_label_kw.pop("label", "")
                         if lbl_text:
                             cbar.set_label(lbl_text, **cbar_label_kw)
-                        cb_ticks_kw = deep_merge(l_mkw.get("cbarticks_kw"), layer.get("cbarticks_kw"))
+                        cb_ticks_kw = copy.deepcopy(l_mkw.get("cbarticks_kw") or {})
                         if cb_ticks_kw:
                             cbar.ax.tick_params(**cb_ticks_kw)
+                        if layer.get("cbar_nbins") is not None:
+                            cbar.ax.locator_params(nbins=int(layer["cbar_nbins"]))
+                        sci_opt = layer.get("cbar_sci_bottom", False)
+                        if sci_opt:
+                            sci_kw = sci_opt if isinstance(sci_opt, dict) else {"fontsize": cb_ticks_kw.get("labelsize", 36)}
+                            format_cbar_scientific_bottom(cbar, **sci_kw)
 
             elif kind == "contour":
                 raw_data = layer["data"]
-                sliced = _slice_with_sel(raw_data, slice_sel)
+                sliced = _slice_with_sel(raw_data, p_slice_sel)
                 is_mask = bool(layer.get("mask", False))
                 l_c_kw = deep_merge(base_contour_kw, layer.get("contour_kw"))
                 for k_ov in ("colors", "cmap", "levels", "linewidths", "linestyles", "alpha", "zorder"):
@@ -3899,8 +4115,8 @@ def render_figure(
 
             elif kind == "streamplot":
                 has_mesh_or_plot = True
-                u_arr = _slice_with_sel(layer["u"], slice_sel)
-                v_arr = _slice_with_sel(layer.get("v", layer.get("w")), slice_sel)
+                u_arr = _slice_with_sel(layer["u"], p_slice_sel)
+                v_arr = _slice_with_sel(layer.get("v", layer.get("w")), p_slice_sel)
                 u_vals = np.asarray(u_arr.values if hasattr(u_arr, "values") else u_arr, dtype=float)
                 v_vals = np.asarray(v_arr.values if hasattr(v_arr, "values") else v_arr, dtype=float)
                 sp_kw = deep_merge(base_streamplot_kw, layer.get("streamplot_kw"))
@@ -3908,26 +4124,48 @@ def render_figure(
 
             elif kind == "quiver":
                 has_mesh_or_plot = True
-                u_arr = _slice_with_sel(layer["u"], slice_sel)
-                v_arr = _slice_with_sel(layer.get("v", layer.get("w")), slice_sel)
+                u_arr = _slice_with_sel(layer["u"], p_slice_sel)
+                v_arr = _slice_with_sel(layer.get("v", layer.get("w")), p_slice_sel)
                 q_kw = deep_merge(layer.get("quiver_kw"), geo_transform_kw)
                 ax.quiver(lx, ly, u_arr, v_arr, **q_kw)
 
             elif kind in ("line", "plot"):
                 has_mesh_or_plot = True
-                px = _slice_with_sel(layer["x"], slice_sel)
-                py = _slice_with_sel(layer["y"], slice_sel)
+                px = _slice_with_sel(layer["x"], p_slice_sel)
+                py = _slice_with_sel(layer["y"], p_slice_sel)
                 l_p_kw = deep_merge(base_plot_kw, layer.get("plot_kw"))
-                for k_ov in ("color", "c", "linewidth", "lw", "linestyle", "ls", "marker", "markersize", "alpha", "label", "zorder"):
+                for k_ov in ("color", "c", "linewidth", "lw", "linestyle", "ls", "marker", "markersize", "markeredgewidth", "markeredgecolor", "markerfacecolor", "alpha", "label", "zorder"):
                     if k_ov in layer and layer[k_ov] is not None:
                         l_p_kw[k_ov] = layer[k_ov]
                 l_p_kw.update(geo_transform_kw)
                 ax.plot(px, py, **l_p_kw)
 
+            elif kind == "fill_between":
+                has_mesh_or_plot = True
+                fx = _slice_with_sel(layer["x"], p_slice_sel)
+                fy1 = _slice_with_sel(layer["y1"], p_slice_sel)
+                fy2 = _slice_with_sel(layer["y2"], p_slice_sel)
+                fb_kw = copy.deepcopy(layer.get("kw") or {})
+                for k_ov in ("color", "facecolor", "edgecolor", "alpha", "label", "zorder"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        fb_kw[k_ov] = layer[k_ov]
+                ax.fill_between(fx, fy1, fy2, **fb_kw)
+
+            elif kind == "fill_betweenx":
+                has_mesh_or_plot = True
+                fy = _slice_with_sel(layer["y"], p_slice_sel)
+                fx1 = _slice_with_sel(layer["x1"], p_slice_sel)
+                fx2 = _slice_with_sel(layer["x2"], p_slice_sel)
+                fb_kw = copy.deepcopy(layer.get("kw") or {})
+                for k_ov in ("color", "facecolor", "edgecolor", "alpha", "label", "zorder"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        fb_kw[k_ov] = layer[k_ov]
+                ax.fill_betweenx(fy, fx1, fx2, **fb_kw)
+
             elif kind == "scatter":
                 has_mesh_or_plot = True
-                sx = _slice_with_sel(layer["x"], slice_sel)
-                sy = _slice_with_sel(layer["y"], slice_sel)
+                sx = _slice_with_sel(layer["x"], p_slice_sel)
+                sy = _slice_with_sel(layer["y"], p_slice_sel)
                 sc_kw = deep_merge(layer.get("scatter_kw"), geo_transform_kw)
                 for k_ov in ("c", "color", "s", "marker", "linewidth", "linewidths", "edgecolor", "edgecolors", "alpha", "label", "zorder"):
                     if k_ov in layer and layer[k_ov] is not None:
@@ -3936,9 +4174,9 @@ def render_figure(
 
             elif kind == "bar":
                 has_mesh_or_plot = True
-                bx = _slice_with_sel(layer["x"], slice_sel)
-                bh = _slice_with_sel(layer.get("height", layer.get("y")), slice_sel)
-                b_kw = _copy.deepcopy(layer.get("bar_kw") or {})
+                bx = _slice_with_sel(layer["x"], p_slice_sel)
+                bh = _slice_with_sel(layer.get("height", layer.get("y")), p_slice_sel)
+                b_kw = copy.deepcopy(layer.get("bar_kw") or {})
                 for k_ov in ("width", "color", "alpha", "edgecolor", "align", "label", "zorder"):
                     if k_ov in layer and layer[k_ov] is not None:
                         b_kw[k_ov] = layer[k_ov]
@@ -3946,7 +4184,7 @@ def render_figure(
 
             elif kind == "axvline":
                 pos = layer.get("pos", layer.get("x"))
-                av_kw = _copy.deepcopy(layer.get("kw") or {})
+                av_kw = copy.deepcopy(layer.get("kw") or {})
                 for k_ov in ("color", "linestyle", "linewidth", "alpha", "label", "zorder"):
                     if k_ov in layer and layer[k_ov] is not None:
                         av_kw[k_ov] = layer[k_ov]
@@ -3954,7 +4192,7 @@ def render_figure(
 
             elif kind == "axhline":
                 pos = layer.get("pos", layer.get("y"))
-                ah_kw = _copy.deepcopy(layer.get("kw") or {})
+                ah_kw = copy.deepcopy(layer.get("kw") or {})
                 for k_ov in ("color", "linestyle", "linewidth", "alpha", "label", "zorder"):
                     if k_ov in layer and layer[k_ov] is not None:
                         ah_kw[k_ov] = layer[k_ov]
@@ -3964,13 +4202,23 @@ def render_figure(
                 if "patch" in layer and layer["patch"] is not None:
                     ax.add_patch(layer["patch"])
                 else:
-                    p_kw = _copy.deepcopy(layer.get("patch_kw") or {})
+                    p_kw = deep_merge(geo_transform_kw, layer.get("patch_kw"))
                     ax.add_patch(Rectangle(layer["xy"], layer["width"], layer["height"], **p_kw))
+
+            elif kind == "text":
+                tx = layer["x"]
+                ty = layer["y"]
+                ts = layer.get("s", layer.get("text", ""))
+                t_opts = deep_merge(geo_transform_kw, layer.get("text_kw"))
+                for k_ov in ("fontsize", "fontweight", "color", "ha", "va", "bbox", "zorder", "alpha", "rotation"):
+                    if k_ov in layer and layer[k_ov] is not None:
+                        t_opts[k_ov] = layer[k_ov]
+                ax.text(tx, ty, str(ts), **t_opts)
 
             elif kind == "custom":
                 fn = layer.get("fn")
                 if callable(fn):
-                    fn(fig, ax, slice_sel)
+                    fn(fig, ax, p_slice_sel)
             else:
                 raise ValueError(f"Unsupported layer kind in render_figure: {kind!r}")
 
@@ -4000,15 +4248,15 @@ def render_figure(
                 ax.invert_yaxis()
             ax.set_aspect(pspec.get("aspect", "auto"))
 
-            xl_kw = _copy.deepcopy(p_common.get("xlabel_kw") or {})
-            yl_kw = _copy.deepcopy(p_common.get("ylabel_kw") or {})
+            xl_kw = copy.deepcopy(p_common.get("xlabel_kw") or {})
+            yl_kw = copy.deepcopy(p_common.get("ylabel_kw") or {})
             if xl_kw.get("xlabel"):
                 ax.set_xlabel(**xl_kw)
             if yl_kw.get("ylabel"):
                 ax.set_ylabel(**yl_kw)
 
-            xt_kw = _copy.deepcopy(p_common.get("xticks_kw") or {})
-            yt_kw = _copy.deepcopy(p_common.get("yticks_kw") or {})
+            xt_kw = copy.deepcopy(p_common.get("xticks_kw") or {})
+            yt_kw = copy.deepcopy(p_common.get("yticks_kw") or {})
             if xt_kw:
                 ax.tick_params(axis="x", **xt_kw)
             if yt_kw:
@@ -4028,7 +4276,7 @@ def render_figure(
                     ax.locator_params(axis="both", nbins=int(nb_val))
 
             if pspec.get("grid_kw") is not None:
-                g_opts = _copy.deepcopy(pspec["grid_kw"])
+                g_opts = copy.deepcopy(pspec["grid_kw"])
                 g_opts.pop("show", None)
                 ax.grid(**g_opts)
 
@@ -4044,14 +4292,14 @@ def render_figure(
                     format_axis_scientific(ax, axis=str(sci_axis), fontsize=yt_kw.get("labelsize", 20))
 
         # Title handling ("auto" or explicit string)
-        t_kw = _copy.deepcopy(p_common.get("title_kw") or {})
+        t_kw = copy.deepcopy(p_common.get("title_kw") or {})
         title_spec = pspec.get("title", t_kw.pop("label", None))
         if title_spec == "auto":
             title_text = _format_auto_panel_title(
                 primary_data=primary_data,
                 mask_labels=mask_labels,
                 subtitles=pspec.get("subtitles") or [],
-                slice_sel=slice_sel,
+                slice_sel=p_slice_sel,
                 z_coord=pspec.get("z_coord"),
                 show_slice_info=bool(pspec.get("show_slice_info", False)),
             )
@@ -4080,10 +4328,10 @@ def render_figure(
 
     # Finalize shared colorbars spanning multiple panels
     for grp in shared_cbars.values():
-        cbar_opts = _copy.deepcopy(grp["cbar_kw"])
+        cbar_opts = copy.deepcopy(grp["cbar_kw"])
         cbar_opts.pop("ax", None)
         cbar = fig.colorbar(grp["mappable"], ax=grp["axes"], **cbar_opts)
-        cbar_label_kw = _copy.deepcopy(grp["cbarlabel_kw"])
+        cbar_label_kw = copy.deepcopy(grp["cbarlabel_kw"])
         lbl_text = cbar_label_kw.pop("label", "")
         if lbl_text:
             cbar.set_label(lbl_text, **cbar_label_kw)
@@ -4096,8 +4344,15 @@ def render_figure(
             sci_kw = sci_opt if isinstance(sci_opt, dict) else {"fontsize": grp["cbarticks_kw"].get("labelsize", 36)}
             format_cbar_scientific_bottom(cbar, **sci_kw)
 
-    if suptitle:
-        fig.suptitle(suptitle, **(suptitle_kw or {}))
+    resolved_suptitle = _resolve_suptitle(suptitle, panels=panels, slice_sel=slice_sel)
+    if resolved_suptitle:
+        base_title_fs = int((base_common_kw.get("title_kw") or {}).get("fontsize", 30))
+        eff_suptitle_kw = {
+            "fontsize": max(base_title_fs + 4, 24),
+            "fontweight": "bold",
+            **(suptitle_kw or {}),
+        }
+        fig.suptitle(resolved_suptitle, **eff_suptitle_kw)
 
     if layout_pad_kw and fig.get_layout_engine() is not None:
         try:
@@ -4191,13 +4446,64 @@ def animate_figure(
 
     r_kw = dict(render_kw or {})
     r_kw.setdefault("dpi", dpi)
+
+    # Pre-resolve fixed (vmin, vmax) once across the swept subset for layers using qbounds/symmetric
+    # (avoids per-frame colorbar flickering and avoids recomputing quantiles on every frame)
+    anim_panels = []
+    for pspec in panels:
+        p_copy = dict(pspec)
+        p_layers = []
+        for layer in (pspec.get("layers") or ()):
+            l_copy = dict(layer)
+            kind = str(l_copy.get("kind", "pcolormesh" if "data" in l_copy else "line")).lower()
+            is_bounded_2d = (kind in ("pcolormesh", "pcolor", "map")) or (kind == "contourf" and not l_copy.get("mask", False))
+            if (
+                is_bounded_2d
+                and not l_copy.get("dynamic_bounds", False)
+                and (l_copy.get("qbounds") is not None or l_copy.get("symmetric", False))
+            ):
+                cur_vmin = l_copy.get("vmin", (l_copy.get("map_kw") or {}).get("vmin"))
+                cur_vmax = l_copy.get("vmax", (l_copy.get("map_kw") or {}).get("vmax"))
+                if cur_vmin is None or cur_vmax is None:
+                    p_ign = set(pspec.get("ignore_slice_dims") or ())
+                    eff_base = {d: v for d, v in (base_slice_sel or {}).items() if d not in p_ign} if p_ign else base_slice_sel
+                    b_src = l_copy.get("bounds_source")
+                    if b_src is None:
+                        b_src = _slice_with_sel(l_copy["data"], eff_base)
+                        if hasattr(b_src, "dims") and sweep_dim in b_src.dims:
+                            b_src = b_src.isel({sweep_dim: indices})
+                    c_vmin, c_vmax = _compute_layer_bounds(
+                        b_src,
+                        vmin=cur_vmin,
+                        vmax=cur_vmax,
+                        qbounds=l_copy.get("qbounds"),
+                        symmetric=bool(l_copy.get("symmetric", False)),
+                    )
+                    if c_vmin is not None:
+                        l_copy["vmin"] = c_vmin
+                    if c_vmax is not None:
+                        l_copy["vmax"] = c_vmax
+            p_layers.append(l_copy)
+        p_copy["layers"] = p_layers
+        anim_panels.append(p_copy)
+
+    raw_suptitle = r_kw.get("suptitle")
     frame_paths = []
 
     for k, idx in enumerate(indices):
         if verbose:
             print(f"Frame {k + 1}/{len(indices)} ({sweep_dim}={idx})", end="\r", flush=True)
         cur_sel = {**(base_slice_sel or {}), sweep_dim: int(idx)}
-        fig = render_figure(panels=panels, slice_sel=cur_sel, **r_kw)
+        frame_r_kw = dict(r_kw)
+        if raw_suptitle in ("time", "auto"):
+            frame_r_kw["suptitle"] = _resolve_suptitle(
+                raw_suptitle,
+                panels=anim_panels,
+                slice_sel=cur_sel,
+                sweep_dim=sweep_dim,
+                sweep_coord=sweep_coord,
+            )
+        fig = render_figure(panels=anim_panels, slice_sel=cur_sel, **frame_r_kw)
         if fig is None:
             continue
         img_path = frames_dir / f"frame_{k:04d}.png"
