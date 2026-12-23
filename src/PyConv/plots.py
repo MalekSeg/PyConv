@@ -4346,12 +4346,10 @@ def render_figure(
 
     resolved_suptitle = _resolve_suptitle(suptitle, panels=panels, slice_sel=slice_sel)
     if resolved_suptitle:
-        base_title_fs = int((base_common_kw.get("title_kw") or {}).get("fontsize", 30))
-        eff_suptitle_kw = {
-            "fontsize": max(base_title_fs + 4, 24),
-            "fontweight": "bold",
-            **(suptitle_kw or {}),
-        }
+        eff_suptitle_kw = dict(suptitle_kw or {})
+        if "fontsize" not in eff_suptitle_kw:
+            base_title_fs = int((base_common_kw.get("title_kw") or {}).get("fontsize", 30))
+            eff_suptitle_kw["fontsize"] = max(base_title_fs + 4, 24)
         fig.suptitle(resolved_suptitle, **eff_suptitle_kw)
 
     if layout_pad_kw and fig.get_layout_engine() is not None:
