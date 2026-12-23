@@ -1,6 +1,7 @@
 import time
 from collections import defaultdict
 import dask
+from dask.delayed import Delayed
 from dask.diagnostics import Profiler
 import numpy as np
 import numba as nb
@@ -216,6 +217,85 @@ def should_log_time(verbose: bool, *objs) -> bool:
     return not any(is_dask(obj) for obj in objs if obj is not None)
 
 
+def _unwrap_xarray_store_finalize(obj):
+    """
+    Detach xarray's ``_finalize_store(writes, store)`` from a delayed write target.
+
+    xarray's ``to_netcdf(..., compute=False)`` schedules ``store.close()`` inside a
+    Dask worker task without acquiring ``NETCDF4_PYTHON_LOCK`` / ``HDF5_LOCK``.
+    When evaluated jointly with other NetCDF4/HDF5-backed targets under Dask's
+    threaded scheduler against a non-threadsafe libhdf5 build, closing the output
+    store concurrently with active NetCDF4 reads can fail with
+    ``RuntimeError: NetCDF: HDF error``. Detaching the finalizer lets all writes
+    and reads execute fused in one Dask pass and closes the store on the main
+    thread once all worker threads have finished.
+
+    Parameters
+    ----------
+    obj : Any
+        Candidate target passed to :func:`dask_compute`.
+
+    Returns
+    -------
+    tuple
+        ``(unwrapped_obj, store)`` where ``store`` is the xarray DataStore whose
+        ``close()`` should run after ``dask.compute`` finishes, or ``(obj, None)``
+        when ``obj`` is not an xarray delayed store finalizer.
+    """
+    if not isinstance(obj, Delayed):
+        return obj, None
+    try:
+        from xarray.backends.api import _finalize_store
+    except Exception:
+        return obj, None
+
+    graph = obj.__dask_graph__()
+    try:
+        task = graph[obj.key]
+    except KeyError:
+        return obj, None
+
+    writes_key = None
+    store = None
+    if getattr(task, "func", None) is _finalize_store:
+        task_args = getattr(task, "args", ())
+        if len(task_args) == 2:
+            writes_ref, store = task_args
+            writes_key = getattr(writes_ref, "key", writes_ref)
+    elif isinstance(task, tuple) and len(task) == 3 and task[0] is _finalize_store:
+        writes_key, store = task[1], task[2]
+
+    if writes_key is None or store is None or not hasattr(store, "close"):
+        return obj, None
+    if writes_key not in graph:
+        return obj, None
+
+    return Delayed(writes_key, graph), store
+
+
+def _close_store_locked(store) -> None:
+    """
+    Close an xarray DataStore while holding its lock when available.
+
+    Parameters
+    ----------
+    store : Any
+        xarray DataStore object exposing a ``close()`` method and optional
+        ``lock`` context manager.
+
+    Returns
+    -------
+    None
+        Closes the underlying file store in place.
+    """
+    lock = getattr(store, "lock", None)
+    if lock is not None and hasattr(lock, "__enter__") and hasattr(lock, "__exit__"):
+        with lock:
+            store.close()
+    else:
+        store.close()
+
+
 def dask_compute(
     *args,
     label: str = "",
@@ -289,6 +369,10 @@ def dask_compute(
     - Tasks are grouped by stripping the trailing Dask hash token (e.g.,
       ``"apply_ufunc-a1b2c3..."`` -> ``"apply_ufunc"``) so all chunks belonging
       to the same logical kernel are summed into one row.
+    - Delayed xarray NetCDF write targets (``to_netcdf(..., compute=False)``)
+      have their ``_finalize_store`` step detached during threaded evaluation
+      and closed under ``store.lock`` after ``dask.compute`` returns, avoiding
+      non-threadsafe HDF5 ``RuntimeError: NetCDF: HDF error`` races on close.
 
     Examples
     --------
@@ -326,15 +410,46 @@ def dask_compute(
     if verbose:
         print(f"{prefix}Dask compute...", end="\r", flush=True)
 
+    # Detach xarray delayed store finalizers so store.close() runs after all Dask
+    # worker threads finish, avoiding unlocked HDF5 close races with concurrent reads.
+    compute_args = []
+    deferred_stores: list[tuple[int, object]] = []
+    for idx, obj in enumerate(args):
+        unwrapped, store = _unwrap_xarray_store_finalize(obj)
+        compute_args.append(unwrapped)
+        if store is not None:
+            deferred_stores.append((idx, store))
+
     # Attach Profiler only when profiling output will actually be displayed
     use_profiler = profile and verbose
     t0 = time.perf_counter()
     prof = None
-    if use_profiler:
-        with Profiler() as prof:
-            result = dask.compute(*args, **kwargs)
-    else:
-        result = dask.compute(*args, **kwargs)
+    compute_failed = False
+    try:
+        if use_profiler:
+            with Profiler() as prof:
+                result = dask.compute(*compute_args, **kwargs)
+        else:
+            result = dask.compute(*compute_args, **kwargs)
+    except BaseException:
+        compute_failed = True
+        raise
+    finally:
+        for _, store in deferred_stores:
+            if compute_failed:
+                try:
+                    _close_store_locked(store)
+                except Exception:
+                    pass
+            else:
+                _close_store_locked(store)
+
+    if deferred_stores:
+        result_list = list(result)
+        for idx, _ in deferred_stores:
+            result_list[idx] = None
+        result = tuple(result_list)
+
     wall = time.perf_counter() - t0
 
     if verbose:

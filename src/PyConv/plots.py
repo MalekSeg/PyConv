@@ -3961,6 +3961,8 @@ def render_figure(
                 elif want_cbar:
                     cbar_opts = copy.deepcopy(l_mkw.get("cbar_kw") or {})
                     cbar_opts.pop("ax", None)
+                    if cbar_opts.get("location") is not None:
+                        cbar_opts.pop("orientation", None)
                     cbar = fig.colorbar(mesh, ax=ax, **cbar_opts)
                     lbl_text = cbar_label_kw.pop("label", "")
                     if lbl_text:
@@ -4016,8 +4018,9 @@ def render_figure(
                     arr_vals = np.asarray(sliced.values if hasattr(sliced, "values") else sliced, dtype=float)
                     if not np.any(np.isfinite(arr_vals)):
                         continue
-                    if "auto_levels" in layer and "levels" not in l_cf_kw:
-                        frac_lo, frac_hi, n_lev = layer["auto_levels"]
+                    auto_levels = l_cf_kw.pop("auto_levels", layer.get("auto_levels"))
+                    if auto_levels is not None and "levels" not in l_cf_kw:
+                        frac_lo, frac_hi, n_lev = auto_levels
                         g_max = float(np.nanmax(arr_vals))
                         if g_max <= 0.0:
                             continue
@@ -4045,10 +4048,11 @@ def render_figure(
                         if l_mkw.get("discrete_cmap", False):
                             cmap_obj = create_discrete_colormap(cmap=cmap_obj, num_colors=int(l_mkw.get("num_colors", 10)))
                         l_cf_kw["cmap"] = cmap_obj
-                    if "extend" not in l_cf_kw and isinstance(l_mkw.get("cbar_kw"), dict) and "extend" in l_mkw["cbar_kw"]:
+                    cbar_group = layer.get("cbar_group")
+                    has_cbar = bool(layer.get("cbar", False) or (cbar_group is not None))
+                    if has_cbar and "extend" not in l_cf_kw and isinstance(l_mkw.get("cbar_kw"), dict) and "extend" in l_mkw["cbar_kw"]:
                         l_cf_kw["extend"] = l_mkw["cbar_kw"]["extend"]
                     cf = ax.contourf(lx, ly, arr_vals, **l_cf_kw)
-                    cbar_group = layer.get("cbar_group")
                     cbar_label_kw = copy.deepcopy(l_mkw.get("cbarlabel_kw") or {})
                     if "label" not in cbar_label_kw:
                         attrs = getattr(raw_data, "attrs", {}) or {}
@@ -4072,6 +4076,8 @@ def render_figure(
                     elif layer.get("cbar", False):
                         cbar_opts = copy.deepcopy(l_mkw.get("cbar_kw") or {})
                         cbar_opts.pop("ax", None)
+                        if cbar_opts.get("location") is not None:
+                            cbar_opts.pop("orientation", None)
                         cbar = fig.colorbar(cf, ax=ax, **cbar_opts)
                         lbl_text = cbar_label_kw.pop("label", "")
                         if lbl_text:
@@ -4330,6 +4336,8 @@ def render_figure(
     for grp in shared_cbars.values():
         cbar_opts = copy.deepcopy(grp["cbar_kw"])
         cbar_opts.pop("ax", None)
+        if cbar_opts.get("location") is not None:
+            cbar_opts.pop("orientation", None)
         cbar = fig.colorbar(grp["mappable"], ax=grp["axes"], **cbar_opts)
         cbar_label_kw = copy.deepcopy(grp["cbarlabel_kw"])
         lbl_text = cbar_label_kw.pop("label", "")

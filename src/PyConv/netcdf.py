@@ -1,4 +1,9 @@
+import glob
 import re
+try:
+    import resource
+except ImportError:
+    resource = None
 import xarray as xr
 import numpy as np
 import traceback
@@ -246,9 +251,34 @@ def open_multiple_and_merge(
     """
     util.check_type(files, dict, "files")
     try:
+        # Ensure xarray's global LRU file cache can hold all multi-file handles plus
+        # active output files without evicting/reopening NetCDF4 handles mid-compute.
+        n_input_files = 0
+        for varfile in files.values():
+            if isinstance(varfile, (list, tuple)):
+                n_input_files += len(varfile)
+            elif isinstance(varfile, str) and any(c in varfile for c in "*?["):
+                n_input_files += len(glob.glob(varfile))
+            else:
+                n_input_files += 1
+        current_cache = int(xr.core.options.OPTIONS.get("file_cache_maxsize", 128))
+        soft_limit = 1024
+        if resource is not None:
+            try:
+                nofile_soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+                if nofile_soft > 0:
+                    soft_limit = int(nofile_soft)
+            except Exception:
+                pass
+        safe_cache_cap = max(128, soft_limit // 2)
+        needed_cache = min(n_input_files + 64, safe_cache_cap)
+        if needed_cache > current_cache:
+            xr.set_options(file_cache_maxsize=needed_cache)
+
         ds_full = xr.Dataset()
         open_chunks = _resolve_chunks_arg(chunks)
         opened_cache: dict[Path, xr.Dataset] = {}
+        opened_datasets: list[xr.Dataset] = []
         for var, varfile in files.items():
             # Multi-file path list or glob pattern uses open_mfdataset with minimal metadata overhead
             if isinstance(varfile, (list, tuple)) or (isinstance(varfile, str) and any(c in varfile for c in "*?[")):
@@ -262,6 +292,7 @@ def open_multiple_and_merge(
                     data_vars="minimal",
                     compat="override",
                 )
+                opened_datasets.append(var_ds)
                 ds_full[var] = _apply_chunk_preset(var_ds, chunks)[var]
             else:
                 varfile_path = Path(varfile)
@@ -272,11 +303,20 @@ def open_multiple_and_merge(
                         opened_cache[resolved] = xr.open_dataset(
                             varfile_path, decode_times=decode_times, chunks=open_chunks
                         )
+                        opened_datasets.append(opened_cache[resolved])
                     var_ds = opened_cache[resolved]
                     ds_full[var] = _apply_chunk_preset(var_ds, chunks)[var]
                 else:
                     print(f"'{var}' : file not found : {varfile_path}")
-                
+
+        def _close_opened_datasets():
+            for child_ds in opened_datasets:
+                try:
+                    child_ds.close()
+                except Exception:
+                    pass
+
+        ds_full.set_close(_close_opened_datasets)
         return ds_full
     except Exception:
         print("open_multiple_and_merge failed")
